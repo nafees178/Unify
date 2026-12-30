@@ -600,6 +600,38 @@ private fun ToolsTab(
                     onClick = {
                         scope.launch {
                             onStatus(withContext(Dispatchers.IO) {
+                                UnifyCoreBridge.nativeSendMediaCommand(targetAddr, inviteJson, "vol_down")
+                            })
+                        }
+                    },
+                ) { Text("Vol −") }
+                OutlinedButton(
+                    enabled = inviteJson.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            onStatus(withContext(Dispatchers.IO) {
+                                UnifyCoreBridge.nativeSendMediaCommand(targetAddr, inviteJson, "mute")
+                            })
+                        }
+                    },
+                ) { Text("Mute") }
+                OutlinedButton(
+                    enabled = inviteJson.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            onStatus(withContext(Dispatchers.IO) {
+                                UnifyCoreBridge.nativeSendMediaCommand(targetAddr, inviteJson, "vol_up")
+                            })
+                        }
+                    },
+                ) { Text("Vol +") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(
+                    enabled = inviteJson.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            onStatus(withContext(Dispatchers.IO) {
                                 UnifyCoreBridge.nativeSendInputCommand(targetAddr, inviteJson, "left_click", 0, 0)
                             })
                         }
@@ -620,11 +652,63 @@ private fun ToolsTab(
                     onClick = {
                         scope.launch {
                             onStatus(withContext(Dispatchers.IO) {
+                                UnifyCoreBridge.nativeSendInputCommand(targetAddr, inviteJson, "prev_slide", 0, 0)
+                            })
+                        }
+                    },
+                ) { Text("← Slide") }
+                OutlinedButton(
+                    enabled = inviteJson.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            onStatus(withContext(Dispatchers.IO) {
                                 UnifyCoreBridge.nativeSendInputCommand(targetAddr, inviteJson, "next_slide", 0, 0)
                             })
                         }
                     },
                 ) { Text("Slide →") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(
+                    enabled = inviteJson.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            onStatus(withContext(Dispatchers.IO) {
+                                UnifyCoreBridge.nativeSendInputCommand(targetAddr, inviteJson, "move", -24, 0)
+                            })
+                        }
+                    },
+                ) { Text("←") }
+                OutlinedButton(
+                    enabled = inviteJson.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            onStatus(withContext(Dispatchers.IO) {
+                                UnifyCoreBridge.nativeSendInputCommand(targetAddr, inviteJson, "move", 0, -24)
+                            })
+                        }
+                    },
+                ) { Text("↑") }
+                OutlinedButton(
+                    enabled = inviteJson.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            onStatus(withContext(Dispatchers.IO) {
+                                UnifyCoreBridge.nativeSendInputCommand(targetAddr, inviteJson, "move", 0, 24)
+                            })
+                        }
+                    },
+                ) { Text("↓") }
+                OutlinedButton(
+                    enabled = inviteJson.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            onStatus(withContext(Dispatchers.IO) {
+                                UnifyCoreBridge.nativeSendInputCommand(targetAddr, inviteJson, "move", 24, 0)
+                            })
+                        }
+                    },
+                ) { Text("→") }
             }
         }
     }
