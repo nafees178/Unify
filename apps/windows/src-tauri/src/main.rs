@@ -4,12 +4,125 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use tauri::State;
-use unify_core::UnifyCore;
-use unify_types::{Capability, OperationId};
+use unify_core::{AvailabilityMode, PeerRuntime, RuntimeSnapshot, UnifyCore};
+use unify_types::{Capability, OperationId, PeerId};
 
 struct AppState {
     core: Mutex<UnifyCore>,
+    peer_rt: PeerRuntime,
+    tokio_rt: tokio::runtime::Runtime,
     host_proc: Mutex<Option<Child>>,
+}
+
+fn parse_peer_id_hex(hex_str: &str) -> Result<PeerId, String> {
+    let bytes = hex::decode(hex_str.trim()).map_err(|e| format!("invalid hex peer_id: {e}"))?;
+    PeerId::from_bytes(&bytes).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_runtime_state(state: State<'_, AppState>) -> Result<RuntimeSnapshot, String> {
+    Ok(state.peer_rt.snapshot())
+}
+
+#[tauri::command]
+fn set_availability(state: State<'_, AppState>, mode: String) -> Result<String, String> {
+    let parsed = match mode.as_str() {
+        "available" => AvailabilityMode::Available,
+        "paused" => AvailabilityMode::Paused,
+        _ => AvailabilityMode::Offline,
+    };
+    state.peer_rt.set_availability(parsed);
+    Ok(mode)
+}
+
+#[tauri::command]
+fn request_pairing(
+    state: State<'_, AppState>,
+    host: String,
+    port: u16,
+) -> Result<serde_json::Value, String> {
+    let addr = format!("{}:{port}", host.trim());
+    let (view, _handle) = state
+        .tokio_rt
+        .block_on(state.peer_rt.request_pairing(addr))
+        .map_err(|e| e.to_string())?;
+    serde_json::to_value(view).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn accept_pairing(state: State<'_, AppState>, req_id: String) -> Result<String, String> {
+    state
+        .peer_rt
+        .accept_pairing(&req_id)
+        .map_err(|e| e.to_string())?;
+    Ok("ok".into())
+}
+
+#[tauri::command]
+fn reject_pairing(state: State<'_, AppState>, req_id: String) -> Result<String, String> {
+    state
+        .peer_rt
+        .reject_pairing(&req_id)
+        .map_err(|e| e.to_string())?;
+    Ok("ok".into())
+}
+
+#[tauri::command]
+fn send_note_to_peer(
+    state: State<'_, AppState>,
+    peer_id_hex: String,
+    body: String,
+) -> Result<String, String> {
+    let id = parse_peer_id_hex(&peer_id_hex)?;
+    state
+        .tokio_rt
+        .block_on(state.peer_rt.send_note(id, &body))
+        .map_err(|e| e.to_string())?;
+    Ok("sent".into())
+}
+
+#[tauri::command]
+fn send_clip_to_peer(
+    state: State<'_, AppState>,
+    peer_id_hex: String,
+    text: String,
+) -> Result<String, String> {
+    let id = parse_peer_id_hex(&peer_id_hex)?;
+    state
+        .tokio_rt
+        .block_on(state.peer_rt.send_clipboard(id, &text))
+        .map_err(|e| e.to_string())?;
+    Ok("sent".into())
+}
+
+#[tauri::command]
+fn send_ring_to_peer(
+    state: State<'_, AppState>,
+    peer_id_hex: String,
+    start: bool,
+) -> Result<String, String> {
+    let id = parse_peer_id_hex(&peer_id_hex)?;
+    state
+        .tokio_rt
+        .block_on(state.peer_rt.send_ring(id, start))
+        .map_err(|e| e.to_string())?;
+    Ok("sent".into())
+}
+
+#[tauri::command]
+fn list_local_interfaces() -> Vec<String> {
+    let mut addrs = Vec::new();
+    if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect("8.8.8.8:80").is_ok() {
+            if let Ok(local) = sock.local_addr() {
+                let ip = local.ip().to_string();
+                if ip != "0.0.0.0" && ip != "127.0.0.1" {
+                    addrs.push(ip);
+                }
+            }
+        }
+    }
+    addrs
 }
 
 fn default_db_path() -> PathBuf {
@@ -133,14 +246,20 @@ fn list_audit_events(state: State<'_, AppState>) -> Result<Vec<serde_json::Value
 
 #[tauri::command]
 fn revoke_peer(state: State<'_, AppState>, peer_id_hex: String) -> Result<u64, String> {
-    let bytes = hex::decode(peer_id_hex.trim()).map_err(|e| format!("invalid hex peer_id: {e}"))?;
-    let peer_id = unify_types::PeerId::from_bytes(&bytes).map_err(|e| e.to_string())?;
+    let peer_id = parse_peer_id_hex(&peer_id_hex)?;
+    state
+        .peer_rt
+        .revoke_peer(&peer_id)
+        .map_err(|e| e.to_string())?;
     let core = state.core.lock().map_err(|_| "state lock poisoned".to_string())?;
-    let new_epoch = core.db.revoke_peer(&peer_id).map_err(|e| e.to_string())?;
-    let _ = core
+    let epoch = core
         .db
-        .record_audit(Some(&peer_id), "core.trust", "peer_revoked", "ok", None);
-    Ok(new_epoch.0)
+        .get_peer(&peer_id)
+        .ok()
+        .flatten()
+        .map(|p| p.grant_epoch.0)
+        .unwrap_or(0);
+    Ok(epoch)
 }
 
 fn default_data_dir() -> PathBuf {
@@ -458,9 +577,22 @@ fn main() {
     let core = UnifyCore::init_at_path(&db_path, "Unify Desktop")
         .expect("failed to initialize persistent UnifyCore");
 
+    let tokio_rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("failed to start tokio runtime");
+    let receive_dir = default_data_dir().join("received");
+    let hostname = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".into());
+    let peer_rt = PeerRuntime::open(&db_path, hostname, "desktop", receive_dir)
+        .expect("failed to initialize persistent PeerRuntime");
+    // Auto-start symmetric P2P listener on launch — no manual "Start LAN Host" click required!
+    let _ = tokio_rt.block_on(peer_rt.start("0.0.0.0:0"));
+
     tauri::Builder::default()
         .manage(AppState {
             core: Mutex::new(core),
+            peer_rt,
+            tokio_rt,
             host_proc: Mutex::new(None),
         })
         .setup(|app| {
@@ -499,6 +631,15 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             get_agent_status,
+            get_runtime_state,
+            set_availability,
+            request_pairing,
+            accept_pairing,
+            reject_pairing,
+            send_note_to_peer,
+            send_clip_to_peer,
+            send_ring_to_peer,
+            list_local_interfaces,
             list_capabilities,
             save_inbox_note,
             list_inbox_notes,

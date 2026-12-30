@@ -56,4 +56,39 @@ object UnifyCoreBridge {
         inviteJson: String,
         command: String,
     ): String
+
+    // Symmetric PeerRuntime APIs (Android acts as a full independent peer)
+    external fun nativeStartPeerRuntime(
+        dbPath: String,
+        deviceName: String,
+        deviceType: String,
+        bindPort: Int,
+        receiveDir: String,
+    ): String
+    external fun nativeStopPeerRuntime()
+    external fun nativeSetAvailability(mode: String)
+    external fun nativeGetRuntimeState(): String
+    external fun nativeOnPeerDiscovered(
+        tempId: String,
+        name: String,
+        deviceType: String,
+        host: String,
+        port: Int,
+    )
+    external fun nativeOnPeerLost(tempId: String)
+    external fun nativeRequestPairing(host: String, port: Int): String
+    external fun nativeAcceptPairing(reqId: String): String
+    external fun nativeRejectPairing(reqId: String): String
+    external fun nativeRevokePeer(peerIdHex: String): String
+    external fun nativeSetPeerEndpoint(peerIdHex: String, host: String, port: Int)
+    external fun nativeSendNoteToPeer(peerIdHex: String, body: String): String
+    external fun nativeSendClipToPeer(peerIdHex: String, text: String): String
+    external fun nativeSendFileToPeer(
+        peerIdHex: String,
+        filePath: String,
+        displayName: String,
+    ): String
+    external fun nativeSendHandoffToPeer(peerIdHex: String, url: String): String
+    external fun nativeSendRingToPeer(peerIdHex: String, start: Int): String
+    external fun nativeListRuntimeNotes(limit: Int): String
 }

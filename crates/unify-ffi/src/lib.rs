@@ -9,18 +9,36 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
-use unify_core::UnifyCore;
+use unify_core::{AvailabilityMode, DiscoveredPeer, PeerRuntime, UnifyCore};
 use unify_features::ClipboardGuard;
 use unify_identity::{LocalIdentity, PairingInvite};
 use unify_protocol::{v1, MAX_FRAME_BYTES, PROTOCOL_MAJOR, PROTOCOL_MINOR};
 use unify_transfer::{sha256_bytes, DEFAULT_CHUNK_SIZE};
 use unify_transport::pairing::run_pairing_initiator;
 use unify_transport::{build_tls_client_config, read_envelope, write_envelope, PinStore};
-use unify_types::OperationId;
+use unify_types::{OperationId, PeerId};
 
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 static IDENTITY: OnceLock<LocalIdentity> = OnceLock::new();
 static CORE: OnceLock<Mutex<UnifyCore>> = OnceLock::new();
+static PEER_RUNTIME: OnceLock<Mutex<Option<PeerRuntime>>> = OnceLock::new();
+
+fn peer_rt_slot() -> &'static Mutex<Option<PeerRuntime>> {
+    PEER_RUNTIME.get_or_init(|| Mutex::new(None))
+}
+
+fn active_peer_rt() -> Result<PeerRuntime, String> {
+    peer_rt_slot()
+        .lock()
+        .map_err(|_| "peer runtime lock poisoned".to_string())?
+        .clone()
+        .ok_or_else(|| "peer runtime not started".to_string())
+}
+
+fn parse_peer_id(hex_str: &str) -> Result<PeerId, String> {
+    let bytes = hex::decode(hex_str.trim()).map_err(|e| format!("invalid peer_id hex: {e}"))?;
+    PeerId::from_bytes(&bytes).map_err(|e| e.to_string())
+}
 
 fn runtime() -> &'static tokio::runtime::Runtime {
     RUNTIME.get_or_init(|| {
@@ -628,6 +646,327 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendMediaCommand(
         })
     })();
     return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeStartPeerRuntime(
+    mut env: JNIEnv,
+    _class: JClass,
+    db_path: JString,
+    device_name: JString,
+    device_type: JString,
+    bind_port: jint,
+    receive_dir: JString,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let db = jstr(&mut env, db_path)?;
+        let name = jstr(&mut env, device_name)?;
+        let dtype = jstr(&mut env, device_type)?;
+        let rx_dir = jstr(&mut env, receive_dir)?;
+        let port = bind_port.max(0) as u16;
+        let rt = PeerRuntime::open(
+            std::path::Path::new(&db),
+            name,
+            dtype,
+            PathBuf::from(rx_dir),
+        )
+        .map_err(|e| e.to_string())?;
+        let bound_port = runtime()
+            .block_on(rt.start(&format!("0.0.0.0:{port}")))
+            .map_err(|e| e.to_string())?;
+        let snap = rt.snapshot();
+        *peer_rt_slot()
+            .lock()
+            .map_err(|_| "peer runtime lock poisoned".to_string())? = Some(rt);
+        Ok(serde_json::json!({
+            "ok": true,
+            "port": bound_port,
+            "peer_id": snap.local_peer_id,
+            "short_id": snap.local_short_id,
+        })
+        .to_string())
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeStopPeerRuntime(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    let existing = peer_rt_slot().lock().ok().and_then(|mut s| s.take());
+    if let Some(rt) = existing {
+        runtime().block_on(rt.stop());
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSetAvailability(
+    mut env: JNIEnv,
+    _class: JClass,
+    mode: JString,
+) {
+    if let (Ok(m), Ok(rt)) = (jstr(&mut env, mode), active_peer_rt()) {
+        let parsed = match m.as_str() {
+            "available" => AvailabilityMode::Available,
+            "paused" => AvailabilityMode::Paused,
+            _ => AvailabilityMode::Offline,
+        };
+        rt.set_availability(parsed);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeGetRuntimeState(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let out = match active_peer_rt() {
+        Ok(rt) => serde_json::to_string(&rt.snapshot()).unwrap_or_else(|_| "{}".into()),
+        Err(_) => serde_json::json!({
+            "running": false,
+            "mode": "offline",
+            "local_port": 0,
+            "discovered_peers": [],
+            "pending_pairings": [],
+            "trusted_peers": [],
+            "connected_peer_ids": [],
+        })
+        .to_string(),
+    };
+    return_jstring(&mut env, out)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeOnPeerDiscovered(
+    mut env: JNIEnv,
+    _class: JClass,
+    temp_id: JString,
+    name: JString,
+    device_type: JString,
+    host: JString,
+    port: jint,
+) {
+    if let (Ok(tid), Ok(n), Ok(dt), Ok(h), Ok(rt)) = (
+        jstr(&mut env, temp_id),
+        jstr(&mut env, name),
+        jstr(&mut env, device_type),
+        jstr(&mut env, host),
+        active_peer_rt(),
+    ) {
+        rt.register_discovered(DiscoveredPeer {
+            temp_id: tid,
+            display_name: n,
+            device_type: dt,
+            host: h,
+            port: port.max(0) as u16,
+            last_seen_ms: Utc::now().timestamp_millis(),
+            protocol_major: PROTOCOL_MAJOR,
+        });
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeOnPeerLost(
+    mut env: JNIEnv,
+    _class: JClass,
+    temp_id: JString,
+) {
+    if let (Ok(tid), Ok(rt)) = (jstr(&mut env, temp_id), active_peer_rt()) {
+        rt.remove_discovered(&tid);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeRequestPairing(
+    mut env: JNIEnv,
+    _class: JClass,
+    host: JString,
+    port: jint,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let h = jstr(&mut env, host)?;
+        let addr = format!("{h}:{}", port.max(0));
+        let rt = active_peer_rt()?;
+        let (view, _handle) = runtime()
+            .block_on(rt.request_pairing(addr))
+            .map_err(|e| e.to_string())?;
+        serde_json::to_string(&view).map_err(|e| e.to_string())
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeAcceptPairing(
+    mut env: JNIEnv,
+    _class: JClass,
+    req_id: JString,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let id = jstr(&mut env, req_id)?;
+        let rt = active_peer_rt()?;
+        rt.accept_pairing(&id).map_err(|e| e.to_string())?;
+        Ok("ok".into())
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeRejectPairing(
+    mut env: JNIEnv,
+    _class: JClass,
+    req_id: JString,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let id = jstr(&mut env, req_id)?;
+        let rt = active_peer_rt()?;
+        rt.reject_pairing(&id).map_err(|e| e.to_string())?;
+        Ok("ok".into())
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeRevokePeer(
+    mut env: JNIEnv,
+    _class: JClass,
+    peer_id_hex: JString,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let id = parse_peer_id(&jstr(&mut env, peer_id_hex)?)?;
+        let rt = active_peer_rt()?;
+        rt.revoke_peer(&id).map_err(|e| e.to_string())?;
+        Ok("ok".into())
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSetPeerEndpoint(
+    mut env: JNIEnv,
+    _class: JClass,
+    peer_id_hex: JString,
+    host: JString,
+    port: jint,
+) {
+    if let (Ok(id_hex), Ok(h), Ok(rt)) = (
+        jstr(&mut env, peer_id_hex),
+        jstr(&mut env, host),
+        active_peer_rt(),
+    ) {
+        if let Ok(id) = parse_peer_id(&id_hex) {
+            rt.set_peer_endpoint(id, format!("{h}:{}", port.max(0)));
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendNoteToPeer(
+    mut env: JNIEnv,
+    _class: JClass,
+    peer_id_hex: JString,
+    body: JString,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let id = parse_peer_id(&jstr(&mut env, peer_id_hex)?)?;
+        let text = jstr(&mut env, body)?;
+        let rt = active_peer_rt()?;
+        runtime()
+            .block_on(rt.send_note(id, &text))
+            .map_err(|e| e.to_string())?;
+        Ok("ok:note_sent".into())
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendClipToPeer(
+    mut env: JNIEnv,
+    _class: JClass,
+    peer_id_hex: JString,
+    text: JString,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let id = parse_peer_id(&jstr(&mut env, peer_id_hex)?)?;
+        let body = jstr(&mut env, text)?;
+        let rt = active_peer_rt()?;
+        runtime()
+            .block_on(rt.send_clipboard(id, &body))
+            .map_err(|e| e.to_string())?;
+        Ok("ok:clip_sent".into())
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendFileToPeer(
+    mut env: JNIEnv,
+    _class: JClass,
+    peer_id_hex: JString,
+    file_path: JString,
+    display_name: JString,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let id = parse_peer_id(&jstr(&mut env, peer_id_hex)?)?;
+        let path = jstr(&mut env, file_path)?;
+        let name = jstr(&mut env, display_name)?;
+        let rt = active_peer_rt()?;
+        let bytes = runtime()
+            .block_on(rt.send_file(id, std::path::Path::new(&path), &name))
+            .map_err(|e| e.to_string())?;
+        Ok(format!("ok:file_sent ({bytes} bytes)"))
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendHandoffToPeer(
+    mut env: JNIEnv,
+    _class: JClass,
+    peer_id_hex: JString,
+    url: JString,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let id = parse_peer_id(&jstr(&mut env, peer_id_hex)?)?;
+        let u = jstr(&mut env, url)?;
+        let rt = active_peer_rt()?;
+        runtime()
+            .block_on(rt.send_handoff_url(id, &u))
+            .map_err(|e| e.to_string())?;
+        Ok("ok:handoff_sent".into())
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendRingToPeer(
+    mut env: JNIEnv,
+    _class: JClass,
+    peer_id_hex: JString,
+    start: jint,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let id = parse_peer_id(&jstr(&mut env, peer_id_hex)?)?;
+        let rt = active_peer_rt()?;
+        runtime()
+            .block_on(rt.send_ring(id, start != 0))
+            .map_err(|e| e.to_string())?;
+        Ok("ok:ring_sent".into())
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeListRuntimeNotes(
+    mut env: JNIEnv,
+    _class: JClass,
+    limit: jint,
+) -> jstring {
+    let out = match active_peer_rt().and_then(|rt| rt.list_notes(limit.into()).map_err(|e| e.to_string())) {
+        Ok(notes) => serde_json::to_string(&notes).unwrap_or_else(|_| "[]".into()),
+        Err(_) => "[]".into(),
+    };
+    return_jstring(&mut env, out)
 }
 
 #[cfg(test)]

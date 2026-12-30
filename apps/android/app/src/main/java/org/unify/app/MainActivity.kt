@@ -44,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -60,6 +61,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONObject
 import org.unify.app.alarm.UnifyAlarm
 import org.unify.app.audio.UnifyMicCapture
 import org.unify.app.comms.UnifyComms
@@ -68,17 +70,18 @@ import org.unify.app.media.UnifyGallery
 import org.unify.app.media.UnifyMediaControl
 import org.unify.app.network.UnifyHotspot
 import org.unify.app.scanner.UnifyScanner
+import org.unify.app.service.UnifyPeerService
 import org.unify.app.stylus.UnifyStylusPad
 import org.unify.bridge.UnifyCoreBridge
 import java.io.File
 
 private enum class UnifyTab(val label: String) {
     Home("Home"),
-    Transfer("Transfer"),
+    Transfer("Files"),
     Clipboard("Clip"),
     Inbox("Inbox"),
     Tools("Tools"),
-    Permissions("Privacy"),
+    Permissions("Settings"),
 }
 
 class MainActivity : ComponentActivity() {
@@ -112,12 +115,17 @@ private fun UnifyApp(initialSharedText: String?) {
     var inviteJson by remember {
         mutableStateOf(prefs.getString("invite_json", "") ?: "")
     }
-    var statusMessage by remember { mutableStateOf("Ready. Enter PC IP:port and invite JSON on Home.") }
+    var statusMessage by remember { mutableStateOf("Starting local peer-to-peer ecosystem…") }
     val notes = remember { mutableStateListOf<String>() }
     val trustedPeers = remember { mutableStateListOf<String>() }
     var privateClipboard by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
+        try {
+            UnifyPeerService.start(context)
+        } catch (e: Exception) {
+            statusMessage = "Service start: ${e.message}"
+        }
         val (initMsg, loadedNotes, loadedPeers) = withContext(Dispatchers.IO) {
             try {
                 val dbFile = File(context.filesDir, "unify.db")
@@ -246,80 +254,246 @@ private fun HomeTab(
     onStatus: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    val discovery = remember { UnifyDiscovery(context) }
-    DisposableEffect(Unit) {
-        onDispose { discovery.stopDiscovery() }
+    val scope = rememberCoroutineScope()
+    val stateJson by UnifyPeerService.runtimeStateJson.collectAsState()
+    val serviceErr by UnifyPeerService.lastError.collectAsState()
+
+    val parsed = remember(stateJson) {
+        try {
+            JSONObject(stateJson)
+        } catch (_: Exception) {
+            JSONObject()
+        }
     }
+    val mode = parsed.optString("mode", "offline")
+    val localPort = parsed.optInt("local_port", 0)
+    val localShortId = parsed.optString("local_short_id", "—")
+    val discoveredArr = parsed.optJSONArray("discovered_peers") ?: JSONArray()
+    val pendingArr = parsed.optJSONArray("pending_pairings") ?: JSONArray()
+    val trustedArr = parsed.optJSONArray("trusted_peers") ?: JSONArray()
+
+    var quickNote by remember { mutableStateOf("") }
+    var manualHost by remember { mutableStateOf(targetAddr) }
+    var showDiagnostics by remember { mutableStateOf(false) }
+
     val batteryPct = remember {
         val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
         bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
     }
-    val nativeInfo = remember {
-        try {
-            val packed = UnifyCoreBridge.nativeProtocolVersion()
-            val peerId = UnifyCoreBridge.nativeLocalPeerId()
-            "Rust core v${packed ushr 16}.${packed and 0xFFFF} · Peer $peerId"
-        } catch (_: UnsatisfiedLinkError) {
-            "Kotlin contract mode · v${UnifyCoreBridge.PROTOCOL_MAJOR}.${UnifyCoreBridge.PROTOCOL_MINOR}"
-        }
-    }
+
+    // Availability switcher (Available / Paused / Offline)
     Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(nativeInfo, style = MaterialTheme.typography.titleMedium)
-            Text("Battery (M16): ${batteryPct?.let { "$it%" } ?: "unknown"}")
-            Text("Transport: Mutual TLS 1.3 · offline-first LAN")
-        }
-    }
-    OutlinedButton(
-        onClick = {
-            onStatus("Scanning LAN for _unify._tcp services...")
-            discovery.startDiscovery(
-                onFound = { host, port, name ->
-                    onTargetAddrChange("$host:$port")
-                    onStatus("Discovered '$name' at $host:$port (verify pairing invite before trusting).")
-                },
-                onError = { err -> onStatus("Discovery: $err") },
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                "This Device · ${if (mode == "available") "Available" else if (mode == "paused") "Paused" else "Offline"}",
+                style = MaterialTheme.typography.titleMedium,
             )
-        },
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Text("Scan LAN (_unify._tcp)")
-    }
-    OutlinedTextField(
-        value = targetAddr,
-        onValueChange = onTargetAddrChange,
-        label = { Text("Host PC address (IP:port)") },
-        modifier = Modifier.fillMaxWidth(),
-    )
-    OutlinedTextField(
-        value = inviteJson,
-        onValueChange = onInviteJsonChange,
-        label = { Text("Pairing Invite JSON (from unify-win-agent / CLI)") },
-        modifier = Modifier.fillMaxWidth(),
-        minLines = 3,
-    )
-    OutlinedButton(
-        onClick = {
-            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            val clip = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
-            if (!clip.isNullOrBlank()) {
-                onInviteJsonChange(clip.trim())
-                onStatus("Pasted Pairing Invite JSON (${clip.length} chars) from clipboard.")
-            } else {
-                onStatus("Clipboard is empty or restricted.")
+            Text(
+                "ID $localShortId · Port ${if (localPort > 0) localPort else "—"} · Battery ${batteryPct?.let { "$it%" } ?: "—"}",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            serviceErr?.let {
+                Text("Network note: $it", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
-        },
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                listOf("available" to "Available", "paused" to "Paused", "offline" to "Offline").forEach { (key, label) ->
+                    if (mode == key) {
+                        Button(
+                            onClick = { UnifyPeerService.setAvailability(context, key) },
+                            modifier = Modifier.weight(1f),
+                        ) { Text(label) }
+                    } else {
+                        OutlinedButton(
+                            onClick = { UnifyPeerService.setAvailability(context, key) },
+                            modifier = Modifier.weight(1f),
+                        ) { Text(label) }
+                    }
+                }
+            }
+        }
+    }
+
+    // Pending Pairing Requests with real 6-digit SAS verification code
+    if (pendingArr.length() > 0) {
+        for (i in 0 until pendingArr.length()) {
+            val req = pendingArr.optJSONObject(i) ?: continue
+            val reqId = req.optString("request_id")
+            val remoteName = req.optString("remote_name", "Nearby Device")
+            val sas = req.optString("sas_code", "------")
+            val dir = req.optString("direction", "Incoming")
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("$dir Pairing Request", style = MaterialTheme.typography.titleMedium)
+                    Text("$remoteName wants to connect. Confirm this code matches both screens:")
+                    Text(
+                        text = sas,
+                        style = MaterialTheme.typography.headlineMedium,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = {
+                                scope.launch(Dispatchers.IO) {
+                                    val r = UnifyCoreBridge.nativeAcceptPairing(reqId)
+                                    withContext(Dispatchers.Main) { onStatus("Pairing accept: $r") }
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Confirm") }
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch(Dispatchers.IO) {
+                                    val r = UnifyCoreBridge.nativeRejectPairing(reqId)
+                                    withContext(Dispatchers.Main) { onStatus("Pairing rejected: $r") }
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Reject") }
+                    }
+                }
+            }
+        }
+    }
+
+    // Nearby Devices discovered via bidirectional _unify._tcp.
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Nearby Devices (${discoveredArr.length()})", style = MaterialTheme.typography.titleMedium)
+            if (discoveredArr.length() == 0) {
+                Text(
+                    "Searching automatically for Unify PCs, phones, and tablets on your Wi-Fi…",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            } else {
+                for (i in 0 until discoveredArr.length()) {
+                    val d = discoveredArr.optJSONObject(i) ?: continue
+                    val dName = d.optString("display_name", "Device")
+                    val dType = d.optString("device_type", "peer")
+                    val dHost = d.optString("host")
+                    val dPort = d.optInt("port", 0)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(dName, style = MaterialTheme.typography.bodyMedium)
+                            Text("$dType · $dHost:$dPort", style = MaterialTheme.typography.bodySmall)
+                        }
+                        Button(onClick = {
+                            scope.launch(Dispatchers.IO) {
+                                val res = UnifyCoreBridge.nativeRequestPairing(dHost, dPort)
+                                withContext(Dispatchers.Main) {
+                                    onTargetAddrChange("$dHost:$dPort")
+                                    onStatus(
+                                        if (res.startsWith("error:")) res else "Pairing request sent to $dName — verify 6-digit code."
+                                    )
+                                }
+                            }
+                        }) { Text("Pair") }
+                    }
+                }
+            }
+        }
+    }
+
+    // Trusted Ecosystem Devices (direct multi-peer messaging & revocation)
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Trusted Ecosystem (${trustedArr.length()})", style = MaterialTheme.typography.titleMedium)
+            if (trustedArr.length() == 0 && trustedPeers.isEmpty()) {
+                Text("No paired devices yet. Tap Pair on a nearby device above.", style = MaterialTheme.typography.bodySmall)
+            } else {
+                OutlinedTextField(
+                    value = quickNote,
+                    onValueChange = { quickNote = it },
+                    label = { Text("Quick note to send directly") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                for (i in 0 until trustedArr.length()) {
+                    val p = trustedArr.optJSONObject(i) ?: continue
+                    val pId = p.optString("peer_id")
+                    val pShort = p.optString("short_id")
+                    val pName = p.optString("name", "Peer")
+                    val pType = p.optString("device_type", "device")
+                    val pOnline = p.optBoolean("online", false)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            "• $pName ($pType · $pShort) · ${if (pOnline) "Connected" else "Saved"}",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = {
+                                val text = quickNote.trim().ifEmpty { "Hello from Unify!" }
+                                scope.launch(Dispatchers.IO) {
+                                    val r = UnifyCoreBridge.nativeSendNoteToPeer(pId, text)
+                                    withContext(Dispatchers.Main) { onStatus("Note to $pName: $r") }
+                                }
+                            }) { Text("Send Note") }
+                            OutlinedButton(onClick = {
+                                scope.launch(Dispatchers.IO) {
+                                    val r = UnifyCoreBridge.nativeSendRingToPeer(pId, 1)
+                                    withContext(Dispatchers.Main) { onStatus("Ring $pName: $r") }
+                                }
+                            }) { Text("Find") }
+                            OutlinedButton(onClick = {
+                                scope.launch(Dispatchers.IO) {
+                                    val r = UnifyCoreBridge.nativeRevokePeer(pId)
+                                    withContext(Dispatchers.Main) { onStatus("Revoked $pName: $r") }
+                                }
+                            }) { Text("Remove") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Advanced Network Diagnostics (collapsed by default — keeps normal UX clean)
+    OutlinedButton(
+        onClick = { showDiagnostics = !showDiagnostics },
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Text("Paste Invite JSON from Clipboard")
+        Text(if (showDiagnostics) "Hide Network Diagnostics" else "Advanced Network Diagnostics")
     }
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Trusted Peers (SQLite)", style = MaterialTheme.typography.titleMedium)
-            if (trustedPeers.isEmpty()) {
-                Text("No persisted peers yet.", style = MaterialTheme.typography.bodySmall)
-            } else {
-                trustedPeers.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+    if (showDiagnostics) {
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Manual Direct Connect (Fallback)", style = MaterialTheme.typography.titleSmall)
+                OutlinedTextField(
+                    value = manualHost,
+                    onValueChange = {
+                        manualHost = it
+                        onTargetAddrChange(it)
+                    },
+                    label = { Text("Peer IP:port") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Button(
+                    onClick = {
+                        val parts = manualHost.trim().split(":")
+                        val h = parts.getOrNull(0).orEmpty()
+                        val p = parts.getOrNull(1)?.toIntOrNull() ?: 0
+                        if (h.isBlank() || p <= 0) {
+                            onStatus("Enter host:port (e.g. 192.168.1.20:42420)")
+                        } else {
+                            scope.launch(Dispatchers.IO) {
+                                val r = UnifyCoreBridge.nativeRequestPairing(h, p)
+                                withContext(Dispatchers.Main) { onStatus("Manual pairing: $r") }
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Connect & Pair by IP") }
+                Text("Local ID: ${parsed.optString("local_peer_id", "—").take(24)}…", style = MaterialTheme.typography.bodySmall)
+                Text("Listening Port: $localPort · Mode: $mode", style = MaterialTheme.typography.bodySmall)
+                Text("Legacy Invite JSON (optional):", style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(
+                    value = inviteJson,
+                    onValueChange = onInviteJsonChange,
+                    label = { Text("Legacy Invite JSON") },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 2,
+                )
             }
         }
     }

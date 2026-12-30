@@ -35,7 +35,7 @@ export function App() {
   const [clipboardStatus, setClipboardStatus] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
   const [dryRunResult, setDryRunResult] = useState<string | null>(null);
-  const [bindAddr, setBindAddr] = useState("0.0.0.0:42420");
+  const [bindAddr] = useState("0.0.0.0:42420");
   const [inviteJson, setInviteJson] = useState<string | null>(null);
   const [pairError, setPairError] = useState<string | null>(null);
   const [hostRunning, setHostRunning] = useState(false);
@@ -48,6 +48,11 @@ export function App() {
   const [localBattery, setLocalBattery] = useState<string | null>(null);
   const [handoffDraft, setHandoffDraft] = useState("");
   const [handoffStatus, setHandoffStatus] = useState<string | null>(null);
+  const [manualPairAddr, setManualPairAddr] = useState("");
+  const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const [localIps, setLocalIps] = useState<string[]>([]);
+  const [directNoteDraft, setDirectNoteDraft] = useState("");
+  const [directActionStatus, setDirectActionStatus] = useState<string | null>(null);
   const [notes, setNotes] = useState<NoteEntry[]>(() => {
     try {
       const saved = localStorage.getItem(NOTES_STORAGE_KEY);
@@ -191,27 +196,90 @@ export function App() {
             onClick={() => setActiveId(route.id)}
           >
             <span>{route.label}</span>
-            <span className="badge">{route.stage}</span>
           </button>
         ))}
       </nav>
 
       <main className="main">
-        <header>
-          <span className={`badge ${current.status}`}>{current.status.replace("_", " ")}</span>
-          <h1 style={{ margin: "8px 0 4px" }}>{current.label}</h1>
-          <p style={{ margin: 0, color: "var(--text-muted)" }}>{current.description}</p>
+        <header style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 16 }}>
+          <div>
+            <h1 style={{ margin: "0 0 4px" }}>{current.label}</h1>
+            <p style={{ margin: 0, color: "var(--text-muted)" }}>{current.description}</p>
+          </div>
+          {agent.runtimeState && (
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              {(["available", "paused", "offline"] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => void agent.setAvailability(m)}
+                  style={{
+                    padding: "6px 12px",
+                    borderRadius: 999,
+                    cursor: "pointer",
+                    fontSize: 12,
+                    border: "1px solid var(--border)",
+                    background: agent.runtimeState?.mode === m ? "var(--accent, #2563eb)" : "var(--bg)",
+                    color: agent.runtimeState?.mode === m ? "#fff" : "var(--text)",
+                  }}
+                >
+                  {m === "available" ? "Available" : m === "paused" ? "Paused" : "Offline"}
+                </button>
+              ))}
+            </div>
+          )}
         </header>
+
+        {agent.runtimeState && agent.runtimeState.pending_pairings.length > 0 && (
+          <section className="card" style={{ border: "2px solid #2563eb" }}>
+            {agent.runtimeState.pending_pairings.map((req) => (
+              <div key={req.request_id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 16 }}>
+                <div>
+                  <h2 style={{ margin: "0 0 4px", fontSize: 16 }}>
+                    {req.direction} Pairing Request · {req.remote_name}
+                  </h2>
+                  <p style={{ margin: 0, color: "var(--text-muted)", fontSize: 13 }}>
+                    Confirm this 6-digit verification code matches on both devices:
+                  </p>
+                  <div style={{ fontSize: 28, fontWeight: 700, letterSpacing: 6, marginTop: 6 }}>
+                    {req.sas_code}
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button
+                    type="button"
+                    onClick={() => void agent.acceptPairing(req.request_id)}
+                    style={{ padding: "8px 16px", borderRadius: 8, cursor: "pointer", background: "#16a34a", color: "#fff", border: "none" }}
+                  >
+                    Confirm
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void agent.rejectPairing(req.request_id)}
+                    style={{ padding: "8px 16px", borderRadius: 8, cursor: "pointer" }}
+                  >
+                    Reject
+                  </button>
+                </div>
+              </div>
+            ))}
+          </section>
+        )}
 
         {current.id === "pair" && (
           <section className="card">
-            <h2 style={{ marginTop: 0, fontSize: 16 }}>Generate Pairing Invite</h2>
-            <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+            <h2 style={{ marginTop: 0, fontSize: 16 }}>Your Unify Ecosystem</h2>
+            <p style={{ marginTop: 0, color: "var(--text-muted)", fontSize: 13 }}>
+              {agent.runtimeState?.running
+                ? `Automatically listening on port ${agent.runtimeState.local_port} · Device ID ${agent.runtimeState.local_short_id}`
+                : "Peer runtime is starting automatically…"}
+            </p>
+            <div style={{ display: "flex", gap: 8, marginBottom: 14 }}>
               <input
                 type="text"
-                value={bindAddr}
-                onChange={(e) => setBindAddr(e.target.value)}
-                placeholder="Host bind address (e.g. 0.0.0.0:42420)"
+                value={manualPairAddr}
+                onChange={(e) => setManualPairAddr(e.target.value)}
+                placeholder="Pair directly by IP:port (e.g. 192.168.1.25:42420)"
                 style={{
                   flex: 1,
                   padding: "8px 12px",
@@ -223,65 +291,49 @@ export function App() {
               />
               <button
                 type="button"
-                onClick={handleGenerateInvite}
+                onClick={async () => {
+                  setPairError(null);
+                  const [h, pStr] = manualPairAddr.trim().split(":");
+                  const port = Number(pStr);
+                  if (!h || !port) {
+                    setPairError("Enter a valid host:port (e.g. 192.168.1.25:42420).");
+                    return;
+                  }
+                  try {
+                    const res = await agent.requestPairing(h, port);
+                    if (res) setDirectActionStatus(`Pairing request sent — verify code ${res.sas_code}.`);
+                  } catch (e) {
+                    setPairError(e instanceof Error ? e.message : String(e));
+                  }
+                }}
                 style={{ padding: "8px 14px", borderRadius: 8, cursor: "pointer" }}
               >
-                Generate Invite
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleToggleHost()}
-                style={{ padding: "8px 14px", borderRadius: 8, cursor: "pointer" }}
-              >
-                {hostRunning ? "Stop LAN Host" : "Start LAN Host"}
+                Pair Device
               </button>
             </div>
-            {hostInviteFile && (
-              <p style={{ color: hostRunning ? "var(--ok)" : "var(--text-muted)", fontSize: 12, marginTop: 0 }}>
-                LAN Host: {hostRunning ? "LISTENING" : "stopped"} · Invite file: <code>{hostInviteFile}</code>
-              </p>
-            )}
+            {directActionStatus && <p style={{ color: "var(--ok)", fontSize: 13 }}>{directActionStatus}</p>}
             {pairError && <p style={{ color: "var(--warn)", fontSize: 13 }}>{pairError}</p>}
-            {inviteJson && (
-              <div>
-                <textarea
-                  readOnly
-                  rows={7}
-                  value={inviteJson}
+
+            <h3 style={{ fontSize: 15, marginTop: 14 }}>Trusted Devices ({agent.peers.length})</h3>
+            {agent.peers.length === 0 ? (
+              <p style={{ color: "var(--text-muted)", marginBottom: 12 }}>
+                No paired devices yet. Open Unify on your Android phone or tablet and pair automatically.
+              </p>
+            ) : (
+              <div style={{ display: "grid", gap: 8, marginBottom: 12 }}>
+                <input
+                  type="text"
+                  value={directNoteDraft}
+                  onChange={(e) => setDirectNoteDraft(e.target.value)}
+                  placeholder="Quick note to send directly to a trusted device…"
                   style={{
-                    width: "100%",
-                    padding: 10,
+                    padding: "8px 12px",
                     borderRadius: 8,
                     border: "1px solid var(--border)",
                     background: "var(--bg)",
                     color: "var(--text)",
-                    fontFamily: "monospace",
-                    fontSize: 12,
                   }}
                 />
-                <div style={{ marginTop: 8 }}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard?.writeText(inviteJson).then(() => {
-                        setCopiedInvite(true);
-                        window.setTimeout(() => setCopiedInvite(false), 2000);
-                      }).catch(() => {});
-                    }}
-                    style={{ padding: "6px 12px", borderRadius: 6, cursor: "pointer" }}
-                  >
-                    {copiedInvite ? "Copied!" : "Copy Invite JSON"}
-                  </button>
-                </div>
-              </div>
-            )}
-            <h3 style={{ fontSize: 15, marginTop: 18 }}>Trusted Peers ({agent.peers.length})</h3>
-            {agent.peers.length === 0 ? (
-              <p style={{ color: "var(--text-muted)", marginBottom: 0 }}>
-                No paired peers persisted yet.
-              </p>
-            ) : (
-              <div style={{ display: "grid", gap: 8 }}>
                 {agent.peers.map((p) => (
                   <div
                     key={p.peer_id}
@@ -296,17 +348,107 @@ export function App() {
                     }}
                   >
                     <div>
-                      <strong>{p.name}</strong> ({p.peer_id_short}) · {p.device_type} · epoch {p.grant_epoch}
+                      <strong>{p.name}</strong> ({p.peer_id_short}) · {p.device_type}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => void agent.revokePeer(p.peer_id)}
-                      style={{ padding: "4px 10px", borderRadius: 6, cursor: "pointer" }}
-                    >
-                      Revoke
-                    </button>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await agent.sendNoteToPeer(p.peer_id, directNoteDraft.trim() || "Hello from Windows PC!");
+                            setDirectActionStatus(`Note sent directly to ${p.name}.`);
+                          } catch (e) {
+                            setPairError(e instanceof Error ? e.message : String(e));
+                          }
+                        }}
+                        style={{ padding: "4px 10px", borderRadius: 6, cursor: "pointer" }}
+                      >
+                        Send Note
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await agent.sendRingToPeer(p.peer_id, true);
+                            setDirectActionStatus(`Ring sent to ${p.name}.`);
+                          } catch (e) {
+                            setPairError(e instanceof Error ? e.message : String(e));
+                          }
+                        }}
+                        style={{ padding: "4px 10px", borderRadius: 6, cursor: "pointer" }}
+                      >
+                        Find
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void agent.revokePeer(p.peer_id)}
+                        style={{ padding: "4px 10px", borderRadius: 6, cursor: "pointer" }}
+                      >
+                        Remove
+                      </button>
+                    </div>
                   </div>
                 ))}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={async () => {
+                const next = !showDiagnostics;
+                setShowDiagnostics(next);
+                if (next) {
+                  setLocalIps(await agent.listLocalInterfaces());
+                }
+              }}
+              style={{ padding: "6px 12px", borderRadius: 6, cursor: "pointer", fontSize: 12 }}
+            >
+              {showDiagnostics ? "Hide Advanced Network Diagnostics" : "Advanced Network Diagnostics"}
+            </button>
+            {showDiagnostics && (
+              <div style={{ marginTop: 12, padding: 12, borderRadius: 8, border: "1px solid var(--border)", background: "var(--bg)", fontSize: 12 }}>
+                <div><strong>Runtime Mode:</strong> {agent.runtimeState?.mode ?? "initializing"}</div>
+                <div><strong>Listening Port:</strong> {agent.runtimeState?.local_port ?? 0}</div>
+                <div><strong>Local Network IPs:</strong> {localIps.length > 0 ? localIps.join(", ") : "none detected"}</div>
+                <div><strong>Last Error:</strong> {agent.runtimeState?.last_error ?? "none"}</div>
+                <div style={{ marginTop: 10, display: "flex", gap: 8 }}>
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleHost()}
+                    style={{ padding: "6px 10px", borderRadius: 6, cursor: "pointer" }}
+                  >
+                    {hostRunning ? "Stop Legacy Agent" : "Start Legacy Agent"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleGenerateInvite}
+                    style={{ padding: "6px 10px", borderRadius: 6, cursor: "pointer" }}
+                  >
+                    Legacy Invite JSON
+                  </button>
+                </div>
+                {hostInviteFile && (
+                  <p style={{ color: "var(--text-muted)", marginBottom: 4 }}>
+                    Legacy invite file: <code>{hostInviteFile}</code>
+                  </p>
+                )}
+                {inviteJson && (
+                  <div style={{ marginTop: 6 }}>
+                    <textarea readOnly rows={5} value={inviteJson} style={{ width: "100%", fontFamily: "monospace", fontSize: 11 }} />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(inviteJson).then(() => {
+                          setCopiedInvite(true);
+                          window.setTimeout(() => setCopiedInvite(false), 2000);
+                        }).catch(() => {});
+                      }}
+                      style={{ marginTop: 4, padding: "4px 10px", borderRadius: 6, cursor: "pointer" }}
+                    >
+                      {copiedInvite ? "Copied!" : "Copy Legacy JSON"}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </section>

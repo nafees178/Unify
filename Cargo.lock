@@ -1255,7 +1255,17 @@ dependencies = [
 name = "unify-core"
 version = "0.1.0"
 dependencies = [
+ "bytes",
+ "chrono",
+ "hex",
+ "rand",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "sha2",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "unify-authz",
  "unify-automation",
@@ -1269,6 +1279,7 @@ dependencies = [
  "unify-transfer",
  "unify-transport",
  "unify-types",
+ "uuid",
 ]
 
 [[package]]
@@ -1310,6 +1321,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "chrono",
+ "hex",
  "jni",
  "rustls-pki-types",
  "serde_json",

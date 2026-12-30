@@ -27,6 +27,53 @@ export interface AuditEvent {
   created_at_ms: number;
 }
 
+export interface DiscoveredPeer {
+  temp_id: string;
+  display_name: string;
+  device_type: string;
+  host: string;
+  port: number;
+  last_seen_ms: number;
+  protocol_major: number;
+}
+
+export interface PendingPairingView {
+  request_id: string;
+  direction: "Incoming" | "Outgoing";
+  remote_peer_id: string;
+  remote_name: string;
+  remote_device_type: string;
+  remote_addr: string;
+  sas_code: string;
+  expires_at_ms: number;
+}
+
+export interface RuntimeTrustedPeer {
+  peer_id: string;
+  short_id: string;
+  name: string;
+  device_type: string;
+  online: boolean;
+  last_endpoint: string | null;
+  last_seen_ms: number | null;
+  grant_epoch: number;
+}
+
+export interface RuntimeSnapshot {
+  running: boolean;
+  mode: "available" | "paused" | "offline";
+  device_name: string;
+  device_type: string;
+  local_peer_id: string;
+  local_short_id: string;
+  local_port: number;
+  discovered_peers: DiscoveredPeer[];
+  pending_pairings: PendingPairingView[];
+  trusted_peers: RuntimeTrustedPeer[];
+  connected_peer_ids: string[];
+  last_error: string | null;
+}
+
 interface TauriCoreApi {
   invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;
 }
@@ -42,8 +89,20 @@ function getTauriInvoke(): TauriCoreApi["invoke"] | null {
 
 export function useUnifyAgent() {
   const [status, setStatus] = useState<AgentStatus | null>(null);
+  const [runtimeState, setRuntimeState] = useState<RuntimeSnapshot | null>(null);
   const [peers, setPeers] = useState<TrustedPeer[]>([]);
   const [isTauri, setIsTauri] = useState(false);
+
+  const refreshRuntime = async () => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return;
+    try {
+      const snap = await invoke<RuntimeSnapshot>("get_runtime_state");
+      setRuntimeState(snap);
+    } catch {
+      // Ignore transient query errors.
+    }
+  };
 
   const refreshPeers = async () => {
     const invoke = getTauriInvoke();
@@ -64,6 +123,12 @@ export function useUnifyAgent() {
       .then((res) => setStatus(res))
       .catch(() => setStatus(null));
     void refreshPeers();
+    void refreshRuntime();
+    const timer = window.setInterval(() => {
+      void refreshRuntime();
+      void refreshPeers();
+    }, 1500);
+    return () => window.clearInterval(timer);
   }, []);
 
   const saveNote = async (body: string): Promise<string | null> => {
@@ -177,11 +242,77 @@ export function useUnifyAgent() {
     return invoke<string>("open_received_folder");
   };
 
+  const setAvailability = async (mode: "available" | "paused" | "offline") => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    const res = await invoke<string>("set_availability", { mode });
+    await refreshRuntime();
+    return res;
+  };
+
+  const requestPairing = async (host: string, port: number) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    const res = await invoke<PendingPairingView>("request_pairing", { host, port });
+    await refreshRuntime();
+    return res;
+  };
+
+  const acceptPairing = async (reqId: string) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    const res = await invoke<string>("accept_pairing", { reqId });
+    await refreshRuntime();
+    return res;
+  };
+
+  const rejectPairing = async (reqId: string) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    const res = await invoke<string>("reject_pairing", { reqId });
+    await refreshRuntime();
+    return res;
+  };
+
+  const sendNoteToPeer = async (peerIdHex: string, body: string) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    return invoke<string>("send_note_to_peer", { peerIdHex, body });
+  };
+
+  const sendClipToPeer = async (peerIdHex: string, text: string) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    return invoke<string>("send_clip_to_peer", { peerIdHex, text });
+  };
+
+  const sendRingToPeer = async (peerIdHex: string, start: boolean) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    return invoke<string>("send_ring_to_peer", { peerIdHex, start });
+  };
+
+  const listLocalInterfaces = async (): Promise<string[]> => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return [];
+    return invoke<string[]>("list_local_interfaces");
+  };
+
   return {
     isTauri,
     status,
+    runtimeState,
     peers,
     refreshPeers,
+    refreshRuntime,
+    setAvailability,
+    requestPairing,
+    acceptPairing,
+    rejectPairing,
+    sendNoteToPeer,
+    sendClipToPeer,
+    sendRingToPeer,
+    listLocalInterfaces,
     saveNote,
     listNotes,
     deleteNote,

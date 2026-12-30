@@ -18,6 +18,7 @@ hex = "0.4"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tauri = { version = "2", features = ["tray-icon"] }
+tokio = { version = "1.43", features = ["rt-multi-thread", "macros", "sync", "time"] }
 unify-core = { path = "../../../crates/unify-core" }
 unify-features = { path = "../../../crates/unify-features" }
 unify-identity = { path = "../../../crates/unify-identity" }
