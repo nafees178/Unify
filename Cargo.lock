@@ -1145,12 +1145,20 @@ dependencies = [
 name = "unify-cli"
 version = "0.1.0"
 dependencies = [
+ "bytes",
+ "chrono",
+ "hex",
+ "rustls-pki-types",
  "serde_json",
  "tokio",
+ "tokio-rustls",
  "unify-core",
  "unify-discovery",
+ "unify-features",
  "unify-identity",
  "unify-protocol",
+ "unify-transfer",
+ "unify-transport",
  "unify-types",
 ]
 
@@ -1198,7 +1206,9 @@ dependencies = [
 name = "unify-features"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "serde",
+ "sha2",
  "unify-types",
 ]
 
@@ -1286,6 +1296,7 @@ dependencies = [
  "rand",
  "rustls",
  "rustls-pki-types",
+ "sha2",
  "tokio",
  "tokio-rustls",
  "unify-identity",
@@ -1307,6 +1318,8 @@ dependencies = [
 name = "unify-win-agent"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",
