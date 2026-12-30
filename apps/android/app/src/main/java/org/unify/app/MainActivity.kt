@@ -808,37 +808,74 @@ private fun ToolsTab(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var urlDraft by remember { mutableStateOf("https://github.com/nafees178/Unify") }
+    val stateJson by UnifyPeerService.runtimeStateJson.collectAsState()
+    val trustedPeersList = remember(stateJson) {
+        val out = mutableListOf<Pair<String, String>>()
+        try {
+            val arr = JSONObject(stateJson).optJSONArray("trusted_peers") ?: JSONArray()
+            for (i in 0 until arr.length()) {
+                val p = arr.optJSONObject(i) ?: continue
+                val id = p.optString("peer_id")
+                val name = "${p.optString("name", "Peer")} (${p.optString("device_type", "device")})"
+                if (id.isNotBlank()) out.add(id to name)
+            }
+        } catch (_: Exception) {
+        }
+        out
+    }
+    var selectedPeerId by remember { mutableStateOf<String?>(null) }
+    val activePeerId = selectedPeerId?.takeIf { id -> trustedPeersList.any { it.first == id } }
+        ?: trustedPeersList.firstOrNull()?.first
 
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("M13 URL Handoff", style = MaterialTheme.typography.titleMedium)
-            OutlinedTextField(
-                value = urlDraft,
-                onValueChange = { urlDraft = it },
-                label = { Text("https:// URL to open on PC") },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Button(
-                enabled = inviteJson.isNotBlank() && urlDraft.isNotBlank(),
-                onClick = {
-                    val u = urlDraft.trim()
-                    onStatus("Sending handoff URL...")
-                    scope.launch {
-                        val res = withContext(Dispatchers.IO) {
-                            UnifyCoreBridge.nativeSendHandoffUrl(targetAddr, inviteJson, u)
-                        }
-                        onStatus(res)
-                    }
-                },
-            ) {
-                Text("Handoff URL to PC")
+    if (trustedPeersList.isNotEmpty()) {
+        Text("Target Device:", style = MaterialTheme.typography.labelLarge)
+        trustedPeersList.forEach { (id, label) ->
+            if (id == activePeerId) {
+                Button(onClick = { selectedPeerId = id }, modifier = Modifier.fillMaxWidth()) {
+                    Text("✓ $label")
+                }
+            } else {
+                OutlinedButton(onClick = { selectedPeerId = id }, modifier = Modifier.fillMaxWidth()) {
+                    Text(label)
+                }
             }
         }
     }
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("M16 Health & M17 Ring", style = MaterialTheme.typography.titleMedium)
+            Text("URL Handoff", style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(
+                value = urlDraft,
+                onValueChange = { urlDraft = it },
+                label = { Text("https:// URL to open on target device") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Button(
+                enabled = (activePeerId != null || inviteJson.isNotBlank()) && urlDraft.isNotBlank(),
+                onClick = {
+                    val u = urlDraft.trim()
+                    onStatus("Sending handoff URL…")
+                    scope.launch {
+                        val res = withContext(Dispatchers.IO) {
+                            if (activePeerId != null) {
+                                UnifyCoreBridge.nativeSendHandoffToPeer(activePeerId, u)
+                            } else {
+                                UnifyCoreBridge.nativeSendHandoffUrl(targetAddr, inviteJson, u)
+                            }
+                        }
+                        onStatus(res)
+                    }
+                },
+            ) {
+                Text("Handoff URL")
+            }
+        }
+    }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Device Health & Find Device", style = MaterialTheme.typography.titleMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     enabled = inviteJson.isNotBlank(),
@@ -858,18 +895,22 @@ private fun ToolsTab(
                     Text("Send Health")
                 }
                 OutlinedButton(
-                    enabled = inviteJson.isNotBlank(),
+                    enabled = activePeerId != null || inviteJson.isNotBlank(),
                     onClick = {
-                        onStatus("Sending 5s opt-in ring request...")
+                        onStatus("Sending ring request…")
                         scope.launch {
                             val res = withContext(Dispatchers.IO) {
-                                UnifyCoreBridge.nativeSendRing(targetAddr, inviteJson, 5)
+                                if (activePeerId != null) {
+                                    UnifyCoreBridge.nativeSendRingToPeer(activePeerId, 1)
+                                } else {
+                                    UnifyCoreBridge.nativeSendRing(targetAddr, inviteJson, 5)
+                                }
                             }
                             onStatus(res)
                         }
                     },
                 ) {
-                    Text("Ring PC (5s)")
+                    Text("Find Device")
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
