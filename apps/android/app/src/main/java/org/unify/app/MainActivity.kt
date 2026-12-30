@@ -74,6 +74,7 @@ import org.unify.app.service.UnifyPeerService
 import org.unify.app.stylus.UnifyStylusPad
 import org.unify.app.ui.QrCodePanel
 import org.unify.app.ui.QrScannerPanel
+import org.unify.app.ui.decodeQrImage
 import org.unify.bridge.UnifyCoreBridge
 import java.io.File
 
@@ -286,6 +287,30 @@ private fun HomeTab(
     var showQr by remember { mutableStateOf(false) }
     var showScanner by remember { mutableStateOf(false) }
     var scanningRequest by remember { mutableStateOf(false) }
+    fun pairQr(raw: String) {
+        showScanner = false
+        scanningRequest = true
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { UnifyCoreBridge.nativeRequestQrPairing(raw) }
+                onStatus(if (result.startsWith("error:")) result else "QR verified. Compare the six-digit pairing code on both devices.")
+            } finally { scanningRequest = false }
+        }
+    }
+    val qrImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            scanningRequest = true
+            scope.launch {
+                try {
+                    val raw = withContext(Dispatchers.IO) { decodeQrImage(context, uri) }
+                    pairQr(raw)
+                } catch (e: Exception) {
+                    scanningRequest = false
+                    onStatus("No readable pairing QR in selected image")
+                }
+            }
+        }
+    }
     val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         showScanner = granted
         if (!granted) onStatus("Camera permission is required to scan a pairing QR code.")
@@ -483,17 +508,9 @@ private fun HomeTab(
     }, enabled = !scanningRequest, modifier = Modifier.fillMaxWidth()) {
         Text(if (showScanner) "Close QR Scanner" else "Scan Pairing QR")
     }
-    if (showScanner) {
-        QrScannerPanel { raw ->
-            showScanner = false
-            scanningRequest = true
-            scope.launch {
-                try {
-                    val result = withContext(Dispatchers.IO) { UnifyCoreBridge.nativeRequestQrPairing(raw) }
-                    onStatus(if (result.startsWith("error:")) result else "QR verified. Compare the six-digit pairing code on both devices.")
-                } finally { scanningRequest = false }
-            }
-        }
+    if (showScanner) QrScannerPanel(onScanned = ::pairQr)
+    OutlinedButton(onClick = { showScanner = false; qrImagePicker.launch("image/*") }, enabled = !scanningRequest, modifier = Modifier.fillMaxWidth()) {
+        Text("Choose Pairing QR Image")
     }
 
     // Advanced Network Diagnostics (collapsed by default — keeps normal UX clean)

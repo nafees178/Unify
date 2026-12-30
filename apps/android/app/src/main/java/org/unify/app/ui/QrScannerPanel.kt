@@ -1,5 +1,8 @@
 package org.unify.app.ui
 
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -25,6 +28,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.PlanarYUVLuminanceSource
+import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
 import java.util.concurrent.Executors
@@ -107,4 +111,26 @@ private fun decodeQr(image: ImageProxy): String? {
         val source = PlanarYUVLuminanceSource(luminance, width, height, 0, 0, width, height, false)
         QRCodeReader().decode(BinaryBitmap(HybridBinarizer(source))).text
     } catch (_: Exception) { null }
+}
+
+
+/** Decode a user-selected QR image locally when a camera cannot focus or is unavailable. */
+fun decodeQrImage(context: Context, uri: Uri): String {
+    val resolver = context.contentResolver
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+    require(bounds.outWidth > 0 && bounds.outHeight > 0) { "Invalid image" }
+    val options = BitmapFactory.Options().apply {
+        while (maxOf(bounds.outWidth, bounds.outHeight) / inSampleSize.coerceAtLeast(1) > 2048) {
+            inSampleSize = inSampleSize.coerceAtLeast(1) * 2
+        }
+    }
+    val bitmap = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+        ?: throw IllegalArgumentException("Unable to open QR image")
+    try {
+        val pixels = IntArray(bitmap.width * bitmap.height)
+        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        val source = RGBLuminanceSource(bitmap.width, bitmap.height, pixels)
+        return QRCodeReader().decode(BinaryBitmap(HybridBinarizer(source))).text
+    } finally { bitmap.recycle() }
 }
