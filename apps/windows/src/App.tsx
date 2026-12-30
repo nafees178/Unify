@@ -621,13 +621,65 @@ export function App() {
           </section>
         )}
 
+        {current.id === "transfers" && (
+          <section className="card" aria-live="polite">
+            <h2 style={{ marginTop: 0, fontSize: 16 }}>Transfer Center (M01)</h2>
+            <p style={{ fontSize: 13, color: "var(--text-muted)", marginTop: 0 }}>
+              Incoming verified files are saved to{" "}
+              <code>%LOCALAPPDATA%\Unify\received</code> using chunked SHA-256 staging and{" "}
+              <code>KeepBoth</code> collision safety.
+            </p>
+            <div style={{ marginBottom: 12 }}>
+              <button
+                type="button"
+                onClick={() => void handleToggleHost()}
+                style={{ padding: "8px 14px", borderRadius: 8, cursor: "pointer" }}
+              >
+                {hostRunning ? "Stop Receiving Host" : "Start Receiving Host"}
+              </button>
+              <span style={{ marginLeft: 10, fontSize: 12, color: hostRunning ? "var(--ok)" : "var(--text-muted)" }}>
+                {hostRunning ? "LISTENING on TLS 1.3" : "Host stopped"}
+              </span>
+            </div>
+            <h3 style={{ fontSize: 14, marginBottom: 8 }}>Recent Trust &amp; Transfer Activity</h3>
+            {auditEvents.length === 0 ? (
+              <p style={{ color: "var(--text-muted)", marginBottom: 0 }}>No transfer events recorded yet.</p>
+            ) : (
+              <div style={{ display: "grid", gap: 6 }}>
+                {auditEvents.slice(0, 15).map((ev, idx) => (
+                  <div
+                    key={`tx-${ev.created_at_ms}-${idx}`}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      fontSize: 12,
+                      padding: "6px 10px",
+                      borderRadius: 6,
+                      border: "1px solid var(--border)",
+                      background: "var(--bg)",
+                    }}
+                  >
+                    <span>
+                      <strong>{ev.module_id}</strong> · {ev.action_code} ({ev.outcome})
+                    </span>
+                    <span style={{ color: "var(--text-muted)" }}>
+                      {new Date(ev.created_at_ms).toLocaleTimeString()}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
         {current.id !== "dashboard" &&
           current.id !== "pair" &&
           current.id !== "clipboard" &&
           current.id !== "inbox" &&
           current.id !== "automations" &&
           current.id !== "notifications" &&
-          current.id !== "settings" && (
+          current.id !== "settings" &&
+          current.id !== "transfers" && (
           <section className="card" aria-live="polite">
             <h2 style={{ marginTop: 0, fontSize: 16 }}>Local Agent Status</h2>
             <p style={{ marginBottom: 0, color: "var(--text-muted)" }}>
