@@ -246,6 +246,54 @@ fn send_media_key(command: String) -> Result<bool, String> {
 }
 
 #[tauri::command]
+fn read_clipboard_text() -> Result<Option<String>, String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::c_void;
+        use std::ptr;
+        const CF_UNICODETEXT: u32 = 13;
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn OpenClipboard(h_wnd_new_owner: *mut c_void) -> i32;
+            fn CloseClipboard() -> i32;
+            fn GetClipboardData(u_format: u32) -> *mut c_void;
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GlobalLock(h_mem: *mut c_void) -> *mut c_void;
+            fn GlobalUnlock(h_mem: *mut c_void) -> i32;
+        }
+        unsafe {
+            if OpenClipboard(ptr::null_mut()) == 0 {
+                return Ok(None);
+            }
+            let h_mem = GetClipboardData(CF_UNICODETEXT);
+            if h_mem.is_null() {
+                let _ = CloseClipboard();
+                return Ok(None);
+            }
+            let p = GlobalLock(h_mem) as *const u16;
+            if p.is_null() {
+                let _ = CloseClipboard();
+                return Ok(None);
+            }
+            let mut len = 0usize;
+            while *p.add(len) != 0 && len < 262_144 {
+                len += 1;
+            }
+            let text = String::from_utf16_lossy(std::slice::from_raw_parts(p, len));
+            let _ = GlobalUnlock(h_mem);
+            let _ = CloseClipboard();
+            return Ok(Some(text));
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(None)
+    }
+}
+
+#[tauri::command]
 fn apply_clipboard_text(text: String) -> Result<bool, String> {
     #[cfg(target_os = "windows")]
     {
@@ -462,6 +510,7 @@ fn main() {
             revoke_peer,
             open_received_folder,
             send_media_key,
+            read_clipboard_text,
             apply_clipboard_text,
             get_local_health,
             get_host_status,

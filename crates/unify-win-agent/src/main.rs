@@ -545,6 +545,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
+        Some("--clip-read") => {
+            match win_native::read_clipboard_text() {
+                Some(text) if looks_sensitive(&text) => {
+                    println!("{}", serde_json::json!({ "available": true, "suppressed": true }));
+                }
+                Some(text) => {
+                    println!("{}", serde_json::json!({ "available": true, "suppressed": false, "text": text }));
+                }
+                None => {
+                    println!("{}", serde_json::json!({ "available": false }));
+                }
+            }
+        }
         Some("--host") => {
             let bind_addr = args.get(2).map(String::as_str).unwrap_or("0.0.0.0:42420");
             let out_dir = PathBuf::from(args.get(3).map(String::as_str).unwrap_or("AI/received"));

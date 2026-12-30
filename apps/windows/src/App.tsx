@@ -404,11 +404,27 @@ export function App() {
             <div style={{ display: "flex", alignItems: "center", gap: 12, marginTop: 10 }}>
               <button
                 type="button"
+                disabled={privateClipboard}
+                onClick={async () => {
+                  const text = await agent.readClipboardText().catch(() => null);
+                  if (text) {
+                    setClipboardDraft(text);
+                    setClipboardStatus(`Loaded ${text.length} chars from Windows clipboard.`);
+                  } else {
+                    setClipboardStatus("Clipboard is empty or non-text.");
+                  }
+                }}
+                style={{ padding: "8px 14px", borderRadius: 8, cursor: "pointer" }}
+              >
+                Read Windows Clipboard
+              </button>
+              <button
+                type="button"
                 disabled={privateClipboard || !clipboardDraft.trim()}
                 onClick={handleQueueClipboard}
                 style={{ padding: "8px 14px", borderRadius: 8, cursor: "pointer" }}
               >
-                Queue Manual Send
+                Apply to Clipboard
               </button>
               {clipboardStatus && (
                 <span style={{ fontSize: 13, color: "var(--text-muted)" }}>{clipboardStatus}</span>

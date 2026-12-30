@@ -151,6 +151,12 @@ export function useUnifyAgent() {
     return invoke("get_local_health");
   };
 
+  const readClipboardText = async (): Promise<string | null> => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    return invoke<string | null>("read_clipboard_text");
+  };
+
   const applyClipboardText = async (text: string): Promise<boolean | null> => {
     const invoke = getTauriInvoke();
     if (!invoke) return null;
@@ -188,6 +194,7 @@ export function useUnifyAgent() {
     listAuditEvents,
     runOneWaySync,
     getLocalHealth,
+    readClipboardText,
     applyClipboardText,
     sendMediaKey,
     openReceivedFolder,
