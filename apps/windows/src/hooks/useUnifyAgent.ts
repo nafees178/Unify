@@ -11,6 +11,14 @@ export interface PersistedNote {
   created_at_ms: number;
 }
 
+export interface TrustedPeer {
+  peer_id: string;
+  peer_id_short: string;
+  name: string;
+  device_type: string;
+  grant_epoch: number;
+}
+
 interface TauriCoreApi {
   invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;
 }
@@ -26,7 +34,19 @@ function getTauriInvoke(): TauriCoreApi["invoke"] | null {
 
 export function useUnifyAgent() {
   const [status, setStatus] = useState<AgentStatus | null>(null);
+  const [peers, setPeers] = useState<TrustedPeer[]>([]);
   const [isTauri, setIsTauri] = useState(false);
+
+  const refreshPeers = async () => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return;
+    try {
+      const list = await invoke<TrustedPeer[]>("list_trusted_peers");
+      setPeers(list);
+    } catch {
+      // Ignore transient query errors.
+    }
+  };
 
   useEffect(() => {
     const invoke = getTauriInvoke();
@@ -35,6 +55,7 @@ export function useUnifyAgent() {
     invoke<AgentStatus>("get_agent_status")
       .then((res) => setStatus(res))
       .catch(() => setStatus(null));
+    void refreshPeers();
   }, []);
 
   const saveNote = async (body: string): Promise<string | null> => {
@@ -55,5 +76,29 @@ export function useUnifyAgent() {
     return invoke<boolean>("check_handoff_url", { url });
   };
 
-  return { isTauri, status, saveNote, listNotes, checkHandoffUrl };
+  const generatePairingInvite = async (bindAddr: string): Promise<string | null> => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    return invoke<string>("generate_pairing_invite", { bindAddr });
+  };
+
+  const revokePeer = async (peerIdHex: string): Promise<number | null> => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    const epoch = await invoke<number>("revoke_peer", { peerIdHex });
+    await refreshPeers();
+    return epoch;
+  };
+
+  return {
+    isTauri,
+    status,
+    peers,
+    refreshPeers,
+    saveNote,
+    listNotes,
+    checkHandoffUrl,
+    generatePairingInvite,
+    revokePeer,
+  };
 }

@@ -35,6 +35,9 @@ export function App() {
   const [clipboardStatus, setClipboardStatus] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
   const [dryRunResult, setDryRunResult] = useState<string | null>(null);
+  const [bindAddr, setBindAddr] = useState("0.0.0.0:42420");
+  const [inviteJson, setInviteJson] = useState<string | null>(null);
+  const [pairError, setPairError] = useState<string | null>(null);
   const [notes, setNotes] = useState<NoteEntry[]>(() => {
     try {
       const saved = localStorage.getItem(NOTES_STORAGE_KEY);
@@ -58,6 +61,30 @@ export function App() {
       // Ignore quota errors in restricted webviews.
     }
   }, [notes]);
+
+  useEffect(() => {
+    if (!agent.isTauri) return;
+    agent.listNotes().then((rows) => {
+      if (!rows || rows.length === 0) return;
+      setNotes(
+        rows.map((r, i) => ({
+          id: `db-${r.created_at_ms}-${i}`,
+          text: r.text,
+          createdAt: new Date(r.created_at_ms).toLocaleTimeString(),
+        }))
+      );
+    }).catch(() => {});
+  }, [agent.isTauri]);
+
+  const handleGenerateInvite = async () => {
+    setPairError(null);
+    const inv = await agent.generatePairingInvite(bindAddr.trim());
+    if (inv) {
+      setInviteJson(inv);
+    } else {
+      setPairError("Open inside unify-desktop.exe to generate a signed pairing invite.");
+    }
+  };
 
   const current = WINDOWS_ROUTES.find((r) => r.id === activeId) ?? WINDOWS_ROUTES[0];
 
@@ -112,6 +139,87 @@ export function App() {
           <h1 style={{ margin: "8px 0 4px" }}>{current.label}</h1>
           <p style={{ margin: 0, color: "var(--text-muted)" }}>{current.description}</p>
         </header>
+
+        {current.id === "pair" && (
+          <section className="card">
+            <h2 style={{ marginTop: 0, fontSize: 16 }}>Generate Pairing Invite</h2>
+            <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+              <input
+                type="text"
+                value={bindAddr}
+                onChange={(e) => setBindAddr(e.target.value)}
+                placeholder="Host bind address (e.g. 0.0.0.0:42420)"
+                style={{
+                  flex: 1,
+                  padding: "8px 12px",
+                  borderRadius: 8,
+                  border: "1px solid var(--border)",
+                  background: "var(--bg)",
+                  color: "var(--text)",
+                }}
+              />
+              <button
+                type="button"
+                onClick={handleGenerateInvite}
+                style={{ padding: "8px 14px", borderRadius: 8, cursor: "pointer" }}
+              >
+                Generate Invite
+              </button>
+            </div>
+            {pairError && <p style={{ color: "var(--warn)", fontSize: 13 }}>{pairError}</p>}
+            {inviteJson && (
+              <textarea
+                readOnly
+                rows={7}
+                value={inviteJson}
+                style={{
+                  width: "100%",
+                  padding: 10,
+                  borderRadius: 8,
+                  border: "1px solid var(--border)",
+                  background: "var(--bg)",
+                  color: "var(--text)",
+                  fontFamily: "monospace",
+                  fontSize: 12,
+                }}
+              />
+            )}
+            <h3 style={{ fontSize: 15, marginTop: 18 }}>Trusted Peers ({agent.peers.length})</h3>
+            {agent.peers.length === 0 ? (
+              <p style={{ color: "var(--text-muted)", marginBottom: 0 }}>
+                No paired peers persisted yet.
+              </p>
+            ) : (
+              <div style={{ display: "grid", gap: 8 }}>
+                {agent.peers.map((p) => (
+                  <div
+                    key={p.peer_id}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      padding: 10,
+                      borderRadius: 8,
+                      border: "1px solid var(--border)",
+                      background: "var(--bg)",
+                    }}
+                  >
+                    <div>
+                      <strong>{p.name}</strong> ({p.peer_id_short}) · {p.device_type} · epoch {p.grant_epoch}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void agent.revokePeer(p.peer_id)}
+                      style={{ padding: "4px 10px", borderRadius: 6, cursor: "pointer" }}
+                    >
+                      Revoke
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
 
         {current.id === "dashboard" && (
           <section className="card" aria-live="polite">
@@ -293,7 +401,7 @@ export function App() {
           </section>
         )}
 
-        {current.id !== "dashboard" && current.id !== "clipboard" && current.id !== "inbox" && current.id !== "automations" && (
+        {current.id !== "dashboard" && current.id !== "pair" && current.id !== "clipboard" && current.id !== "inbox" && current.id !== "automations" && (
           <section className="card" aria-live="polite">
             <h2 style={{ marginTop: 0, fontSize: 16 }}>Local Agent Status</h2>
             <p style={{ marginBottom: 0, color: "var(--text-muted)" }}>
