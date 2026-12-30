@@ -1,6 +1,6 @@
 # Current State
 
-- **Last pushed commit:** `84c44b1` on `origin/main` (`https://github.com/nafees178/Unify.git`)
+- **Last pushed commit:** `d40fbb3` (plus incoming Win32 `SendInput` commit) on `origin/main` (`https://github.com/nafees178/Unify.git`)
 - **Distribution model:** GitHub Releases only (`.github/workflows/release.yml` builds Windows portable zip + Android APK + SHA-256 checksums; no Google Play or Microsoft Store dependency).
 - **Verified built executables & suites:**
   - **Windows Tauri 2 desktop binary:** `apps/windows/src-tauri/target/debug/unify-desktop.exe` (`cargo build` **PASSED** in `1m 06s`, `tauri v2.13.1`, persistent `UnifyCore::init_at_path`, icons bundled, allowlisted IPC hook wired).
