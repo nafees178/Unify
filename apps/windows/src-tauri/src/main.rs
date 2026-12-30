@@ -211,6 +211,33 @@ fn delete_inbox_note(state: State<'_, AppState>, id_hex: String) -> Result<usize
 }
 
 #[tauri::command]
+fn send_handoff_to_peer(state: State<'_, AppState>, peer_id_hex: String, url: String) -> Result<String, String> {
+    let peer = parse_peer_id_hex(&peer_id_hex)?;
+    state.tokio_rt.block_on(state.peer_rt.send_handoff_url(peer, &url)).map_err(|e| e.to_string())?;
+    Ok("Link offered; recipient approval required".into())
+}
+
+#[tauri::command]
+fn resolve_handoff(state: State<'_, AppState>, activity_id: String, open: bool) -> Result<(), String> {
+    if open {
+        let url = state.peer_rt.handoff_url(&activity_id).map_err(|e| e.to_string())?;
+        #[cfg(target_os = "windows")]
+        {
+            use std::ffi::c_void;
+            #[link(name = "shell32")]
+            unsafe extern "system" { fn ShellExecuteW(hwnd: *mut c_void, operation: *const u16, file: *const u16, parameters: *const u16, directory: *const u16, show: i32) -> isize; }
+            let verb: Vec<u16> = "open\0".encode_utf16().collect();
+            let uri: Vec<u16> = url.encode_utf16().chain([0]).collect();
+            let result = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), uri.as_ptr(), std::ptr::null(), std::ptr::null(), 1) };
+            if result <= 32 { return Err("Windows could not open the link".into()); }
+        }
+        #[cfg(not(target_os = "windows"))]
+        return Err("Opening links is unsupported on this platform".into());
+    }
+    state.peer_rt.resolve_handoff(&activity_id, open).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn check_handoff_url(url: String) -> bool {
     unify_features::is_safe_handoff_url(&url)
 }
@@ -730,6 +757,8 @@ fn main() {
             list_inbox_notes,
             delete_inbox_note,
             check_handoff_url,
+            send_handoff_to_peer,
+            resolve_handoff,
             generate_pairing_invite,
             list_trusted_peers,
             list_audit_events,

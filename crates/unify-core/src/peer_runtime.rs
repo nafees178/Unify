@@ -125,6 +125,15 @@ pub struct AuditEventView {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PendingHandoffView {
+    pub activity_id: String,
+    pub from_peer: String,
+    pub from_name: String,
+    pub url: String,
+    pub expires_at_ms: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RuntimeSnapshot {
     pub running: bool,
     pub mode: AvailabilityMode,
@@ -135,6 +144,7 @@ pub struct RuntimeSnapshot {
     pub local_port: u16,
     pub discovered_peers: Vec<DiscoveredPeer>,
     pub pending_pairings: Vec<PendingPairingView>,
+    pub pending_handoffs: Vec<PendingHandoffView>,
     pub trusted_peers: Vec<TrustedPeerView>,
     pub connected_peer_ids: Vec<String>,
     pub clipboard_paused: bool,
@@ -177,7 +187,7 @@ pub enum NativeAction {
     Clipboard { text: String },
 }
 
-const NATIVE_FEATURES: &[&str] = &["ring", "clipboard"];
+const NATIVE_FEATURES: &[&str] = &["ring", "clipboard", "handoff"];
 
 impl NativeAction {
     fn feature(&self) -> &'static str {
@@ -206,10 +216,10 @@ struct IncomingFile {
 
 const ROUTE_HINT_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
-fn route_key(identity: &LocalIdentity) -> Result<aead::LessSafeKey, UnifyError> {
+fn local_record_key(identity: &LocalIdentity, label: &[u8]) -> Result<aead::LessSafeKey, UnifyError> {
     let hkdf = hkdf::Hkdf::<Sha256>::new(Some(b"unify-route-at-rest-v1"), &identity.key_der);
     let mut key = [0u8; 32];
-    hkdf.expand(b"encrypted peer route", &mut key).map_err(|_| UnifyError::TransientIo("route key derivation failed".into()))?;
+    hkdf.expand(label, &mut key).map_err(|_| UnifyError::TransientIo("route key derivation failed".into()))?;
     let key = aead::UnboundKey::new(&aead::AES_256_GCM, &key).map_err(|_| UnifyError::TransientIo("route key initialization failed".into()))?;
     Ok(aead::LessSafeKey::new(key))
 }
@@ -222,7 +232,7 @@ fn save_route(st: &SharedState, peer_id: PeerId, address: &str, now: i64) -> Res
     let mut nonce = [0u8; 12];
     rand::thread_rng().fill_bytes(&mut nonce);
     let mut sealed = endpoint.to_string().into_bytes();
-    route_key(&st.identity)?.seal_in_place_append_tag(aead::Nonce::assume_unique_for_key(nonce), aead::Aad::from(peer_id.as_bytes()), &mut sealed)
+    local_record_key(&st.identity, b"encrypted peer route")?.seal_in_place_append_tag(aead::Nonce::assume_unique_for_key(nonce), aead::Aad::from(peer_id.as_bytes()), &mut sealed)
         .map_err(|_| UnifyError::TransientIo("route encryption failed".into()))?;
     let mut encrypted = Vec::with_capacity(12 + sealed.len());
     encrypted.extend_from_slice(&nonce);
@@ -233,10 +243,39 @@ fn save_route(st: &SharedState, peer_id: PeerId, address: &str, now: i64) -> Res
 fn load_route(identity: &LocalIdentity, peer_id: PeerId, encrypted: &[u8]) -> Option<String> {
     let nonce: [u8; 12] = encrypted.get(..12)?.try_into().ok()?;
     let mut sealed = encrypted.get(12..)?.to_vec();
-    let plain = route_key(identity).ok()?.open_in_place(aead::Nonce::assume_unique_for_key(nonce), aead::Aad::from(peer_id.as_bytes()), &mut sealed).ok()?;
+    let plain = local_record_key(identity, b"encrypted peer route").ok()?.open_in_place(aead::Nonce::assume_unique_for_key(nonce), aead::Aad::from(peer_id.as_bytes()), &mut sealed).ok()?;
     let endpoint = std::str::from_utf8(plain).ok()?.parse::<std::net::SocketAddr>().ok()?;
     if endpoint.ip().is_unspecified() || endpoint.ip().is_multicast() || endpoint.port() == 0 { return None; }
     Some(endpoint.to_string())
+}
+
+fn handoff_aad(peer_id: PeerId, activity_id: &[u8]) -> Vec<u8> {
+    [peer_id.as_bytes().as_slice(), activity_id].concat()
+}
+
+fn encrypt_handoff(identity: &LocalIdentity, peer_id: PeerId, activity_id: &[u8], url: &str) -> Result<Vec<u8>, UnifyError> {
+    let mut nonce = [0u8; 12];
+    rand::thread_rng().fill_bytes(&mut nonce);
+    let mut sealed = url.as_bytes().to_vec();
+    local_record_key(identity, b"encrypted handoff")?.seal_in_place_append_tag(aead::Nonce::assume_unique_for_key(nonce), aead::Aad::from(handoff_aad(peer_id, activity_id)), &mut sealed).map_err(|_| UnifyError::TransientIo("handoff encryption failed".into()))?;
+    Ok([nonce.as_slice(), sealed.as_slice()].concat())
+}
+
+fn decrypt_handoff(identity: &LocalIdentity, record: &unify_db::StoredHandoff) -> Option<String> {
+    let nonce = record.encrypted_descriptor.get(..12)?.try_into().ok()?;
+    let mut sealed = record.encrypted_descriptor.get(12..)?.to_vec();
+    let plain = local_record_key(identity, b"encrypted handoff").ok()?.open_in_place(aead::Nonce::assume_unique_for_key(nonce), aead::Aad::from(handoff_aad(record.peer_id, &record.activity_id)), &mut sealed).ok()?;
+    let url = std::str::from_utf8(plain).ok()?;
+    is_safe_handoff_url(url).then(|| url.to_string())
+}
+
+fn visible_handoffs(st: &SharedState) -> Vec<PendingHandoffView> {
+    st.db.pending_handoffs(Utc::now().timestamp_millis()).unwrap_or_default().into_iter().filter_map(|record| {
+        let peer = st.db.get_peer(&record.peer_id).ok().flatten()?;
+        if peer.trust_state != TrustState::Trusted || !native_permission(&st.db, &peer, "handoff").unwrap_or(false) { return None; }
+        let url = decrypt_handoff(&st.identity, &record)?;
+        Some(PendingHandoffView { activity_id: hex::encode(&record.activity_id), from_peer: record.peer_id.to_hex(), from_name: peer.alias.unwrap_or(peer.reported_name), url, expires_at_ms: record.expires_at })
+    }).collect()
 }
 
 struct SharedState {
@@ -423,6 +462,21 @@ impl PeerRuntime {
             Ok(Ok(result)) => result,
             _ => Err(UnifyError::OsRestricted("platform action was not confirmed".into())),
         }
+    }
+
+    /// Revalidate a pending URL immediately before opening it on this device.
+    pub fn handoff_url(&self, activity_id: &str) -> Result<String, UnifyError> {
+        let st = self.inner.lock().unwrap();
+        visible_handoffs(&st).into_iter().find(|offer| offer.activity_id == activity_id).map(|offer| offer.url)
+            .ok_or_else(|| UnifyError::NotFound("handoff is no longer available".into()))
+    }
+
+    pub fn resolve_handoff(&self, activity_id: &str, opened: bool) -> Result<(), UnifyError> {
+        let id = hex::decode(activity_id).map_err(|_| UnifyError::InvalidArgument("invalid handoff identifier".into()))?;
+        let st = self.inner.lock().unwrap();
+        if !visible_handoffs(&st).iter().any(|offer| offer.activity_id == activity_id) { return Err(UnifyError::NotFound("handoff is no longer available".into())); }
+        if !st.db.resolve_handoff(&id, if opened { "opened" } else { "declined" }, Utc::now().timestamp_millis())? { return Err(UnifyError::NotFound("handoff already resolved".into())); }
+        Ok(())
     }
 
     pub fn set_clipboard_paused(&self, paused: bool) -> Result<(), UnifyError> {
@@ -633,6 +687,7 @@ impl PeerRuntime {
                 _ = interval.tick() => {
                     let peers = {
                         let st = self.inner.lock().unwrap();
+                        let _ = st.db.expire_handoffs(Utc::now().timestamp_millis());
                         if st.mode != AvailabilityMode::Available { continue; }
                         st.db.list_trusted_peers().unwrap_or_default().into_iter().map(|p| p.peer_id).collect::<Vec<_>>()
                     };
@@ -762,6 +817,7 @@ impl PeerRuntime {
                 Utc::now().timestamp_millis() - peer.last_seen_ms < 120_000 && !st.peer_endpoints.iter().any(|(id, endpoint)| st.route_last_saved.contains_key(id) && Some(endpoint) == addr.as_ref())
             }).cloned().collect(),
             pending_pairings,
+            pending_handoffs: visible_handoffs(&st),
             trusted_peers,
             connected_peer_ids,
             clipboard_paused: st.db.clipboard_paused().unwrap_or(true),
@@ -1394,27 +1450,22 @@ impl PeerRuntime {
             }
             Some(v1::envelope::Payload::HandoffOffer(offer)) => {
                 let url = offer.url_or_descriptor;
-                if !is_safe_handoff_url(&url) {
-                    return Err(UnifyError::InvalidArgument("invalid handoff URL".into()));
+                if offer.activity_type != "url" || offer.activity_id.len() != 16 || !is_safe_handoff_url(&url) {
+                    return Err(UnifyError::InvalidArgument("invalid handoff URL offer".into()));
                 }
-                if offer.expires_at_ms <= now {
-                    return Err(UnifyError::Expired("handoff expired".into()));
+                if offer.expires_at_ms <= now || offer.expires_at_ms > now + 600_000 {
+                    return Err(UnifyError::Expired("handoff expiry out of range".into()));
                 }
                 {
                     let st = self.inner.lock().unwrap();
-                    let _ = st.db.record_audit(
-                        Some(&sender_id),
-                        "m13.handoff",
-                        "url_received",
-                        &url,
-                        None,
-                    );
-                    let _ = self.event_tx.send(PeerEvent::HandoffReceived {
-                        from_peer: sender_id.to_hex(),
-                        url,
-                    });
+                    let peer = st.db.get_peer(&sender_id)?.ok_or_else(|| UnifyError::Untrusted("unknown peer".into()))?;
+                    if !native_permission(&st.db, &peer, "handoff")? { return Err(UnifyError::PermissionRequired("allow incoming handoff on receiving device".into())); }
+                    let encrypted = encrypt_handoff(&st.identity, sender_id, &offer.activity_id, &url)?;
+                    st.db.store_handoff(&offer.activity_id, &sender_id, &encrypted, offer.expires_at_ms)?;
+                    let _ = st.db.record_audit(Some(&sender_id), "m13.handoff", "offer_received", "pending_user_approval", None);
                 }
-                self.write_ack(stream, local_id, sender_id, env.message_id).await?;
+                let _ = self.event_tx.send(PeerEvent::HandoffReceived { from_peer: sender_id.to_hex(), url });
+                self.write_pending_handoff(stream, local_id, sender_id, env.message_id).await?;
             }
             Some(v1::envelope::Payload::RingRequest(req)) => {
                 let active = req.duration_seconds > 0;
@@ -1532,6 +1583,17 @@ impl PeerRuntime {
         Ok(())
     }
 
+    async fn write_pending_handoff<S: tokio::io::AsyncWrite + Unpin>(&self, stream: &mut S, local_id: PeerId, recipient_id: PeerId, corr_id: Vec<u8>) -> Result<(), UnifyError> {
+        let reply = v1::Envelope {
+            protocol_major: PROTOCOL_MAJOR, protocol_minor: PROTOCOL_MINOR,
+            sender_id: local_id.as_bytes().to_vec(), recipient_id: recipient_id.as_bytes().to_vec(), correlation_id: corr_id,
+            message_kind: v1::MessageKind::Ack as i32, schema_version: 1,
+            result: Some(v1::WireResult { status: v1::ResultStatus::PendingApproval as i32, error_code: v1::ErrorCode::Unspecified as i32, retry_after_ms: 0, redacted_context: "handoff awaiting recipient approval".into() }),
+            ..Default::default()
+        };
+        write_envelope(stream, &reply, MAX_FRAME_BYTES).await
+    }
+
     async fn write_ack<S: tokio::io::AsyncWrite + Unpin>(
         &self,
         stream: &mut S,
@@ -1600,6 +1662,7 @@ impl PeerRuntime {
             return Err(UnifyError::Untrusted("operation response did not match request".into()));
         }
         let result = response.result.ok_or_else(|| UnifyError::InvalidArgument("missing operation result".into()))?;
+        if result.status == v1::ResultStatus::PendingApproval as i32 && matches!(request.payload, Some(v1::envelope::Payload::HandoffOffer(_))) { return Ok(()); }
         if result.status != v1::ResultStatus::Ok as i32 {
             let detail = format!("remote operation rejected: {}", result.redacted_context);
             return Err(match v1::ErrorCode::try_from(result.error_code).ok() {
@@ -1944,6 +2007,5 @@ impl PeerRuntime {
 }
 
 fn is_safe_handoff_url(url: &str) -> bool {
-    let trimmed = url.trim();
-    trimmed.starts_with("https://") || trimmed.starts_with("http://")
+    unify_features::is_safe_handoff_url(url)
 }

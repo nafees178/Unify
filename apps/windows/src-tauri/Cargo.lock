@@ -3795,7 +3795,9 @@ dependencies = [
  "bytes",
  "chrono",
  "hex",
+ "hkdf",
  "rand",
+ "ring",
  "rustls",
  "rustls-pki-types",
  "serde",
@@ -3866,6 +3868,7 @@ dependencies = [
  "serde",
  "sha2 0.10.9",
  "unify-types",
+ "url",
 ]
 
 [[package]]

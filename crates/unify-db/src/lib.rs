@@ -36,6 +36,14 @@ pub struct GrantRecord {
     pub epoch: GrantEpoch,
 }
 
+#[derive(Clone, Debug)]
+pub struct StoredHandoff {
+    pub activity_id: Vec<u8>,
+    pub peer_id: PeerId,
+    pub encrypted_descriptor: Vec<u8>,
+    pub expires_at: i64,
+}
+
 impl Database {
     pub fn open(path: &Path) -> Result<Self, UnifyError> {
         let conn = Connection::open(path)
@@ -189,6 +197,8 @@ impl Database {
             params![peer_id.as_bytes().as_slice()],
         )
         .map_err(|e| UnifyError::TransientIo(format!("revoke grants delete failed: {e}")))?;
+        tx.execute("DELETE FROM handoff_items WHERE peer_id = ?1", params![peer_id.as_bytes().as_slice()])
+            .map_err(|e| UnifyError::TransientIo(format!("revoke handoff delete failed: {e}")))?;
         tx.execute("DELETE FROM peer_routes WHERE peer_id = ?1", params![peer_id.as_bytes().as_slice()])
             .map_err(|e| UnifyError::TransientIo(format!("revoke routes delete failed: {e}")))?;
         tx.execute(
@@ -206,6 +216,35 @@ impl Database {
         tx.commit()
             .map_err(|e| UnifyError::TransientIo(format!("revoke commit failed: {e}")))?;
         Ok(GrantEpoch(new_epoch as u64))
+    }
+
+    pub fn store_handoff(&self, activity_id: &[u8], peer_id: &PeerId, encrypted: &[u8], expires_at: i64) -> Result<(), UnifyError> {
+        self.conn.execute("INSERT INTO handoff_items(activity_id, peer_id, type, encrypted_descriptor, expires_at, state) VALUES (?1, ?2, 'url', ?3, ?4, 'pending')",
+            params![activity_id, peer_id.as_bytes().as_slice(), encrypted, expires_at])
+            .map_err(|e| UnifyError::TransientIo(format!("store handoff: {e}")))?;
+        Ok(())
+    }
+
+    pub fn pending_handoffs(&self, now_ms: i64) -> Result<Vec<StoredHandoff>, UnifyError> {
+        let mut stmt = self.conn.prepare("SELECT activity_id, peer_id, encrypted_descriptor, expires_at FROM handoff_items WHERE type='url' AND state='pending' AND expires_at>?1 ORDER BY expires_at DESC LIMIT 100")
+            .map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        let rows = stmt.query_map(params![now_ms], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, Vec<u8>>(2)?, r.get::<_, i64>(3)?)))
+            .map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        rows.map(|row| {
+            let (activity_id, peer, encrypted_descriptor, expires_at) = row.map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+            Ok(StoredHandoff { activity_id, peer_id: PeerId::from_bytes(&peer)?, encrypted_descriptor, expires_at })
+        }).collect()
+    }
+
+    pub fn resolve_handoff(&self, activity_id: &[u8], disposition: &str, now_ms: i64) -> Result<bool, UnifyError> {
+        let n = self.conn.execute("UPDATE handoff_items SET state=?2, encrypted_descriptor=X'' WHERE activity_id=?1 AND state='pending' AND expires_at>?3",
+            params![activity_id, disposition, now_ms]).map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        Ok(n == 1)
+    }
+
+    pub fn expire_handoffs(&self, now_ms: i64) -> Result<(), UnifyError> {
+        self.conn.execute("DELETE FROM handoff_items WHERE expires_at<=?1", params![now_ms]).map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        Ok(())
     }
 
     /// Persist an encrypted, authenticated route hint for a paired installation.

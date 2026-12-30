@@ -48,6 +48,7 @@ export function App() {
   const [syncDst, setSyncDst] = useState("");
   const [syncResult, setSyncResult] = useState<string | null>(null);
   const [localBattery, setLocalBattery] = useState<string | null>(null);
+  const [handoffTarget, setHandoffTarget] = useState("");
   const [handoffDraft, setHandoffDraft] = useState("");
   const [handoffStatus, setHandoffStatus] = useState<string | null>(null);
   const [manualPairAddr, setManualPairAddr] = useState("");
@@ -404,7 +405,7 @@ export function App() {
                   >
                     <div>
                       <strong>{p.name}</strong> ({p.peer_id_short}) · {p.device_type}
-                      {(["ring", "clipboard"] as const).map(feature => (
+                      {(["ring", "clipboard", "handoff"] as const).map(feature => (
                         <label key={feature} style={{ display: "block", fontSize: 12 }}>
                           <input type="checkbox" checked={agent.runtimeState?.trusted_peers.find(peer => peer.peer_id === p.peer_id)?.allowed_native_actions?.includes(feature) ?? false}
                             onChange={e => void agent.setNativePermission(p.peer_id, feature, e.target.checked).catch(error => setPairError(String(error)))} /> Allow incoming {feature}
@@ -580,6 +581,14 @@ export function App() {
           </section>
         )}
 
+        {(agent.runtimeState?.pending_handoffs ?? []).map(offer => (
+          <section className="card" key={offer.activity_id}>
+            <strong>Incoming link from {offer.from_name}</strong>
+            <p style={{ overflowWrap: "anywhere" }}>{offer.url}</p>
+            <button type="button" onClick={() => void agent.resolveHandoff(offer.activity_id, true).catch(e => setHandoffStatus(String(e)))}>Open Link</button>
+            <button type="button" onClick={() => void agent.resolveHandoff(offer.activity_id, false).catch(e => setHandoffStatus(String(e)))}>Decline</button>
+          </section>
+        ))}
         {current.id === "clipboard" && (
           <section className="card">
             <label style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}>
@@ -698,7 +707,11 @@ export function App() {
               ))}
             </ul>
             <div style={{ marginTop: 18, paddingTop: 14, borderTop: "1px solid var(--border)" }}>
-              <h3 style={{ marginTop: 0, fontSize: 15 }}>M13 Safe URL Handoff Check</h3>
+              <h3 style={{ marginTop: 0, fontSize: 15 }}>Send Link</h3>
+              <select value={handoffTarget} onChange={e => setHandoffTarget(e.target.value)}>
+                <option value="">Choose device</option>
+                {(agent.runtimeState?.trusted_peers ?? []).map(peer => <option key={peer.peer_id} value={peer.peer_id}>{peer.name}</option>)}
+              </select>
               <div style={{ display: "flex", gap: 8 }}>
                 <input
                   type="text"
@@ -716,19 +729,14 @@ export function App() {
                 />
                 <button
                   type="button"
-                  disabled={!handoffDraft.trim()}
+                  disabled={!handoffDraft.trim() || !handoffTarget}
                   onClick={async () => {
-                    const url = handoffDraft.trim();
-                    const safe = await agent.checkHandoffUrl(url);
-                    setHandoffStatus(
-                      safe
-                        ? `ALLOWED safe scheme: ${url}`
-                        : "BLOCKED unsafe scheme (only http:// and https:// allowed)."
-                    );
+                    try { setHandoffStatus(await agent.sendHandoffToPeer(handoffTarget, handoffDraft.trim())); }
+                    catch (e) { setHandoffStatus(String(e)); }
                   }}
                   style={{ padding: "8px 14px", borderRadius: 8, cursor: "pointer" }}
                 >
-                  Verify URL
+                  Send for Approval
                 </button>
               </div>
               {handoffStatus && (

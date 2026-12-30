@@ -29,7 +29,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             break unify_types::PeerId::from_bytes(&hex::decode(peer_id)?)?;
         }
     };
-    println!("Paired. Commands: clipboard, ring, stop, note, quit");
+    println!("Paired. Commands: clipboard, ring, stop, note, handoff, quit");
     for line in lines {
         let command = line?;
         let result = match command.trim() {
@@ -37,6 +37,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "ring" => rt.send_ring(peer, true).await,
             "stop" => rt.send_ring(peer, false).await,
             "note" => rt.send_note(peer, "Unify emulator note verification").await,
+            "handoff" => rt.send_handoff_url(peer, "https://example.com/unify-smoke").await,
             "quit" => break,
             _ => { println!("Unknown command"); continue; }
         };

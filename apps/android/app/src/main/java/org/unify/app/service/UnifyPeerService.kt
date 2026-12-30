@@ -50,6 +50,7 @@ class UnifyPeerService : Service() {
     private var actionJob: Job? = null
     private var ringTimeout: Job? = null
     private val starting = AtomicBoolean(false)
+    private var notifiedHandoffs: Set<String> = emptySet()
 
     override fun onCreate() {
         super.onCreate()
@@ -285,9 +286,32 @@ class UnifyPeerService : Service() {
 
     private fun refreshSnapshot() {
         try {
-            _runtimeStateJson.value = UnifyCoreBridge.nativeGetRuntimeState()
+            val json = UnifyCoreBridge.nativeGetRuntimeState()
+            _runtimeStateJson.value = json
+            updateHandoffNotification(JSONObject(json))
         } catch (_: Throwable) {
         }
+    }
+
+    @Synchronized
+    private fun updateHandoffNotification(snapshot: JSONObject) {
+        val offers = snapshot.optJSONArray("pending_handoffs") ?: return
+        val active = (0 until offers.length()).mapNotNull { offers.optJSONObject(it)?.optString("activity_id") }.toSet()
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (active.isEmpty()) {
+            manager.cancel(4202)
+            notifiedHandoffs = emptySet()
+            return
+        }
+        if (active == notifiedHandoffs || !manager.areNotificationsEnabled()) return
+        val open = PendingIntent.getActivity(this, 4202, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val notification = Notification.Builder(this, "unify_handoff")
+            .setSmallIcon(android.R.drawable.ic_menu_share)
+            .setContentTitle("Incoming link")
+            .setContentText("Open Unify to review ${active.size} pending link(s)")
+            .setContentIntent(open).setAutoCancel(true).build()
+        manager.notify(4202, notification)
+        notifiedHandoffs = active
     }
 
     private fun detectDeviceType(): String {
@@ -307,6 +331,7 @@ class UnifyPeerService : Service() {
                     description = "Shows when Unify is available for local peer-to-peer connections."
                 }
                 mgr.createNotificationChannel(channel)
+                mgr.createNotificationChannel(NotificationChannel("unify_handoff", "Incoming links", NotificationManager.IMPORTANCE_DEFAULT))
             } catch (e: Throwable) {
                 Log.w(TAG, "Notification channel creation failed", e)
             }

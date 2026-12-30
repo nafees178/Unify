@@ -986,6 +986,22 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendFileToPeer(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeGetHandoffUrl(
+    mut env: JNIEnv, _class: JClass, activity_id: JString,
+ ) -> jstring {
+    let result = jstr(&mut env, activity_id).and_then(|id| active_peer_rt()?.handoff_url(&id).map_err(|e| e.to_string()));
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeResolveHandoff(
+    mut env: JNIEnv, _class: JClass, activity_id: JString, opened: jint,
+ ) -> jstring {
+    let result = jstr(&mut env, activity_id).and_then(|id| active_peer_rt()?.resolve_handoff(&id, opened != 0).map_err(|e| e.to_string()));
+    return_jstring(&mut env, match result { Ok(()) => "ok:handoff_resolved".into(), Err(e) => format!("error:{e}") })
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendHandoffToPeer(
     mut env: JNIEnv,
     _class: JClass,
@@ -999,7 +1015,7 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendHandoffToPeer(
         runtime()
             .block_on(rt.send_handoff_url(id, &u))
             .map_err(|e| e.to_string())?;
-        Ok("ok:handoff_sent".into())
+        Ok("ok:handoff_waiting_for_approval".into())
     })();
     return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
 }

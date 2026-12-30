@@ -53,8 +53,8 @@ pub fn default_capabilities() -> Vec<Capability> {
 
 /// Safe URL scheme allowlist for M13 handoff and M01/M20 links.
 pub fn is_safe_handoff_url(url: &str) -> bool {
-    let lower = url.trim().to_ascii_lowercase();
-    lower.starts_with("https://") || lower.starts_with("http://")
+    if url.len() > 4096 || url.chars().any(|c| c.is_control() || c.is_whitespace()) { return false; }
+    url::Url::parse(url).is_ok_and(|uri| matches!(uri.scheme(), "http" | "https") && uri.host().is_some() && uri.username().is_empty() && uri.password().is_none())
 }
 
 // ============================================================================
@@ -277,5 +277,8 @@ mod tests {
         assert!(is_safe_handoff_url("https://example.com"));
         assert!(!is_safe_handoff_url("file:///C:/Windows/cmd.exe"));
         assert!(!is_safe_handoff_url("javascript:alert(1)"));
+        assert!(!is_safe_handoff_url("https://"));
+        assert!(!is_safe_handoff_url("https://user:password@example.com"));
+        assert!(!is_safe_handoff_url("https://example.com/\n"));
     }
 }

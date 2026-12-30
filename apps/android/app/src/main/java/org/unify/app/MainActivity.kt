@@ -136,6 +136,9 @@ private fun UnifyApp(initialSharedText: String?) {
     var statusMessage by remember { mutableStateOf<String?>(null) }
     val initState by UnifyPeerService.initState.collectAsState()
     val serviceError by UnifyPeerService.lastError.collectAsState()
+    val runtimeJson by UnifyPeerService.runtimeStateJson.collectAsState()
+    val pendingHandoffs = remember(runtimeJson) { runCatching { JSONObject(runtimeJson).optJSONArray("pending_handoffs") }.getOrNull() ?: JSONArray() }
+    val handoffScope = rememberCoroutineScope()
     val startupStatus = when (initState) {
         "available" -> "Available for nearby devices"
         "paused" -> "Peer connectivity paused"
@@ -202,6 +205,29 @@ private fun UnifyApp(initialSharedText: String?) {
                     modifier = Modifier.padding(12.dp),
                     style = MaterialTheme.typography.bodySmall,
                 )
+            }
+            for (index in 0 until pendingHandoffs.length()) {
+                val offer = pendingHandoffs.optJSONObject(index) ?: continue
+                val activityId = offer.optString("activity_id")
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Link from ${offer.optString("from_name")}", style = MaterialTheme.typography.titleMedium)
+                        Text(offer.optString("url"), style = MaterialTheme.typography.bodySmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = { handoffScope.launch {
+                                val url = withContext(Dispatchers.IO) { UnifyCoreBridge.nativeGetHandoffUrl(activityId) }
+                                if (url.startsWith("error:")) statusMessage = url
+                                else try {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                    statusMessage = withContext(Dispatchers.IO) { UnifyCoreBridge.nativeResolveHandoff(activityId, 1) }
+                                } catch (_: Exception) { statusMessage = "No browser is available to open the link." }
+                            } }) { Text("Open Link") }
+                            OutlinedButton(onClick = { handoffScope.launch {
+                                statusMessage = withContext(Dispatchers.IO) { UnifyCoreBridge.nativeResolveHandoff(activityId, 0) }
+                            } }) { Text("Decline") }
+                        }
+                    }
+                }
             }
             when (selectedTab) {
                 UnifyTab.Home -> HomeTab(
@@ -462,7 +488,7 @@ private fun HomeTab(
                             style = MaterialTheme.typography.bodyMedium,
                         )
                         val allowed = p.optJSONArray("allowed_native_actions") ?: JSONArray()
-                        listOf("ring" to "Allow incoming ring", "clipboard" to "Allow incoming clipboard").forEach { (feature, label) ->
+                        listOf("ring" to "Allow incoming ring", "clipboard" to "Allow incoming clipboard", "handoff" to "Allow incoming links").forEach { (feature, label) ->
                             val enabled = (0 until allowed.length()).any { allowed.optString(it) == feature }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Switch(checked = enabled, onCheckedChange = { value ->
@@ -926,7 +952,7 @@ private fun ToolsTab(
                 modifier = Modifier.fillMaxWidth(),
             )
             Button(
-                enabled = (activePeerId != null || inviteJson.isNotBlank()) && urlDraft.isNotBlank(),
+                enabled = activePeerId != null && urlDraft.isNotBlank(),
                 onClick = {
                     val u = urlDraft.trim()
                     onStatus("Sending handoff URL…")
@@ -935,14 +961,14 @@ private fun ToolsTab(
                             if (activePeerId != null) {
                                 UnifyCoreBridge.nativeSendHandoffToPeer(activePeerId, u)
                             } else {
-                                UnifyCoreBridge.nativeSendHandoffUrl(targetAddr, inviteJson, u)
+                                "error:select a trusted device"
                             }
                         }
                         onStatus(res)
                     }
                 },
             ) {
-                Text("Handoff URL")
+                Text("Send Link for Approval")
             }
         }
     }

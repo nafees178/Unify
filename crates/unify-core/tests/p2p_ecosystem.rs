@@ -124,6 +124,16 @@ async fn three_peer_symmetric_ecosystem_phone_tablet_without_pc() {
     tablet.set_native_permission(phone.local_peer_id(), "clipboard", false).unwrap();
     assert!(phone.send_clipboard(target_id, "clipboard test").await.is_err());
 
+    assert!(phone.send_handoff_url(target_id, "https://example.com").await.is_err());
+    tablet.set_native_permission(phone.local_peer_id(), "handoff", true).unwrap();
+    assert!(phone.send_handoff_url(target_id, "file:///etc/passwd").await.is_err());
+    phone.send_handoff_url(target_id, "https://example.com/unify").await.unwrap();
+    let offer = tablet.snapshot().pending_handoffs.pop().unwrap();
+    assert_eq!(tablet.handoff_url(&offer.activity_id).unwrap(), "https://example.com/unify");
+    tablet.resolve_handoff(&offer.activity_id, false).unwrap();
+    assert!(tablet.snapshot().pending_handoffs.is_empty());
+    assert!(tablet.handoff_url(&offer.activity_id).is_err());
+
     // 3. Pair PC with Phone and Tablet simultaneously.
     let mut pc_rx = pc.subscribe();
     let (p_pc_view, p_pc_task) = phone.request_pairing(format!("127.0.0.1:{pc_port}")).await.unwrap();
@@ -212,6 +222,10 @@ async fn persistent_peer_reconnects_after_restart_and_endpoint_change() {
     assert!(route_db.authenticated_route(&tablet_id, now + 8 * 24 * 60 * 60 * 1000).unwrap().is_none());
     drop(route_db);
 
+    tablet.set_native_permission(phone.local_peer_id(), "handoff", true).unwrap();
+    phone.send_handoff_url(tablet_id, "https://example.com/persist").await.unwrap();
+    let handoff_id = tablet.snapshot().pending_handoffs[0].activity_id.clone();
+
     // Restart BOTH devices; Tablet binds a DIFFERENT port (simulating IP/port change)
     phone.stop().await;
     tablet.stop().await;
@@ -222,6 +236,8 @@ async fn persistent_peer_reconnects_after_restart_and_endpoint_change() {
     let tablet2 = PeerRuntime::open(&tablet_db, "Tablet", "tablet", base.join("tablet_rx")).unwrap();
     assert_eq!(phone2.snapshot().trusted_peers[0].last_endpoint.as_deref(), Some(format!("127.0.0.1:{tablet_port_1}").as_str()));
     assert!(!phone2.snapshot().trusted_peers[0].online);
+    assert_eq!(tablet2.handoff_url(&handoff_id).unwrap(), "https://example.com/persist");
+    tablet2.resolve_handoff(&handoff_id, false).unwrap();
     let _ = phone2.start("127.0.0.1:0").await.unwrap();
     let tablet_port_2 = tablet2.start("127.0.0.1:0").await.unwrap();
     assert_ne!(tablet_port_1, tablet_port_2);
