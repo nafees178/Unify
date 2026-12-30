@@ -1,0 +1,12 @@
+[package]
+name = "unify-win-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+unify-core.workspace = true
+unify-types.workspace = true

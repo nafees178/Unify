@@ -1,0 +1,18 @@
+[package]
+name = "unify-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tokio.workspace = true
+tracing.workspace = true
+unify-authz.workspace = true
+unify-db.workspace = true
+unify-discovery.workspace = true
+unify-features.workspace = true
+unify-identity.workspace = true
+unify-protocol.workspace = true
+unify-transfer.workspace = true
+unify-transport.workspace = true
+unify-types.workspace = true

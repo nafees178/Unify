@@ -1,0 +1,14 @@
+[package]
+name = "unify-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+tokio.workspace = true
+unify-core.workspace = true
+unify-discovery.workspace = true
+unify-identity.workspace = true
+unify-protocol.workspace = true
+unify-types.workspace = true

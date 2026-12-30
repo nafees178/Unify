@@ -1,0 +1,13 @@
+[package]
+name = "unify-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+unify-core.workspace = true
+unify-protocol.workspace = true
+unify-types.workspace = true

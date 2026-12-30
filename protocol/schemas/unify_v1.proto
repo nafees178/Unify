@@ -1,0 +1,317 @@
+syntax = "proto3";
+
+package unify.v1;
+
+// Stable wire protocol version constants are enforced by unify-protocol.
+// Max control frame size: 1 MiB (1_048_576 bytes).
+// Max bulk frame size: 1 MiB (1_048_576 bytes).
+
+enum ErrorCode {
+  ERROR_CODE_UNSPECIFIED = 0;
+  ERROR_CODE_UNTRUSTED = 1;
+  ERROR_CODE_REVOKED = 2;
+  ERROR_CODE_PERMISSION_REQUIRED = 3;
+  ERROR_CODE_USER_DECLINED = 4;
+  ERROR_CODE_UNSUPPORTED = 5;
+  ERROR_CODE_VERSION_MISMATCH = 6;
+  ERROR_CODE_OFFLINE = 7;
+  ERROR_CODE_EXPIRED = 8;
+  ERROR_CODE_BUSY = 9;
+  ERROR_CODE_QUOTA = 10;
+  ERROR_CODE_NOT_FOUND = 11;
+  ERROR_CODE_INVALID_ARGUMENT = 12;
+  ERROR_CODE_INTEGRITY_FAILED = 13;
+  ERROR_CODE_CONFLICT = 14;
+  ERROR_CODE_CANCELLED = 15;
+  ERROR_CODE_OS_RESTRICTED = 16;
+  ERROR_CODE_TRANSIENT_IO = 17;
+}
+
+enum ResultStatus {
+  RESULT_STATUS_UNSPECIFIED = 0;
+  RESULT_STATUS_OK = 1;
+  RESULT_STATUS_PENDING_APPROVAL = 2;
+  RESULT_STATUS_ERROR = 3;
+}
+
+enum MessageKind {
+  MESSAGE_KIND_UNSPECIFIED = 0;
+  MESSAGE_KIND_HELLO = 1;
+  MESSAGE_KIND_HELLO_ACK = 2;
+  MESSAGE_KIND_CAPABILITY_CHANGED = 3;
+  MESSAGE_KIND_PING = 4;
+  MESSAGE_KIND_PONG = 5;
+  MESSAGE_KIND_GRANT_CHANGED = 6;
+  MESSAGE_KIND_PAIR_REVOKE = 7;
+  MESSAGE_KIND_REQUEST = 8;
+  MESSAGE_KIND_APPROVAL_REQUIRED = 9;
+  MESSAGE_KIND_RESPONSE = 10;
+  MESSAGE_KIND_EVENT = 11;
+  MESSAGE_KIND_ACK = 12;
+  MESSAGE_KIND_SESSION_OFFER = 13;
+  MESSAGE_KIND_SESSION_ACCEPT = 14;
+  MESSAGE_KIND_SESSION_REJECT = 15;
+  MESSAGE_KIND_SESSION_STOP = 16;
+  MESSAGE_KIND_SESSION_STATS = 17;
+  MESSAGE_KIND_ERROR = 18;
+  MESSAGE_KIND_PAIR_HELLO = 19;
+  MESSAGE_KIND_PAIR_CHALLENGE = 20;
+  MESSAGE_KIND_PAIR_CONFIRM = 21;
+  MESSAGE_KIND_PAIR_COMMIT = 22;
+}
+
+message WireResult {
+  ResultStatus status = 1;
+  ErrorCode error_code = 2;
+  uint32 retry_after_ms = 3;
+  string redacted_context = 4;
+}
+
+message Capability {
+  string module_id = 1;
+  string direction = 2;
+  uint32 version_major = 3;
+  uint32 version_minor = 4;
+  string status = 5;
+  string reason = 6;
+  uint64 max_payload_bytes = 7;
+  bool requires_fresh_consent = 8;
+}
+
+message Hello {
+  uint32 protocol_major = 1;
+  uint32 protocol_minor = 2;
+  bytes connection_nonce = 3;
+  string platform = 4;
+  string device_name = 5;
+  string device_type = 6;
+  repeated Capability capabilities = 7;
+  uint32 max_frame_bytes = 8;
+  uint32 max_control_queue = 9;
+  uint32 max_pending_rpcs = 10;
+  uint64 grant_epoch = 11;
+}
+
+message HelloAck {
+  uint32 negotiated_major = 1;
+  uint32 negotiated_minor = 2;
+  bool accepted = 3;
+  string reject_reason = 4;
+  uint32 agreed_max_frame_bytes = 5;
+  uint32 agreed_max_control_queue = 6;
+  uint32 agreed_max_pending_rpcs = 7;
+  repeated Capability capabilities = 8;
+  uint64 grant_epoch = 9;
+}
+
+message Ping {
+  uint64 nonce = 1;
+}
+
+message Pong {
+  uint64 nonce = 1;
+}
+
+message PairHello {
+  bytes invite_id = 1;
+  bytes initiator_nonce = 2;
+  bytes initiator_fingerprint = 3;
+  uint32 protocol_major = 4;
+  uint32 protocol_minor = 5;
+  string device_name = 6;
+  string device_type = 7;
+}
+
+message PairChallenge {
+  bytes invite_id = 1;
+  bytes responder_nonce = 2;
+  bytes responder_fingerprint = 3;
+  bytes hmac_proof = 4;
+  string device_name = 5;
+  string device_type = 6;
+}
+
+message PairConfirm {
+  bytes invite_id = 1;
+  bytes initiator_proof = 2;
+  bool approved = 3;
+}
+
+message PairCommit {
+  bytes invite_id = 1;
+  bool committed = 2;
+  uint64 grant_epoch = 3;
+}
+
+message PairRevoke {
+  bytes peer_id = 1;
+  uint64 grant_epoch = 2;
+  string reason = 3;
+}
+
+message GrantChanged {
+  uint64 grant_epoch = 1;
+  string scope = 2;
+  bool granted = 3;
+}
+
+// M01 File Transfer messages
+message TransferOffer {
+  bytes transfer_id = 1;
+  bytes manifest_hash = 2;
+  uint64 total_bytes = 3;
+  uint32 item_count = 4;
+  string label = 5;
+  uint32 chunk_size = 6;
+  bytes bulk_grant_token = 7;
+}
+
+message TransferItemMeta {
+  uint32 item_id = 1;
+  string relative_path = 2;
+  uint64 size_bytes = 3;
+  string mime_type = 4;
+  bytes content_hash = 5;
+  string source_revision = 6;
+}
+
+message TransferAccept {
+  bytes transfer_id = 1;
+  bool accepted = 2;
+  repeated uint32 missing_items = 3;
+  string reason = 4;
+}
+
+message TransferChunkData {
+  bytes transfer_id = 1;
+  uint32 item_id = 2;
+  uint32 chunk_index = 3;
+  uint64 offset = 4;
+  bytes chunk_hash = 5;
+  bytes data = 6;
+}
+
+message TransferChunkAck {
+  bytes transfer_id = 1;
+  uint32 item_id = 2;
+  uint32 chunk_index = 3;
+  bool ok = 4;
+}
+
+message TransferCommit {
+  bytes transfer_id = 1;
+  bool verified = 2;
+  uint64 committed_bytes = 3;
+  string error_reason = 4;
+}
+
+// M03 Clipboard
+message ClipboardOffer {
+  bytes item_id = 1;
+  bytes content_hash = 2;
+  uint64 generation = 3;
+  string mime_type = 4;
+  uint64 size_bytes = 5;
+  bytes text_payload = 6;
+  bool is_manual = 7;
+}
+
+// M05 Notifications
+message NotificationEvent {
+  bytes notification_id = 1;
+  uint64 revision = 2;
+  string app_label = 3;
+  string title = 4;
+  string preview_text = 5;
+  bool removed = 6;
+  bool supports_reply = 7;
+  string action_token = 8;
+}
+
+// M16 Device Health
+message HealthSnapshot {
+  bool online = 1;
+  bool has_battery = 2;
+  uint32 battery_percent = 3;
+  bool charging = 4;
+  bool has_storage = 5;
+  uint64 storage_free_bytes = 6;
+  uint64 storage_total_bytes = 7;
+  string route_label = 8;
+  uint32 rtt_ms = 9;
+}
+
+// M20 Personal Inbox / Notes
+message NoteSend {
+  bytes message_id = 1;
+  bytes origin_id = 2;
+  bytes thread_id = 3;
+  string body_text = 4;
+  int64 created_at_ms = 5;
+  int64 expires_at_ms = 6;
+}
+
+message NoteAck {
+  bytes message_id = 1;
+  string delivery_state = 2;
+  int64 ack_at_ms = 3;
+}
+
+// M13 Handoff
+message HandoffOffer {
+  bytes activity_id = 1;
+  string activity_type = 2;
+  string url_or_descriptor = 3;
+  int64 expires_at_ms = 4;
+}
+
+// M17 Find My Device
+message RingRequest {
+  bytes request_id = 1;
+  uint32 duration_seconds = 2;
+  bool vibrate = 3;
+}
+
+// Top-level Envelope per §5.1
+message Envelope {
+  uint32 protocol_major = 1;
+  uint32 protocol_minor = 2;
+  bytes message_id = 3;
+  bytes correlation_id = 4;
+  bytes sender_id = 5;
+  bytes recipient_id = 6;
+  string module_id = 7;
+  MessageKind message_kind = 8;
+  uint32 schema_version = 9;
+  int64 sent_at_ms = 10;
+  uint64 sequence = 11;
+  bytes session_id = 12;
+  uint64 grant_epoch = 13;
+  uint64 ttl_ms = 14;
+  WireResult result = 15;
+
+  oneof payload {
+    Hello hello = 20;
+    HelloAck hello_ack = 21;
+    Ping ping = 22;
+    Pong pong = 23;
+    PairHello pair_hello = 24;
+    PairChallenge pair_challenge = 25;
+    PairConfirm pair_confirm = 26;
+    PairCommit pair_commit = 27;
+    PairRevoke pair_revoke = 28;
+    GrantChanged grant_changed = 29;
+    TransferOffer transfer_offer = 30;
+    TransferAccept transfer_accept = 31;
+    TransferChunkData transfer_chunk_data = 32;
+    TransferChunkAck transfer_chunk_ack = 33;
+    TransferCommit transfer_commit = 34;
+    ClipboardOffer clipboard_offer = 35;
+    NotificationEvent notification_event = 36;
+    HealthSnapshot health_snapshot = 37;
+    NoteSend note_send = 38;
+    NoteAck note_ack = 39;
+    HandoffOffer handoff_offer = 40;
+    RingRequest ring_request = 41;
+  }
+}

@@ -1,0 +1,16 @@
+[package]
+name = "unify-transport"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bytes.workspace = true
+rand.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+unify-identity.workspace = true
+unify-protocol.workspace = true
+unify-types.workspace = true

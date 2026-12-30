@@ -1,0 +1,357 @@
+use chrono::Utc;
+use rusqlite::{params, Connection, OptionalExtension};
+use sha2::{Digest, Sha256};
+use std::path::Path;
+use unify_types::{GrantEpoch, OperationId, PeerId, TrustState, UnifyError};
+
+const MIGRATION_0001: &str = include_str!("../../../migrations/0001_initial.sql");
+
+/// Local SQLite database owner. Enforces WAL mode, foreign keys, and transactional migrations.
+pub struct Database {
+    conn: Connection,
+}
+
+#[derive(Clone, Debug)]
+pub struct PeerRecord {
+    pub peer_id: PeerId,
+    pub public_key: Vec<u8>,
+    pub alias: Option<String>,
+    pub reported_name: String,
+    pub device_type: String,
+    pub trust_state: TrustState,
+    pub grant_epoch: GrantEpoch,
+    pub paired_at: Option<i64>,
+    pub last_seen: Option<i64>,
+}
+
+#[derive(Clone, Debug)]
+pub struct GrantRecord {
+    pub grant_id: OperationId,
+    pub peer_id: PeerId,
+    pub scope: String,
+    pub resource_id: Option<String>,
+    pub operations: String,
+    pub approved_at: i64,
+    pub expires_at: Option<i64>,
+    pub epoch: GrantEpoch,
+}
+
+impl Database {
+    pub fn open(path: &Path) -> Result<Self, UnifyError> {
+        let conn = Connection::open(path)
+            .map_err(|e| UnifyError::TransientIo(format!("sqlite open failed: {e}")))?;
+        let db = Self { conn };
+        db.configure_and_migrate()?;
+        Ok(db)
+    }
+
+    pub fn open_in_memory() -> Result<Self, UnifyError> {
+        let conn = Connection::open_in_memory()
+            .map_err(|e| UnifyError::TransientIo(format!("sqlite memory open failed: {e}")))?;
+        let db = Self { conn };
+        db.configure_and_migrate()?;
+        Ok(db)
+    }
+
+    fn configure_and_migrate(&self) -> Result<(), UnifyError> {
+        self.conn
+            .execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;")
+            .map_err(|e| UnifyError::TransientIo(format!("sqlite pragma failed: {e}")))?;
+
+        let applied: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_meta')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| UnifyError::TransientIo(format!("sqlite check failed: {e}")))?;
+
+        let has_v1 = if applied {
+            self.conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM schema_meta WHERE version = 1)",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|e| UnifyError::TransientIo(format!("sqlite version check failed: {e}")))?
+        } else {
+            false
+        };
+
+        if !has_v1 {
+            let tx = self
+                .conn
+                .unchecked_transaction()
+                .map_err(|e| UnifyError::TransientIo(format!("sqlite tx failed: {e}")))?;
+            tx.execute_batch(MIGRATION_0001)
+                .map_err(|e| UnifyError::TransientIo(format!("migration 0001 failed: {e}")))?;
+            let checksum = hex::encode(Sha256::digest(MIGRATION_0001.as_bytes()));
+            tx.execute(
+                "INSERT INTO schema_meta (version, applied_at, checksum) VALUES (1, ?1, ?2)",
+                params![Utc::now().timestamp_millis(), checksum],
+            )
+            .map_err(|e| UnifyError::TransientIo(format!("schema_meta insert failed: {e}")))?;
+            tx.commit()
+                .map_err(|e| UnifyError::TransientIo(format!("migration commit failed: {e}")))?;
+        }
+        Ok(())
+    }
+
+    pub fn schema_version(&self) -> Result<i64, UnifyError> {
+        self.conn
+            .query_row("SELECT COALESCE(MAX(version), 0) FROM schema_meta", [], |r| r.get(0))
+            .map_err(|e| UnifyError::TransientIo(format!("schema_version query failed: {e}")))
+    }
+
+    pub fn upsert_peer(&self, peer: &PeerRecord) -> Result<(), UnifyError> {
+        let trust = match peer.trust_state {
+            TrustState::Discovered => "discovered",
+            TrustState::PairingPending => "pairing_pending",
+            TrustState::Trusted => "trusted",
+            TrustState::Revoked => "revoked",
+        };
+        self.conn
+            .execute(
+                "INSERT INTO peers (peer_id, public_key, alias, reported_name, device_type, trust_state, grant_epoch, paired_at, last_seen)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT(peer_id) DO UPDATE SET
+                   public_key = excluded.public_key,
+                   alias = COALESCE(excluded.alias, peers.alias),
+                   reported_name = excluded.reported_name,
+                   device_type = excluded.device_type,
+                   trust_state = excluded.trust_state,
+                   grant_epoch = excluded.grant_epoch,
+                   paired_at = COALESCE(excluded.paired_at, peers.paired_at),
+                   last_seen = excluded.last_seen",
+                params![
+                    peer.peer_id.as_bytes().as_slice(),
+                    peer.public_key,
+                    peer.alias,
+                    peer.reported_name,
+                    peer.device_type,
+                    trust,
+                    peer.grant_epoch.0 as i64,
+                    peer.paired_at,
+                    peer.last_seen,
+                ],
+            )
+            .map_err(|e| UnifyError::TransientIo(format!("upsert_peer failed: {e}")))?;
+        Ok(())
+    }
+
+    pub fn get_peer(&self, peer_id: &PeerId) -> Result<Option<PeerRecord>, UnifyError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT peer_id, public_key, alias, reported_name, device_type, trust_state, grant_epoch, paired_at, last_seen
+                 FROM peers WHERE peer_id = ?1",
+                params![peer_id.as_bytes().as_slice()],
+                |r| {
+                    let id_bytes: Vec<u8> = r.get(0)?;
+                    let trust_str: String = r.get(5)?;
+                    let trust_state = match trust_str.as_str() {
+                        "discovered" => TrustState::Discovered,
+                        "pairing_pending" => TrustState::PairingPending,
+                        "trusted" => TrustState::Trusted,
+                        _ => TrustState::Revoked,
+                    };
+                    Ok(PeerRecord {
+                        peer_id: PeerId::from_bytes(&id_bytes).unwrap_or(PeerId([0u8; 32])),
+                        public_key: r.get(1)?,
+                        alias: r.get(2)?,
+                        reported_name: r.get(3)?,
+                        device_type: r.get(4)?,
+                        trust_state,
+                        grant_epoch: GrantEpoch(r.get::<_, i64>(6)? as u64),
+                        paired_at: r.get(7)?,
+                        last_seen: r.get(8)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| UnifyError::TransientIo(format!("get_peer failed: {e}")))?;
+        Ok(row)
+    }
+
+    pub fn revoke_peer(&self, peer_id: &PeerId) -> Result<GrantEpoch, UnifyError> {
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| UnifyError::TransientIo(format!("revoke tx failed: {e}")))?;
+        tx.execute(
+            "UPDATE peers SET trust_state = 'revoked', grant_epoch = grant_epoch + 1 WHERE peer_id = ?1",
+            params![peer_id.as_bytes().as_slice()],
+        )
+        .map_err(|e| UnifyError::TransientIo(format!("revoke update failed: {e}")))?;
+        tx.execute(
+            "DELETE FROM grants WHERE peer_id = ?1",
+            params![peer_id.as_bytes().as_slice()],
+        )
+        .map_err(|e| UnifyError::TransientIo(format!("revoke grants delete failed: {e}")))?;
+        tx.execute(
+            "DELETE FROM outbox WHERE peer_id = ?1",
+            params![peer_id.as_bytes().as_slice()],
+        )
+        .map_err(|e| UnifyError::TransientIo(format!("revoke outbox delete failed: {e}")))?;
+        let new_epoch: i64 = tx
+            .query_row(
+                "SELECT grant_epoch FROM peers WHERE peer_id = ?1",
+                params![peer_id.as_bytes().as_slice()],
+                |r| r.get(0),
+            )
+            .map_err(|e| UnifyError::NotFound(format!("peer not found for revoke: {e}")))?;
+        tx.commit()
+            .map_err(|e| UnifyError::TransientIo(format!("revoke commit failed: {e}")))?;
+        Ok(GrantEpoch(new_epoch as u64))
+    }
+
+    pub fn insert_grant(&self, grant: &GrantRecord) -> Result<(), UnifyError> {
+        self.conn
+            .execute(
+                "INSERT INTO grants (grant_id, peer_id, scope, resource_id, operations, approved_at, expires_at, epoch)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    grant.grant_id.as_bytes().as_slice(),
+                    grant.peer_id.as_bytes().as_slice(),
+                    grant.scope,
+                    grant.resource_id,
+                    grant.operations,
+                    grant.approved_at,
+                    grant.expires_at,
+                    grant.epoch.0 as i64,
+                ],
+            )
+            .map_err(|e| UnifyError::TransientIo(format!("insert_grant failed: {e}")))?;
+        Ok(())
+    }
+
+    pub fn has_active_grant(
+        &self,
+        peer_id: &PeerId,
+        scope: &str,
+        resource_id: Option<&str>,
+        operation: &str,
+        now_ms: i64,
+        current_epoch: GrantEpoch,
+    ) -> Result<bool, UnifyError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT operations, resource_id, expires_at, epoch
+                 FROM grants WHERE peer_id = ?1 AND scope = ?2",
+            )
+            .map_err(|e| UnifyError::TransientIo(format!("grant query prep failed: {e}")))?;
+
+        let rows = stmt
+            .query_map(params![peer_id.as_bytes().as_slice(), scope], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                    r.get::<_, i64>(3)? as u64,
+                ))
+            })
+            .map_err(|e| UnifyError::TransientIo(format!("grant query failed: {e}")))?;
+
+        for row in rows {
+            let (ops, res, expires_at, epoch) =
+                row.map_err(|e| UnifyError::TransientIo(format!("grant row failed: {e}")))?;
+            if epoch != current_epoch.0 {
+                continue;
+            }
+            if let Some(exp) = expires_at {
+                if exp <= now_ms {
+                    continue;
+                }
+            }
+            let resource_matches = match (&res, resource_id) {
+                (None, _) => true,
+                (Some(granted_res), Some(req_res)) => granted_res == req_res,
+                (Some(_), None) => false,
+            };
+            if resource_matches && ops.split(',').any(|o| o == operation || o == "*") {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub fn record_audit(
+        &self,
+        peer_id: Option<&PeerId>,
+        module_id: &str,
+        action_code: &str,
+        outcome: &str,
+        session_id: Option<&OperationId>,
+    ) -> Result<(), UnifyError> {
+        let id = OperationId::new();
+        self.conn
+            .execute(
+                "INSERT INTO audit_events (event_id, peer_id, module_id, action_code, outcome, created_at, session_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    id.as_bytes().as_slice(),
+                    peer_id.map(|p| p.as_bytes().as_slice()),
+                    module_id,
+                    action_code,
+                    outcome,
+                    Utc::now().timestamp_millis(),
+                    session_id.map(|s| s.as_bytes().as_slice()),
+                ],
+            )
+            .map_err(|e| UnifyError::TransientIo(format!("record_audit failed: {e}")))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migration_and_revocation_invariants() {
+        let db = Database::open_in_memory().unwrap();
+        assert_eq!(db.schema_version().unwrap(), 1);
+
+        let peer_id = PeerId([7u8; 32]);
+        db.upsert_peer(&PeerRecord {
+            peer_id,
+            public_key: vec![9u8; 32],
+            alias: Some("Test Phone".into()),
+            reported_name: "Pixel".into(),
+            device_type: "phone".into(),
+            trust_state: TrustState::Trusted,
+            grant_epoch: GrantEpoch(1),
+            paired_at: Some(100),
+            last_seen: Some(200),
+        })
+        .unwrap();
+
+        db.insert_grant(&GrantRecord {
+            grant_id: OperationId::new(),
+            peer_id,
+            scope: "m01.transfer".into(),
+            resource_id: None,
+            operations: "send,receive".into(),
+            approved_at: 100,
+            expires_at: Some(5000),
+            epoch: GrantEpoch(1),
+        })
+        .unwrap();
+
+        assert!(db
+            .has_active_grant(&peer_id, "m01.transfer", None, "send", 200, GrantEpoch(1))
+            .unwrap());
+        assert!(!db
+            .has_active_grant(&peer_id, "m01.transfer", None, "delete", 200, GrantEpoch(1))
+            .unwrap());
+
+        let new_epoch = db.revoke_peer(&peer_id).unwrap();
+        assert_eq!(new_epoch, GrantEpoch(2));
+        assert!(!db
+            .has_active_grant(&peer_id, "m01.transfer", None, "send", 200, new_epoch)
+            .unwrap());
+        assert_eq!(db.get_peer(&peer_id).unwrap().unwrap().trust_state, TrustState::Revoked);
+    }
+}

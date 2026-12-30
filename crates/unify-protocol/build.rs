@@ -1,0 +1,14 @@
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let protoc_path = protoc_bin_vendored::protoc_bin_path()?;
+    // Safe in build.rs before any threads are spawned.
+    unsafe {
+        std::env::set_var("PROTOC", protoc_path);
+    }
+
+    let proto_file = "../../protocol/schemas/unify_v1.proto";
+    println!("cargo:rerun-if-changed={proto_file}");
+
+    prost_build::Config::new()
+        .compile_protos(&[proto_file], &["../../protocol/schemas"])?;
+    Ok(())
+}
