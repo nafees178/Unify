@@ -1,0 +1,123 @@
+:root {
+  --bg: #0f1115;
+  --surface: #171a21;
+  --surface-elevated: #1e222b;
+  --border: #2a303d;
+  --text: #e6e9ef;
+  --text-muted: #9aa3b2;
+  --accent: #4c8dff;
+  --ok: #34c759;
+  --warn: #f5a623;
+  --danger: #ff4d4f;
+  --radius: 10px;
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  color: var(--text);
+  background: var(--bg);
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f5f7fa;
+    --surface: #ffffff;
+    --surface-elevated: #f0f2f6;
+    --border: #dde2ea;
+    --text: #181c24;
+    --text-muted: #5a6475;
+    --accent: #2563eb;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.shell {
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  min-height: 100vh;
+}
+
+.sidebar {
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+  padding: 16px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.brand {
+  font-size: 18px;
+  font-weight: 700;
+  padding: 6px 10px 14px;
+  letter-spacing: -0.02em;
+}
+
+.nav-btn {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  padding: 8px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 13px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.nav-btn:hover,
+.nav-btn:focus-visible {
+  background: var(--surface-elevated);
+  color: var(--text);
+  outline: 2px solid transparent;
+}
+
+.nav-btn.active {
+  background: var(--surface-elevated);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.main {
+  padding: 28px 32px;
+}
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 20px;
+  margin-top: 16px;
+}
+
+.badge {
+  display: inline-block;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.badge.available {
+  color: var(--ok);
+  border-color: var(--ok);
+}
+
+.badge.experimental,
+.badge.permission_required,
+.badge.conditional {
+  color: var(--warn);
+  border-color: var(--warn);
+}
