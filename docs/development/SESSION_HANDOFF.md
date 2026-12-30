@@ -12,7 +12,7 @@ Resume strictly from the actual repository state on `origin/main` (`https://gith
 3. **Git convention:**
    - Commit and push frequently to `origin main` strictly as `Nafees Ansari <70885999+nafees178@users.noreply.github.com>` — no AI co-author trailers.
 4. **Next actionable engineering tasks:**
-   - Add Android QR scanner for pairing invites and live CameraX capture (`M10`/`M19`).
-   - Add live Windows Toast notifications for incoming `M05` events and an outbound `AddClipboardFormatListener` loop for `M03`.
-   - Connect `native/windows/adapters/src/fs_watcher.cpp` events into cross-device TLS `M09` sync jobs.
+   - Add live Windows outbound clipboard listener loop (`M03`) using `win_native::read_clipboard_text()` and dedup.
+   - Add Windows GSMTC now-playing metadata readout (`M15`) and connect `native/windows/adapters/src/fs_watcher.cpp` events into cross-device TLS `M09` sync jobs.
+   - Add dedicated CameraX preview + OpenCV corner detection/deskew (`M10`/`M19`) and ZXing/ML-Kit QR invite scanner on Android.
    - External/hardware items (track explicitly, never fake): WDK compilation & WHCP/HLK driver signing (`IddCx`/`SysVAD`/`VHF`), pinned `libwebrtc` binary acquisition & integration, physical multi-device LAN validation (`L6` per `docs/validation/PHYSICAL_DEVICE_TESTING.md`), and release signing keys.

@@ -39,4 +39,23 @@ object UnifyScanner {
             doc.close()
         }
     }
+
+    fun exportBitmapToPdf(
+        context: Context,
+        bitmap: Bitmap,
+        outputFileName: String = "unify_cam_scan_${System.currentTimeMillis()}.pdf",
+    ): File {
+        val doc = PdfDocument()
+        try {
+            val pageInfo = PdfDocument.PageInfo.Builder(bitmap.width, bitmap.height, 1).create()
+            val page = doc.startPage(pageInfo)
+            page.canvas.drawBitmap(bitmap, 0f, 0f, null)
+            doc.finishPage(page)
+            val outFile = File(context.cacheDir, outputFileName)
+            FileOutputStream(outFile).use { fos -> doc.writeTo(fos) }
+            return outFile
+        } finally {
+            doc.close()
+        }
+    }
 }

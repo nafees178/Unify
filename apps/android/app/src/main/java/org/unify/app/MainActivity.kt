@@ -298,6 +298,21 @@ private fun HomeTab(
         modifier = Modifier.fillMaxWidth(),
         minLines = 3,
     )
+    OutlinedButton(
+        onClick = {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            val clip = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+            if (!clip.isNullOrBlank()) {
+                onInviteJsonChange(clip.trim())
+                onStatus("Pasted Pairing Invite JSON (${clip.length} chars) from clipboard.")
+            } else {
+                onStatus("Clipboard is empty or restricted.")
+            }
+        },
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text("Paste Invite JSON from Clipboard")
+    }
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Trusted Peers (SQLite)", style = MaterialTheme.typography.titleMedium)
@@ -807,12 +822,42 @@ private fun ToolsTab(
             onStatus(res)
         }
     }
+    val camScanLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicturePreview(),
+    ) { bitmap ->
+        if (bitmap == null) return@rememberLauncherForActivityResult
+        onStatus("Exporting captured camera scan to PDF...")
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                try {
+                    val pdf = UnifyScanner.exportBitmapToPdf(context, bitmap)
+                    if (inviteJson.isNotBlank()) {
+                        try {
+                            UnifyCoreBridge.nativeSendFile(targetAddr, inviteJson, pdf.absolutePath, pdf.name)
+                        } finally {
+                            pdf.delete()
+                        }
+                    } else {
+                        "ok:cam_pdf_created (${pdf.length()} bytes) -> ${pdf.name}"
+                    }
+                } catch (e: Exception) {
+                    "error:${e.message}"
+                }
+            }
+            onStatus(res)
+        }
+    }
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("M19 Document Scanner (Local PDF)", style = MaterialTheme.typography.titleMedium)
-            Text("Combines selected images into a PDF locally using Android PdfDocument.")
-            Button(onClick = { scanPicker.launch(arrayOf("image/*")) }) {
-                Text("Select Pages & Export PDF")
+            Text("Capture with camera or combine selected images into a PDF locally using Android PdfDocument.")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { scanPicker.launch(arrayOf("image/*")) }) {
+                    Text("Pick Images → PDF")
+                }
+                OutlinedButton(onClick = { camScanLauncher.launch(null) }) {
+                    Text("Camera → PDF")
+                }
             }
         }
     }
