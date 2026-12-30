@@ -63,6 +63,13 @@ async fn three_peer_symmetric_ecosystem_phone_tablet_without_pc() {
     assert_eq!(tablet_notes.len(), 1);
     assert_eq!(tablet_notes[0].body, "hello tablet direct");
     assert_eq!(fs::read(tablet_dir.join("direct.txt")).unwrap(), b"direct phone to tablet payload");
+    // A second transfer of the same name keeps the existing file intact.
+    fs::write(&sample_file, b"second version").unwrap();
+    phone.send_file(tablet.local_peer_id(), &sample_file, "direct.txt").await.unwrap();
+    assert_eq!(fs::read(tablet_dir.join("direct.txt")).unwrap(), b"direct phone to tablet payload");
+    assert_eq!(fs::read(tablet_dir.join("direct (1).txt")).unwrap(), b"second version");
+    assert!(phone.send_file(tablet.local_peer_id(), &sample_file, "../escape.txt").await.is_err());
+
 
     // Ring completion waits for the actual platform executor.
     let sender = phone.clone();

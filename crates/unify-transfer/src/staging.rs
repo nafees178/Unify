@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 use unify_types::UnifyError;
 
-use crate::{resolve_destination, verify_chunk, CollisionPolicy};
+use crate::{chunk_count, resolve_destination, verify_chunk, CollisionPolicy};
 
 /// Disk-backed staged file writer supporting durable chunk resume and verified atomic commit (M01-T03).
 pub struct StagedFileWriter {
@@ -22,6 +22,13 @@ impl StagedFileWriter {
         total_bytes: u64,
         chunk_size: usize,
     ) -> Result<Self, UnifyError> {
+        if transfer_id_hex.is_empty() || !transfer_id_hex.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+            return Err(UnifyError::InvalidArgument("invalid staging transfer identifier".into()));
+        }
+        let count = chunk_count(total_bytes, chunk_size)? as usize;
+        if count > 4_000_000 {
+            return Err(UnifyError::Quota("too many file chunks".into()));
+        }
         fs::create_dir_all(staging_dir)
             .map_err(|e| UnifyError::TransientIo(format!("create staging dir failed: {e}")))?;
         let temp_path = staging_dir.join(format!("{transfer_id_hex}_{item_id}.part"));
@@ -35,11 +42,6 @@ impl StagedFileWriter {
         file.set_len(total_bytes)
             .map_err(|e| UnifyError::Quota(format!("reserve space failed: {e}")))?;
 
-        let count = if total_bytes == 0 {
-            0
-        } else {
-            total_bytes.div_ceil(chunk_size as u64) as usize
-        };
         Ok(Self {
             temp_path,
             total_bytes,
@@ -59,8 +61,10 @@ impl StagedFileWriter {
         if offset.saturating_add(data.len() as u64) > self.total_bytes {
             return Err(UnifyError::InvalidArgument("chunk exceeds declared file size".into()));
         }
-        let expected_idx = (offset / self.chunk_size as u64) as usize;
-        if expected_idx != chunk_index as usize || expected_idx >= self.written_chunks.len() {
+        let expected_idx = chunk_index as usize;
+        let expected_offset = u64::from(chunk_index) * self.chunk_size as u64;
+        let expected_len = self.total_bytes.saturating_sub(expected_offset).min(self.chunk_size as u64);
+        if offset != expected_offset || data.len() as u64 != expected_len || expected_idx >= self.written_chunks.len() {
             return Err(UnifyError::InvalidArgument("chunk index/offset mismatch".into()));
         }
         let mut file = OpenOptions::new()
@@ -164,6 +168,10 @@ mod tests {
         assert!(writer
             .write_verified_chunk(0, 0, b"bad!!!!!!!! ", &sha256_bytes(c0))
             .is_err());
+
+        // Reject partial or misaligned data even if its supplied hash is valid.
+        assert!(writer.write_verified_chunk(0, 1, &c0[1..], &sha256_bytes(&c0[1..])).is_err());
+        assert!(writer.write_verified_chunk(0, 0, &c0[..2], &sha256_bytes(&c0[..2])).is_err());
 
         // Write chunk 0 and commit
         writer

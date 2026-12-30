@@ -36,6 +36,9 @@ pub fn sanitize_relative_path(raw: &str) -> Result<PathBuf, UnifyError> {
         match comp {
             Component::Normal(seg) => {
                 let s = seg.to_string_lossy();
+                if s.chars().any(|c| c.is_control() || matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*')) {
+                    return Err(UnifyError::InvalidArgument("unsupported path characters".into()));
+                }
                 let trimmed = s.trim_end_matches(['.', ' ']);
                 if trimmed.is_empty() {
                     return Err(UnifyError::InvalidArgument("invalid path segment".into()));
@@ -100,7 +103,8 @@ pub fn chunk_count(total_bytes: u64, chunk_size: usize) -> Result<u32, UnifyErro
     if total_bytes == 0 {
         return Ok(0);
     }
-    Ok(total_bytes.div_ceil(chunk_size as u64) as u32)
+    u32::try_from(total_bytes.div_ceil(chunk_size as u64))
+        .map_err(|_| UnifyError::Quota("too many file chunks".into()))
 }
 
 /// Verify a received chunk against its expected SHA-256 hash.
@@ -161,6 +165,7 @@ mod tests {
         assert!(sanitize_relative_path("C:\\Windows\\System32").is_err());
         assert!(sanitize_relative_path("CON.txt").is_err());
         assert!(sanitize_relative_path("folder/NUL").is_err());
+        assert!(sanitize_relative_path("document.txt:hidden").is_err());
     }
 
     #[test]

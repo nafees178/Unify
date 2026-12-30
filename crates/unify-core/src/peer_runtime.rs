@@ -14,7 +14,9 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 use unify_db::{Database, PeerRecord};
 use unify_identity::{derive_sas_code, LocalIdentity};
 use unify_protocol::{v1, MAX_FRAME_BYTES, PROTOCOL_MAJOR, PROTOCOL_MINOR};
-use unify_transfer::{sanitize_relative_path, sha256_bytes};
+use unify_transfer::{staging::StagedFileWriter, sanitize_relative_path, sha256_bytes, CollisionPolicy};
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use unify_transport::{
     build_tls_client_config, build_tls_server_config, cert_fingerprint, read_envelope,
     write_envelope, PinStore,
@@ -176,6 +178,13 @@ struct PendingApproval {
     tx: Option<oneshot::Sender<bool>>,
 }
 
+struct IncomingFile {
+    writer: StagedFileWriter,
+    file_name: String,
+    expected_hash: [u8; 32],
+    total_bytes: u64,
+}
+
 struct SharedState {
     mode: AvailabilityMode,
     device_name: String,
@@ -189,7 +198,7 @@ struct SharedState {
     peer_endpoints: HashMap<PeerId, String>,
     connected_peers: HashMap<PeerId, i64>,
     pending_pairings: HashMap<String, PendingApproval>,
-    incoming_files: HashMap<Vec<u8>, (String, PathBuf)>,
+    incoming_files: HashMap<(PeerId, Vec<u8>), Arc<Mutex<Option<IncomingFile>>>>,
     pending_native_actions: HashMap<String, oneshot::Sender<Result<(), UnifyError>>>,
     last_error: Option<String>,
 }
@@ -205,6 +214,7 @@ pub struct PeerRuntime {
     listener_task: Arc<Mutex<Option<JoinHandle<()>>>>,
     native_tx: mpsc::Sender<NativeActionRequest>,
     native_rx: Arc<Mutex<mpsc::Receiver<NativeActionRequest>>>,
+    transfer_commit_lock: Arc<Mutex<()>>,
 }
 
 impl PeerRuntime {
@@ -288,6 +298,7 @@ impl PeerRuntime {
             listener_task: Arc::new(Mutex::new(None)),
             native_tx,
             native_rx: Arc::new(Mutex::new(native_rx)),
+            transfer_commit_lock: Arc::new(Mutex::new(())),
         })
     }
 
@@ -1286,70 +1297,73 @@ impl PeerRuntime {
                 self.write_ack(stream, local_id, sender_id, env.message_id).await?;
             }
             Some(v1::envelope::Payload::TransferOffer(offer)) => {
-                let receive_dir = self.inner.lock().unwrap().receive_dir.clone();
-                let safe_rel = sanitize_relative_path(&offer.label)
-                    .unwrap_or_else(|_| PathBuf::from("received.bin"));
-                let file_name = safe_rel.to_string_lossy().into_owned();
-                let dest = receive_dir.join(&safe_rel);
-                if let Some(parent) = dest.parent() {
-                    let _ = fs::create_dir_all(parent);
+                let safe_rel = sanitize_relative_path(&offer.label)?;
+                if offer.transfer_id.len() != 16 || offer.item_count != 1 || safe_rel.components().count() != 1 || safe_rel == Path::new(".unify-staging") {
+                    return Err(UnifyError::InvalidArgument("invalid single-file transfer offer".into()));
                 }
-                let _ = fs::write(&dest, &[]);
-                self.inner
-                    .lock()
-                    .unwrap()
-                    .incoming_files
-                    .insert(offer.transfer_id, (file_name, dest));
+                let expected_hash: [u8; 32] = offer.manifest_hash.as_slice().try_into()
+                    .map_err(|_| UnifyError::InvalidArgument("invalid file hash".into()))?;
+                let key = (sender_id, offer.transfer_id.clone());
+                {
+                    let mut st = self.inner.lock().unwrap();
+                    if st.incoming_files.contains_key(&key) {
+                        return Err(UnifyError::Conflict("transfer already active".into()));
+                    }
+                    if st.incoming_files.keys().filter(|(peer, _)| *peer == sender_id).count() >= 8 {
+                        return Err(UnifyError::Quota("too many active transfers".into()));
+                    }
+                    let stage_dir = st.receive_dir.join(".unify-staging");
+                    let stage_id = format!("{}_{}", sender_id.to_hex(), hex::encode(&offer.transfer_id));
+                    let writer = StagedFileWriter::create(&stage_dir, &stage_id, 0, offer.total_bytes, offer.chunk_size as usize)?;
+                    st.incoming_files.insert(key, Arc::new(Mutex::new(Some(IncomingFile {
+                        writer, file_name: safe_rel.to_string_lossy().into_owned(), expected_hash, total_bytes: offer.total_bytes,
+                    }))));
+                }
                 self.write_ack(stream, local_id, sender_id, env.message_id).await?;
             }
             Some(v1::envelope::Payload::TransferChunkData(chunk)) => {
-                let dest = self
-                    .inner
-                    .lock()
-                    .unwrap()
-                    .incoming_files
-                    .get(&chunk.transfer_id)
-                    .map(|(_, p)| p.clone());
-                let dest = dest.ok_or_else(|| UnifyError::NotFound("unknown transfer".into()))?;
-                {
-                    let mut f = fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(&dest)
-                        .map_err(|e| UnifyError::TransientIo(format!("open receive file: {e}")))?;
-                    use std::io::Write;
-                    f.write_all(&chunk.data)
-                        .map_err(|e| UnifyError::TransientIo(format!("write receive file: {e}")))?;
+                if chunk.item_id != 0 {
+                    return Err(UnifyError::InvalidArgument("unexpected transfer item".into()));
                 }
+                let hash: [u8; 32] = chunk.chunk_hash.as_slice().try_into()
+                    .map_err(|_| UnifyError::InvalidArgument("invalid chunk hash".into()))?;
+                let entry = self.inner.lock().unwrap().incoming_files.get(&(sender_id, chunk.transfer_id)).cloned()
+                    .ok_or_else(|| UnifyError::NotFound("unknown transfer".into()))?;
+                tokio::task::spawn_blocking(move || {
+                    let mut guard = entry.lock().unwrap();
+                    let file = guard.as_mut().ok_or_else(|| UnifyError::NotFound("transfer already closed".into()))?;
+                    file.writer.write_verified_chunk(chunk.chunk_index, chunk.offset, &chunk.data, &hash)
+                }).await.map_err(|_| UnifyError::TransientIo("chunk write interrupted".into()))??;
                 self.write_ack(stream, local_id, sender_id, env.message_id).await?;
             }
             Some(v1::envelope::Payload::TransferCommit(commit)) => {
-                let entry = self
-                    .inner
-                    .lock()
-                    .unwrap()
-                    .incoming_files
-                    .remove(&commit.transfer_id);
-                let (file_name, dest) = entry.ok_or_else(|| UnifyError::NotFound("unknown transfer".into()))?;
-                {
-                    let size = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
-                    {
-                        let st = self.inner.lock().unwrap();
-                        let _ = st.db.record_audit(
-                            Some(&sender_id),
-                            "m01.transfer",
-                            "file_received",
-                            &format!("{file_name} ({size}B)"),
-                            None,
-                        );
+                let (file, receive_dir) = {
+                    let mut st = self.inner.lock().unwrap();
+                    let entry = st.incoming_files.remove(&(sender_id, commit.transfer_id))
+                        .ok_or_else(|| UnifyError::NotFound("unknown transfer".into()))?;
+                    (entry, st.receive_dir.clone())
+                };
+                let commit_lock = self.transfer_commit_lock.clone();
+                let (path, size) = tokio::task::spawn_blocking(move || {
+                    let file = file.lock().unwrap().take().ok_or_else(|| UnifyError::NotFound("transfer already closed".into()))?;
+                    if !commit.verified || commit.committed_bytes != file.total_bytes {
+                        return Err(UnifyError::IntegrityFailed("transfer commit size does not match offer".into()));
                     }
-                    let _ = self.event_tx.send(PeerEvent::FileReceived {
-                        from_peer: sender_id.to_hex(),
-                        file_name,
-                        saved_path: dest.to_string_lossy().into_owned(),
-                        bytes: size,
-                    });
+                    let size = file.total_bytes;
+                    let _commit_guard = commit_lock.lock().unwrap();
+                    let path = file.writer.verify_and_commit(&receive_dir, &file.file_name, &file.expected_hash, CollisionPolicy::KeepBoth)?
+                        .ok_or_else(|| UnifyError::Conflict("transfer destination not committed".into()))?;
+                    Ok::<_, UnifyError>((path, size))
+                }).await.map_err(|_| UnifyError::TransientIo("transfer verification interrupted".into()))??;
+                let file_name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                {
+                    let st = self.inner.lock().unwrap();
+                    let _ = st.db.record_audit(Some(&sender_id), "m01.transfer", "file_received",
+                        &format!("{file_name} ({size}B)"), None);
                 }
+                let _ = self.event_tx.send(PeerEvent::FileReceived {
+                    from_peer: sender_id.to_hex(), file_name, saved_path: path.to_string_lossy().into_owned(), bytes: size,
+                });
                 self.write_ack(stream, local_id, sender_id, env.message_id).await?;
             }
             _ => return Err(UnifyError::Unsupported("operation not implemented by this peer".into())),
@@ -1643,15 +1657,24 @@ impl PeerRuntime {
         let safe_name = sanitize_relative_path(display_name)?
             .to_string_lossy()
             .into_owned();
-        let data = fs::read(file_path)
-            .map_err(|e| UnifyError::TransientIo(format!("read file failed: {e}")))?;
-        let total = data.len() as u64;
+        const CHUNK: usize = 64 * 1024;
+        let mut file = tokio::fs::File::open(file_path).await
+            .map_err(|e| UnifyError::TransientIo(format!("open file failed: {e}")))?;
+        let total = file.metadata().await.map_err(|e| UnifyError::TransientIo(format!("file metadata failed: {e}")))?.len();
+        let mut hasher = Sha256::new();
+        let mut buffer = vec![0u8; CHUNK];
+        loop {
+            let n = file.read(&mut buffer).await.map_err(|e| UnifyError::TransientIo(format!("read file failed: {e}")))?;
+            if n == 0 { break; }
+            hasher.update(&buffer[..n]);
+        }
+        let file_hash = hasher.finalize();
+        file.seek(std::io::SeekFrom::Start(0)).await.map_err(|e| UnifyError::TransientIo(format!("seek file failed: {e}")))?;
         let local_id = self.local_peer_id();
         let transfer_id = OperationId::new().as_bytes().to_vec();
         let mut tls = self.connect_trusted_peer(peer_id).await?;
         let mut buf = BytesMut::new();
 
-        const CHUNK: usize = 64 * 1024;
         let offer = v1::Envelope {
             message_id: OperationId::new().as_bytes().to_vec(),
             protocol_major: PROTOCOL_MAJOR,
@@ -1663,7 +1686,7 @@ impl PeerRuntime {
             schema_version: 1,
             payload: Some(v1::envelope::Payload::TransferOffer(v1::TransferOffer {
                 transfer_id: transfer_id.clone(),
-                manifest_hash: sha256_bytes(&data).to_vec(),
+                manifest_hash: file_hash.to_vec(),
                 total_bytes: total,
                 item_count: 1,
                 label: safe_name,
@@ -1675,7 +1698,11 @@ impl PeerRuntime {
         write_envelope(&mut tls, &offer, MAX_FRAME_BYTES).await?;
         Self::read_operation_result(&mut tls, &mut buf, &offer).await?;
 
-        for (idx, slice) in data.chunks(CHUNK).enumerate() {
+        for idx in 0..unify_transfer::chunk_count(total, CHUNK)? {
+            let offset = u64::from(idx) * CHUNK as u64;
+            let length = (total - offset).min(CHUNK as u64) as usize;
+            let slice = &mut buffer[..length];
+            file.read_exact(slice).await.map_err(|e| UnifyError::TransientIo(format!("read transfer chunk failed: {e}")))?;
             let chunk = v1::Envelope {
                 message_id: OperationId::new().as_bytes().to_vec(),
                 protocol_major: PROTOCOL_MAJOR,
@@ -1689,8 +1716,8 @@ impl PeerRuntime {
                     v1::TransferChunkData {
                         transfer_id: transfer_id.clone(),
                         item_id: 0,
-                        chunk_index: idx as u32,
-                        offset: (idx * CHUNK) as u64,
+                        chunk_index: idx,
+                        offset,
                         chunk_hash: sha256_bytes(slice).to_vec(),
                         data: slice.to_vec(),
                     },
