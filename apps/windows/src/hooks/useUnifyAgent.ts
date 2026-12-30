@@ -298,6 +298,12 @@ export function useUnifyAgent() {
     return invoke<string[]>("list_local_interfaces");
   };
 
+  const getQrBootstrap = async (): Promise<string | null> => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    return invoke<string>("get_qr_bootstrap");
+  };
+
   return {
     isTauri,
     status,
@@ -313,6 +319,7 @@ export function useUnifyAgent() {
     sendClipToPeer,
     sendRingToPeer,
     listLocalInterfaces,
+    getQrBootstrap,
     saveNote,
     listNotes,
     deleteNote,

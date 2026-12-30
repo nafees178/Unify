@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useUnifyAgent, type AuditEvent } from "./hooks/useUnifyAgent";
+import { QrCodeCard } from "./components/QrCodeCard";
 import { WINDOWS_ROUTES, type CapabilityStatus } from "./routes/routes";
 
 interface NoteEntry {
@@ -274,6 +275,7 @@ export function App() {
                 ? `Automatically listening on port ${agent.runtimeState.local_port} · Device ID ${agent.runtimeState.local_short_id}`
                 : "Peer runtime is starting automatically…"}
             </p>
+            <QrCodeCard loadPayload={agent.getQrBootstrap} />
             <div style={{ display: "flex", gap: 8, marginBottom: 14 }}>
               <input
                 type="text"
