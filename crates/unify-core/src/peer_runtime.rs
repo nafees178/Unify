@@ -73,6 +73,36 @@ pub struct TrustedPeerView {
     pub last_endpoint: Option<String>,
     pub last_seen_ms: Option<i64>,
     pub grant_epoch: u64,
+    pub supported_features: Vec<String>,
+}
+
+/// Truthful capability matrix derived from local & remote device types.
+/// Never advertises platform-restricted features for unsupported peer combinations.
+pub fn supported_features_for_pair(local_type: &str, remote_type: &str) -> Vec<String> {
+    let mut features = vec![
+        "file_transfer".to_string(),
+        "inbox_notes".to_string(),
+        "clipboard_send".to_string(),
+        "url_handoff".to_string(),
+        "find_device".to_string(),
+    ];
+    let local_is_win = matches!(local_type, "desktop" | "laptop" | "windows");
+    let remote_is_win = matches!(remote_type, "desktop" | "laptop" | "windows");
+    let local_is_android = matches!(local_type, "phone" | "tablet" | "android");
+    let remote_is_android = matches!(remote_type, "phone" | "tablet" | "android");
+
+    if local_is_win && remote_is_android {
+        features.push("receive_notifications".to_string());
+        features.push("extended_display_host_experimental".to_string());
+        features.push("continuity_camera_receiver_conditional".to_string());
+    }
+    if local_is_android && remote_is_win {
+        features.push("send_notifications".to_string());
+        features.push("extended_display_receiver_experimental".to_string());
+        features.push("continuity_camera_source_conditional".to_string());
+        features.push("remote_controller".to_string());
+    }
+    features
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -439,17 +469,22 @@ impl PeerRuntime {
     pub fn snapshot(&self) -> RuntimeSnapshot {
         let st = self.inner.lock().unwrap();
         let trusted_rows = st.db.list_trusted_peers().unwrap_or_default();
+        let local_type = st.device_type.clone();
         let trusted_peers = trusted_rows
             .into_iter()
-            .map(|p| TrustedPeerView {
-                peer_id: p.peer_id.to_hex(),
-                short_id: p.peer_id.short_hex(),
-                name: p.alias.unwrap_or(p.reported_name),
-                device_type: p.device_type,
-                online: st.connected_peers.contains_key(&p.peer_id),
-                last_endpoint: st.peer_endpoints.get(&p.peer_id).cloned(),
-                last_seen_ms: p.last_seen,
-                grant_epoch: p.grant_epoch.0,
+            .map(|p| {
+                let supported_features = supported_features_for_pair(&local_type, &p.device_type);
+                TrustedPeerView {
+                    peer_id: p.peer_id.to_hex(),
+                    short_id: p.peer_id.short_hex(),
+                    name: p.alias.unwrap_or(p.reported_name),
+                    device_type: p.device_type,
+                    online: st.connected_peers.contains_key(&p.peer_id),
+                    last_endpoint: st.peer_endpoints.get(&p.peer_id).cloned(),
+                    last_seen_ms: p.last_seen,
+                    grant_epoch: p.grant_epoch.0,
+                    supported_features,
+                }
             })
             .collect();
         let pending_pairings = st

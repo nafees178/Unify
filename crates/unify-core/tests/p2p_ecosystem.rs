@@ -110,3 +110,52 @@ async fn three_peer_symmetric_ecosystem_phone_tablet_without_pc() {
     rogue.stop().await;
     let _ = fs::remove_dir_all(&base);
 }
+
+#[tokio::test]
+async fn persistent_peer_reconnects_after_restart_and_endpoint_change() {
+    let base = std::env::temp_dir().join(format!("unify_p2p_reconn_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let phone_db = base.join("phone").join("unify.db");
+    let tablet_db = base.join("tablet").join("unify.db");
+
+    let phone = PeerRuntime::open(&phone_db, "Phone", "phone", base.join("phone_rx")).unwrap();
+    let tablet = PeerRuntime::open(&tablet_db, "Tablet", "tablet", base.join("tablet_rx")).unwrap();
+    let _ = phone.start("127.0.0.1:0").await.unwrap();
+    let tablet_port_1 = tablet.start("127.0.0.1:0").await.unwrap();
+
+    // Pair once
+    let mut t_rx = tablet.subscribe();
+    let (p_view, p_task) = phone.request_pairing(format!("127.0.0.1:{tablet_port_1}")).await.unwrap();
+    let (t_req, t_sas) = wait_for_incoming_pairing(&mut t_rx).await;
+    assert_eq!(p_view.sas_code, t_sas);
+    phone.accept_pairing(&p_view.request_id).unwrap();
+    tablet.accept_pairing(&t_req).unwrap();
+    let tablet_id = p_task.await.unwrap().unwrap();
+
+    // Verify capability matrix for Android <-> Android excludes Windows-only features
+    let caps = phone.snapshot().trusted_peers[0].supported_features.clone();
+    assert!(caps.contains(&"file_transfer".to_string()));
+    assert!(!caps.contains(&"extended_display_host_experimental".to_string()));
+
+    // Restart BOTH devices; Tablet binds a DIFFERENT port (simulating IP/port change)
+    phone.stop().await;
+    tablet.stop().await;
+    drop(phone);
+    drop(tablet);
+
+    let phone2 = PeerRuntime::open(&phone_db, "Phone", "phone", base.join("phone_rx")).unwrap();
+    let tablet2 = PeerRuntime::open(&tablet_db, "Tablet", "tablet", base.join("tablet_rx")).unwrap();
+    let _ = phone2.start("127.0.0.1:0").await.unwrap();
+    let tablet_port_2 = tablet2.start("127.0.0.1:0").await.unwrap();
+    assert_ne!(tablet_port_1, tablet_port_2);
+
+    // Update endpoint by PeerId — NO re-pairing required!
+    phone2.set_peer_endpoint(tablet_id, format!("127.0.0.1:{tablet_port_2}"));
+    phone2.send_note(tablet_id, "survived restart and port change").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(tablet2.list_notes(10).unwrap()[0].body, "survived restart and port change");
+
+    phone2.stop().await;
+    tablet2.stop().await;
+    let _ = fs::remove_dir_all(&base);
+}
