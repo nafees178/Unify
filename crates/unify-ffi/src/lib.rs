@@ -6,9 +6,10 @@ use jni::JNIEnv;
 use rustls_pki_types::ServerName;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
+use unify_core::UnifyCore;
 use unify_features::ClipboardGuard;
 use unify_identity::{LocalIdentity, PairingInvite};
 use unify_protocol::{v1, MAX_FRAME_BYTES, PROTOCOL_MAJOR, PROTOCOL_MINOR};
@@ -19,6 +20,7 @@ use unify_types::OperationId;
 
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 static IDENTITY: OnceLock<LocalIdentity> = OnceLock::new();
+static CORE: OnceLock<Mutex<UnifyCore>> = OnceLock::new();
 
 fn runtime() -> &'static tokio::runtime::Runtime {
     RUNTIME.get_or_init(|| {
@@ -32,6 +34,15 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 fn identity() -> Result<&'static LocalIdentity, String> {
     if let Some(id) = IDENTITY.get() {
         return Ok(id);
+    }
+    if let Some(core_lock) = CORE.get() {
+        let id = core_lock
+            .lock()
+            .map_err(|_| "core lock poisoned".to_string())?
+            .identity
+            .clone();
+        let _ = IDENTITY.set(id);
+        return Ok(IDENTITY.get().expect("identity initialized"));
     }
     let id = LocalIdentity::generate("unify-android").map_err(|e| e.to_string())?;
     let _ = IDENTITY.set(id);
@@ -439,6 +450,116 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendNotification(
         })
     })();
     return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeInitStorage(
+    mut env: JNIEnv,
+    _class: JClass,
+    db_path: JString,
+    device_name: JString,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let path_str = jstr(&mut env, db_path)?;
+        let name = jstr(&mut env, device_name)?;
+        if CORE.get().is_none() {
+            let core = UnifyCore::init_at_path(&PathBuf::from(&path_str), &name)
+                .map_err(|e| e.to_string())?;
+            let _ = IDENTITY.set(core.identity.clone());
+            let _ = CORE.set(Mutex::new(core));
+        }
+        let core = CORE
+            .get()
+            .ok_or_else(|| "core not initialized".to_string())?
+            .lock()
+            .map_err(|_| "core lock poisoned".to_string())?;
+        Ok(format!("ok:storage_ready ({})", core.identity.peer_id.short_hex()))
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSaveInboxNote(
+    mut env: JNIEnv,
+    _class: JClass,
+    body_text: JString,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let body = jstr(&mut env, body_text)?;
+        let trimmed = body.trim();
+        if trimmed.is_empty() {
+            return Err("note cannot be empty".into());
+        }
+        let core = CORE
+            .get()
+            .ok_or_else(|| "storage not initialized".to_string())?
+            .lock()
+            .map_err(|_| "core lock poisoned".to_string())?;
+        let id = OperationId::new();
+        let now = Utc::now().timestamp_millis();
+        core.db
+            .insert_inbox_note(&id, &core.identity.peer_id, trimmed.as_bytes(), now, None)
+            .map_err(|e| e.to_string())?;
+        Ok(format!("ok:{}", id.0))
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeListInboxNotes(
+    mut env: JNIEnv,
+    _class: JClass,
+    limit: jint,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let core = CORE
+            .get()
+            .ok_or_else(|| "storage not initialized".to_string())?
+            .lock()
+            .map_err(|_| "core lock poisoned".to_string())?;
+        let rows = core
+            .db
+            .list_inbox_notes(limit.clamp(1, 500) as i64)
+            .map_err(|e| e.to_string())?;
+        let items: Vec<serde_json::Value> = rows
+            .into_iter()
+            .map(|(body, created_at)| {
+                serde_json::json!({
+                    "text": String::from_utf8_lossy(&body),
+                    "created_at_ms": created_at,
+                })
+            })
+            .collect();
+        serde_json::to_string(&items).map_err(|e| e.to_string())
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|_| "[]".into()))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeListTrustedPeers(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let core = CORE
+            .get()
+            .ok_or_else(|| "storage not initialized".to_string())?
+            .lock()
+            .map_err(|_| "core lock poisoned".to_string())?;
+        let peers = core.db.list_trusted_peers().map_err(|e| e.to_string())?;
+        let items: Vec<serde_json::Value> = peers
+            .into_iter()
+            .map(|p| {
+                serde_json::json!({
+                    "peer_id_short": p.peer_id.short_hex(),
+                    "name": p.alias.unwrap_or(p.reported_name),
+                    "device_type": p.device_type,
+                })
+            })
+            .collect();
+        serde_json::to_string(&items).map_err(|e| e.to_string())
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|_| "[]".into()))
 }
 
 #[cfg(test)]

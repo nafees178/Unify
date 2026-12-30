@@ -1432,6 +1432,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unify-core",
+ "unify-db",
  "unify-features",
  "unify-identity",
  "unify-protocol",

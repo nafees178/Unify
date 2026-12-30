@@ -1,13 +1,17 @@
 package org.unify.app
 
+import android.Manifest
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.BatteryManager
+import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.provider.Settings
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -35,6 +39,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -48,12 +53,16 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.unify.app.alarm.UnifyAlarm
+import org.unify.app.audio.UnifyMicCapture
 import org.unify.app.comms.UnifyComms
 import org.unify.app.discovery.UnifyDiscovery
+import org.unify.app.media.UnifyGallery
 import org.unify.app.media.UnifyMediaControl
 import org.unify.app.network.UnifyHotspot
 import org.unify.app.scanner.UnifyScanner
+import org.unify.app.stylus.UnifyStylusPad
 import org.unify.bridge.UnifyCoreBridge
 import java.io.File
 
@@ -99,7 +108,48 @@ private fun UnifyApp(initialSharedText: String?) {
     }
     var statusMessage by remember { mutableStateOf("Ready. Enter PC IP:port and invite JSON on Home.") }
     val notes = remember { mutableStateListOf<String>() }
+    val trustedPeers = remember { mutableStateListOf<String>() }
     var privateClipboard by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        val (initMsg, loadedNotes, loadedPeers) = withContext(Dispatchers.IO) {
+            try {
+                val dbFile = File(context.filesDir, "unify.db")
+                val init = UnifyCoreBridge.nativeInitStorage(dbFile.absolutePath, "Unify Android")
+                val notesJson = UnifyCoreBridge.nativeListInboxNotes(100)
+                val peersJson = UnifyCoreBridge.nativeListTrustedPeers()
+                val noteList = mutableListOf<String>()
+                val arr = JSONArray(notesJson)
+                for (i in 0 until arr.length()) {
+                    noteList.add(arr.getJSONObject(i).optString("text", ""))
+                }
+                val peerList = mutableListOf<String>()
+                val pArr = JSONArray(peersJson)
+                for (i in 0 until pArr.length()) {
+                    val obj = pArr.getJSONObject(i)
+                    peerList.add("${obj.optString("name", "Peer")} (${obj.optString("peer_id_short", "")})")
+                }
+                Triple<String, List<String>, List<String>>(init, noteList, peerList)
+            } catch (_: UnsatisfiedLinkError) {
+                Triple<String, List<String>, List<String>>(
+                    "Kotlin contract mode (native lib unavailable)",
+                    emptyList(),
+                    emptyList(),
+                )
+            } catch (e: Exception) {
+                Triple<String, List<String>, List<String>>(
+                    "Storage init: ${e.message}",
+                    emptyList(),
+                    emptyList(),
+                )
+            }
+        }
+        statusMessage = initMsg
+        notes.clear()
+        notes.addAll(loadedNotes.filter { it.isNotBlank() })
+        trustedPeers.clear()
+        trustedPeers.addAll(loadedPeers)
+    }
 
     Scaffold(
         bottomBar = {
@@ -146,6 +196,7 @@ private fun UnifyApp(initialSharedText: String?) {
                         inviteJson = it
                         prefs.edit().putString("invite_json", it).apply()
                     },
+                    trustedPeers = trustedPeers,
                     onStatus = { statusMessage = it },
                 )
                 UnifyTab.Transfer -> TransferTab(
@@ -185,6 +236,7 @@ private fun HomeTab(
     onTargetAddrChange: (String) -> Unit,
     inviteJson: String,
     onInviteJsonChange: (String) -> Unit,
+    trustedPeers: List<String>,
     onStatus: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -240,6 +292,16 @@ private fun HomeTab(
         modifier = Modifier.fillMaxWidth(),
         minLines = 3,
     )
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Trusted Peers (SQLite)", style = MaterialTheme.typography.titleMedium)
+            if (trustedPeers.isEmpty()) {
+                Text("No persisted peers yet.", style = MaterialTheme.typography.bodySmall)
+            } else {
+                trustedPeers.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+            }
+        }
+    }
 }
 
 @Composable
@@ -375,16 +437,23 @@ private fun InboxTab(
             val text = draft.trim()
             onAddNote(text)
             draft = ""
-            if (inviteJson.isNotBlank()) {
-                onStatus("Sending note over TLS 1.3...")
-                scope.launch {
+            scope.launch {
+                val saved = withContext(Dispatchers.IO) {
+                    try {
+                        UnifyCoreBridge.nativeSaveInboxNote(text)
+                    } catch (_: UnsatisfiedLinkError) {
+                        "local"
+                    }
+                }
+                if (inviteJson.isNotBlank()) {
+                    onStatus("Saved ($saved); sending note over TLS 1.3...")
                     val res = withContext(Dispatchers.IO) {
                         UnifyCoreBridge.nativeSendNote(targetAddr, inviteJson, text)
                     }
                     onStatus(res)
+                } else {
+                    onStatus("Persisted to SQLite ($saved).")
                 }
-            } else {
-                onStatus("Saved locally (paste invite JSON on Home to send to PC).")
             }
         },
     ) {
@@ -548,6 +617,104 @@ private fun ToolsTab(
             Button(onClick = { scanPicker.launch(arrayOf("image/*")) }) {
                 Text("Select Pages & Export PDF")
             }
+        }
+    }
+
+    var gallerySummary by remember { mutableStateOf("Tap Refresh to query recent MediaStore photos.") }
+    val galleryPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            val photos = UnifyGallery.queryRecentPhotos(context.contentResolver, 20)
+            gallerySummary = "Found ${photos.size} recent photo(s)." +
+                (photos.firstOrNull()?.let { " Latest: ${it.displayName} (${it.bucketName})" } ?: "")
+        } else {
+            gallerySummary = "Photo permission denied. Use SAF picker on Transfer tab instead."
+        }
+    }
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("M07 Gallery (MediaStore)", style = MaterialTheme.typography.titleMedium)
+            Text(gallerySummary, style = MaterialTheme.typography.bodySmall)
+            OutlinedButton(
+                onClick = {
+                    val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        Manifest.permission.READ_MEDIA_IMAGES
+                    } else {
+                        Manifest.permission.READ_EXTERNAL_STORAGE
+                    }
+                    if (ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED) {
+                        val photos = UnifyGallery.queryRecentPhotos(context.contentResolver, 20)
+                        gallerySummary = "Found ${photos.size} recent photo(s)." +
+                            (photos.firstOrNull()?.let { " Latest: ${it.displayName} (${it.bucketName})" } ?: "")
+                    } else {
+                        galleryPermLauncher.launch(perm)
+                    }
+                },
+            ) { Text("Refresh Recent Photos") }
+        }
+    }
+
+    val micCapture = remember { UnifyMicCapture() }
+    var micActive by remember { mutableStateOf(false) }
+    var micStatus by remember { mutableStateOf("Microphone idle (requires explicit consent).") }
+    DisposableEffect(Unit) {
+        onDispose { micCapture.stop() }
+    }
+    val micPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            val ok = micCapture.start()
+            micActive = ok
+            micStatus = if (ok) "LIVE: AudioRecord active (48 kHz mono PCM)" else "Failed to initialize AudioRecord."
+        } else {
+            micStatus = "RECORD_AUDIO denied."
+        }
+    }
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("M11 Wireless Mic (AudioRecord)", style = MaterialTheme.typography.titleMedium)
+            Text(micStatus, style = MaterialTheme.typography.bodySmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    enabled = !micActive,
+                    onClick = {
+                        if (ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.RECORD_AUDIO,
+                            ) == PackageManager.PERMISSION_GRANTED
+                        ) {
+                            val ok = micCapture.start()
+                            micActive = ok
+                            micStatus = if (ok) "LIVE: AudioRecord active (48 kHz mono PCM)" else "Failed to initialize AudioRecord."
+                        } else {
+                            micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    },
+                ) { Text("Start Mic Test") }
+                OutlinedButton(
+                    enabled = micActive,
+                    onClick = {
+                        micCapture.stop()
+                        micActive = false
+                        micStatus = "Microphone stopped."
+                    },
+                ) { Text("Stop") }
+            }
+        }
+    }
+
+    var stylusReadout by remember { mutableStateOf("Draw below to read hardware pressure, tilt, and eraser axes.") }
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("M22 Drawing Tablet / Stylus Pad", style = MaterialTheme.typography.titleMedium)
+            Text(stylusReadout, style = MaterialTheme.typography.bodySmall)
+            UnifyStylusPad(
+                onSample = { pt ->
+                    stylusReadout = "x=${"%.2f".format(pt.normX)} y=${"%.2f".format(pt.normY)} p=${"%.2f".format(pt.pressure)} tilt=${"%.2f".format(pt.tiltRad)} eraser=${pt.isEraser}"
+                },
+            )
         }
     }
 }

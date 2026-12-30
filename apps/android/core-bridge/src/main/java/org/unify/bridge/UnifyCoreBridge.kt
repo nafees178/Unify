@@ -40,4 +40,8 @@ object UnifyCoreBridge {
         title: String,
         previewText: String,
     ): String
+    external fun nativeInitStorage(dbPath: String, deviceName: String): String
+    external fun nativeSaveInboxNote(bodyText: String): String
+    external fun nativeListInboxNotes(limit: Int): String
+    external fun nativeListTrustedPeers(): String
 }

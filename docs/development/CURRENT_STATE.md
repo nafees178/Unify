@@ -1,11 +1,12 @@
 # Current State
 
-- **Last pushed commit:** `d40fbb3` (plus incoming Win32 `SendInput` commit) on `origin/main` (`https://github.com/nafees178/Unify.git`)
+- **Last pushed commit:** `1ac535e` (plus Android SQLite FFI + gallery/mic/stylus UI commit pending push) on `origin/main` (`https://github.com/nafees178/Unify.git`)
 - **Distribution model:** GitHub Releases only (`.github/workflows/release.yml` builds Windows portable zip + Android APK + SHA-256 checksums; no Google Play or Microsoft Store dependency).
 - **Verified built executables & suites:**
-  - **Windows Tauri 2 desktop binary:** `apps/windows/src-tauri/target/debug/unify-desktop.exe` (`cargo build` **PASSED** in `1m 06s`, `tauri v2.13.1`, persistent `UnifyCore::init_at_path`, icons bundled, allowlisted IPC hook wired).
-  - **Android Debug APK:** `apps/android/app/build/outputs/apk/debug/app-debug.apk` (`assembleDebug` **PASSED** in `26s`) — packages `arm64-v8a` & `x86_64` `libunify_ffi.so`, live TLS 1.3 JNI (`note`, `clip`, `file`, `handoff`, `health`, `ring`, `notification`), SAF picker, `NsdManager`, `UnifyNotificationListener` + opt-in toggle, `UnifyQuickTile`, `UnifySyncWorker`, `UnifyGallery` (`MediaStore`), `UnifyComms` (dialer/SMS intents), `UnifyMediaControl` (media keys), `UnifyScanner` (local multi-page `PdfDocument` export).
-  - **Rust core (18 crates):** `cargo test --workspace` green + `unify-automation` `WorkflowExecutor` dedup/cooldown/consent tests (**3/3 passed**).
-  - **Windows React/Vite UI:** `pnpm build` **PASSED** (`553 ms`).
-  - **Native Windows C++ sources:** `IddCx` (`unify_iddcx.inf`, `frame_ipc.hpp`, `driver.cpp`), `MFCreateVirtualCamera` (`CMakeLists.txt`, `virtual_camera.cpp`), `PcmRingBuffer`, `GamepadReport`, `win_adapters.cpp`, and all 9 `docs/validation/` guides.
-- **Immediate next task:** Verify `apps/windows/src-tauri` `cargo check` (add window icons + invoke bridge from React UI when running inside Tauri), connect Android **Privacy**/**Home** persistent SQLite notes/peer list via `unify-ffi`, and implement live Win32 `SendInput`/`AddClipboardFormatListener`/GSMTC adapters inside `unify-win-agent`.
+  - **Windows Tauri 2 desktop binary:** `apps/windows/src-tauri/target/debug/unify-desktop.exe` (`cargo build` **PASSED**, `tauri v2.13.1`, `tray-icon v0.27.0`, persistent `UnifyCore::init_at_path`, icons bundled, allowlisted IPC hook wired).
+  - **Windows agent (`unify-win-agent`):** Enforces single-use expiring `InviteRegistry` + persistent SQLite peer trust & revocation rejection on `--host` (`3/3` tests passed).
+  - **Android Debug APK:** `apps/android/app/build/outputs/apk/debug/app-debug.apk` (`assembleDebug` **PASSED** in `18s`) — packages `arm64-v8a` & `x86_64` `libunify_ffi.so`, persistent SQLite notes & trusted peer list (`nativeInitStorage`/`nativeSaveInboxNote`/`nativeListInboxNotes`/`nativeListTrustedPeers`), live TLS 1.3 JNI, SAF picker, `NsdManager`, `UnifyNotificationListener` + opt-in toggle, `UnifyQuickTile`, `UnifySyncWorker`, `UnifyGallery` (`MediaStore` + runtime permission), `UnifyComms`, `UnifyMediaControl`, `UnifyScanner` (PDF export), `UnifyMicCapture` (`AudioRecord` + runtime permission), and `UnifyStylusPad` (pressure/tilt/eraser).
+  - **Rust core (18 crates):** `cargo test --workspace` **PASSED** (all unit + integration tests green).
+  - **Windows React/Vite UI:** `pnpm build` **PASSED** (`548 ms`).
+  - **Native Windows C++20 libs:** `unify_win_adapters.lib`, `unify_media_broker.lib`, `unify_virtual_camera.lib` built (Release x64).
+- **Immediate next task:** Manage/start the TLS 1.3 peer listener inside `unify-desktop.exe` (or bridge to `unify-win-agent`) so incoming notes/clips/notifications/files update the desktop UI live; wire `clipboard_win.cpp` / `SendInput` / `fs_watcher.cpp` into `unify-win-agent`; expand `docs/development/REQUIREMENTS_TRACEABILITY.md` with per-requirement L0–L7 entries.
