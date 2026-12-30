@@ -70,6 +70,8 @@ object UnifyCoreBridge {
     external fun nativeGetRuntimeState(): String
     external fun nativeTakeNextAction(): String
     external fun nativeCompleteAction(requestId: String, success: Int)
+    external fun nativeSetClipboardPaused(paused: Int): String
+    external fun nativeSetNativePermission(peerIdHex: String, feature: String, enabled: Int): String
     external fun nativeOnPeerDiscovered(
         tempId: String,
         name: String,

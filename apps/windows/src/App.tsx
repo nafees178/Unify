@@ -31,7 +31,8 @@ const MODULE_SUMMARY: Array<{ id: string; name: string; status: CapabilityStatus
 export function App() {
   const agent = useUnifyAgent();
   const [activeId, setActiveId] = useState("dashboard");
-  const [privateClipboard, setPrivateClipboard] = useState(false);
+  const privateClipboard = agent.runtimeState?.clipboard_paused ?? true;
+  const [clipboardTarget, setClipboardTarget] = useState("");
   const [clipboardDraft, setClipboardDraft] = useState("");
   const [clipboardStatus, setClipboardStatus] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
@@ -170,6 +171,13 @@ export function App() {
       return;
     }
     try {
+      if (clipboardTarget) {
+        if (!agent.runtimeState?.trusted_peers.some(p => p.peer_id === clipboardTarget)) throw new Error("Select a trusted device.");
+        await agent.sendClipToPeer(clipboardTarget, trimmed);
+        setClipboardStatus("Clipboard applied on selected device.");
+        setClipboardDraft("");
+        return;
+      }
       const ok = await agent.applyClipboardText(trimmed);
       setClipboardStatus(
         ok === true
@@ -396,6 +404,12 @@ export function App() {
                   >
                     <div>
                       <strong>{p.name}</strong> ({p.peer_id_short}) · {p.device_type}
+                      {(["ring", "clipboard"] as const).map(feature => (
+                        <label key={feature} style={{ display: "block", fontSize: 12 }}>
+                          <input type="checkbox" checked={agent.runtimeState?.trusted_peers.find(peer => peer.peer_id === p.peer_id)?.allowed_native_actions?.includes(feature) ?? false}
+                            onChange={e => void agent.setNativePermission(p.peer_id, feature, e.target.checked).catch(error => setPairError(String(error)))} /> Allow incoming {feature}
+                        </label>
+                      ))}
                     </div>
                     <div style={{ display: "flex", gap: 6 }}>
                       <button
@@ -572,10 +586,14 @@ export function App() {
               <input
                 type="checkbox"
                 checked={privateClipboard}
-                onChange={(e) => setPrivateClipboard(e.target.checked)}
+                onChange={(e) => void agent.setClipboardPaused(e.target.checked).catch(error => setClipboardStatus(String(error)))}
               />
-              Private Pause Mode (stops all outgoing &amp; incoming clipboard sync)
+              Private Pause Mode (outgoing and incoming clipboard)
             </label>
+            <label>Clipboard destination <select value={clipboardTarget} onChange={e => setClipboardTarget(e.target.value)}>
+              <option value="">This Windows device</option>
+              {(agent.runtimeState?.trusted_peers ?? []).map(peer => <option key={peer.peer_id} value={peer.peer_id}>{peer.name}</option>)}
+            </select></label>
             <textarea
               rows={3}
               value={clipboardDraft}
@@ -613,7 +631,7 @@ export function App() {
                 onClick={handleQueueClipboard}
                 style={{ padding: "8px 14px", borderRadius: 8, cursor: "pointer" }}
               >
-                Apply to Clipboard
+                {clipboardTarget ? "Send Clipboard" : "Apply to Clipboard"}
               </button>
               {clipboardStatus && (
                 <span style={{ fontSize: 13, color: "var(--text-muted)" }}>{clipboardStatus}</span>

@@ -86,6 +86,21 @@ private enum class UnifyTab(val label: String) {
 }
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        @Volatile var hasActiveWindow = false
+            private set
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        hasActiveWindow = hasFocus
+    }
+
+    override fun onPause() {
+        hasActiveWindow = false
+        super.onPause()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val sharedText = if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
@@ -128,7 +143,7 @@ private fun UnifyApp(initialSharedText: String?) {
     }
     val notes = remember { mutableStateListOf<String>() }
     val trustedPeers = remember { mutableStateListOf<String>() }
-    var privateClipboard by remember { mutableStateOf(false) }
+    var privateClipboard by remember { mutableStateOf(prefs.getBoolean("private_clipboard", false)) }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -211,7 +226,11 @@ private fun UnifyApp(initialSharedText: String?) {
                     targetAddr = targetAddr,
                     inviteJson = inviteJson,
                     privateMode = privateClipboard,
-                    onPrivateModeChange = { privateClipboard = it },
+                    onPrivateModeChange = { value ->
+                        val response = UnifyCoreBridge.nativeSetClipboardPaused(if (value) 1 else 0)
+                        if (response.startsWith("ok:")) { privateClipboard = value; prefs.edit().putBoolean("private_clipboard", value).apply() }
+                        else statusMessage = response
+                    },
                     onStatus = { statusMessage = it },
                 )
                 UnifyTab.Inbox -> InboxTab(
@@ -410,6 +429,19 @@ private fun HomeTab(
                             "• $pName ($pType · $pShort) · ${if (pOnline) "Connected" else "Saved"}",
                             style = MaterialTheme.typography.bodyMedium,
                         )
+                        val allowed = p.optJSONArray("allowed_native_actions") ?: JSONArray()
+                        listOf("ring" to "Allow incoming ring", "clipboard" to "Allow incoming clipboard").forEach { (feature, label) ->
+                            val enabled = (0 until allowed.length()).any { allowed.optString(it) == feature }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Switch(checked = enabled, onCheckedChange = { value ->
+                                    scope.launch {
+                                        val result = withContext(Dispatchers.IO) { UnifyCoreBridge.nativeSetNativePermission(pId, feature, if (value) 1 else 0) }
+                                        onStatus(result)
+                                    }
+                                })
+                                Text(label)
+                            }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = {
                                 val text = quickNote.trim().ifEmpty { "Hello from Unify!" }

@@ -226,6 +226,33 @@ impl Database {
         Ok(())
     }
 
+    /// Replace the local receive permission for a single native feature.
+    pub fn clipboard_paused(&self) -> Result<bool, UnifyError> {
+        let value: Option<String> = self.conn.query_row("SELECT value FROM settings WHERE namespace = 'clipboard' AND key = 'paused'", [], |row| row.get(0)).optional()
+            .map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        Ok(value.as_deref() == Some("true"))
+    }
+
+    pub fn set_clipboard_paused(&self, paused: bool) -> Result<(), UnifyError> {
+        self.conn.execute("INSERT INTO settings(namespace, key, value, updated_at) VALUES ('clipboard', 'paused', ?1, ?2) ON CONFLICT(namespace, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            params![paused.to_string(), Utc::now().timestamp_millis()]).map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn set_native_permission(&self, peer_id: &PeerId, scope: &str, enabled: bool) -> Result<(), UnifyError> {
+        let peer = self.get_peer(peer_id)?.filter(|p| p.trust_state == TrustState::Trusted)
+            .ok_or_else(|| UnifyError::Untrusted("peer is not trusted".into()))?;
+        let tx = self.conn.unchecked_transaction().map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        tx.execute("DELETE FROM grants WHERE peer_id = ?1 AND scope = ?2", params![peer_id.as_bytes().as_slice(), scope])
+            .map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        if enabled {
+            tx.execute("INSERT INTO grants (grant_id, peer_id, scope, resource_id, operations, approved_at, expires_at, epoch) VALUES (?1, ?2, ?3, NULL, 'receive', ?4, NULL, ?5)",
+                params![OperationId::new().as_bytes().as_slice(), peer_id.as_bytes().as_slice(), scope, Utc::now().timestamp_millis(), peer.grant_epoch.0 as i64])
+                .map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        }
+        tx.commit().map_err(|e| UnifyError::TransientIo(e.to_string()))
+    }
+
     pub fn has_active_grant(
         &self,
         peer_id: &PeerId,

@@ -76,6 +76,7 @@ pub struct TrustedPeerView {
     pub last_seen_ms: Option<i64>,
     pub grant_epoch: u64,
     pub supported_features: Vec<String>,
+    pub allowed_native_actions: Vec<String>,
 }
 
 /// Truthful capability matrix derived from local & remote device types.
@@ -135,6 +136,7 @@ pub struct RuntimeSnapshot {
     pub pending_pairings: Vec<PendingPairingView>,
     pub trusted_peers: Vec<TrustedPeerView>,
     pub connected_peer_ids: Vec<String>,
+    pub clipboard_paused: bool,
     pub last_error: Option<String>,
 }
 
@@ -171,6 +173,22 @@ pub struct NativeActionRequest {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum NativeAction {
     Ring { duration_seconds: u32, vibrate: bool },
+    Clipboard { text: String },
+}
+
+const NATIVE_FEATURES: &[&str] = &["ring", "clipboard"];
+
+impl NativeAction {
+    fn feature(&self) -> &'static str {
+        match self {
+            Self::Ring { .. } => "ring",
+            Self::Clipboard { .. } => "clipboard",
+        }
+    }
+}
+
+fn native_permission(db: &Database, peer: &PeerRecord, feature: &str) -> Result<bool, UnifyError> {
+    db.has_active_grant(&peer.peer_id, &format!("native.{feature}"), None, "receive", Utc::now().timestamp_millis(), peer.grant_epoch)
 }
 
 struct PendingApproval {
@@ -312,7 +330,7 @@ impl PeerRuntime {
                 .and_then(|bytes| PeerId::from_bytes(&bytes).ok())
                 .is_some_and(|id| {
                     let st = self.inner.lock().unwrap();
-                    st.mode == AvailabilityMode::Available && st.db.get_peer(&id).ok().flatten().is_some_and(|peer| peer.trust_state == TrustState::Trusted)
+                    st.mode == AvailabilityMode::Available && (request.action.feature() != "clipboard" || !st.db.clipboard_paused().unwrap_or(true)) && st.db.get_peer(&id).ok().flatten().is_some_and(|peer| peer.trust_state == TrustState::Trusted && native_permission(&st.db, &peer, request.action.feature()).unwrap_or(false))
                 });
             if trusted {
                 return Some(request);
@@ -328,6 +346,16 @@ impl PeerRuntime {
     }
 
     async fn execute_native_action(&self, sender_id: PeerId, action: NativeAction) -> Result<(), UnifyError> {
+        {
+            let st = self.inner.lock().unwrap();
+            let peer = st.db.get_peer(&sender_id)?.ok_or_else(|| UnifyError::Untrusted("unknown peer".into()))?;
+            if action.feature() == "clipboard" && st.db.clipboard_paused()? {
+                return Err(UnifyError::PermissionRequired("receiving clipboard is paused".into()));
+            }
+            if !native_permission(&st.db, &peer, action.feature())? {
+                return Err(UnifyError::PermissionRequired(format!("allow {} from this peer on the receiving device", action.feature())));
+            }
+        }
         let request_id = OperationId::new().0.to_string();
         let (tx, rx) = oneshot::channel();
         self.inner.lock().unwrap().pending_native_actions.insert(request_id.clone(), tx);
@@ -347,6 +375,18 @@ impl PeerRuntime {
             Ok(Ok(result)) => result,
             _ => Err(UnifyError::OsRestricted("platform action was not confirmed".into())),
         }
+    }
+
+    pub fn set_clipboard_paused(&self, paused: bool) -> Result<(), UnifyError> {
+        self.inner.lock().unwrap().db.set_clipboard_paused(paused)
+    }
+
+    pub fn set_native_permission(&self, peer_id: PeerId, feature: &str, enabled: bool) -> Result<(), UnifyError> {
+        if !NATIVE_FEATURES.contains(&feature) {
+            return Err(UnifyError::InvalidArgument("unknown native feature".into()));
+        }
+        let st = self.inner.lock().unwrap();
+        st.db.set_native_permission(&peer_id, &format!("native.{feature}"), enabled)
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<PeerEvent> {
@@ -596,6 +636,7 @@ impl PeerRuntime {
             .into_iter()
             .map(|p| {
                 let supported_features = supported_features_for_pair(&local_type, &p.device_type);
+                let allowed_native_actions = NATIVE_FEATURES.iter().filter(|feature| native_permission(&st.db, &p, feature).unwrap_or(false)).map(|feature| feature.to_string()).collect();
                 TrustedPeerView {
                     peer_id: p.peer_id.to_hex(),
                     short_id: p.peer_id.short_hex(),
@@ -605,6 +646,7 @@ impl PeerRuntime {
                     last_endpoint: st.peer_endpoints.get(&p.peer_id).cloned(),
                     last_seen_ms: p.last_seen,
                     grant_epoch: p.grant_epoch.0,
+                    allowed_native_actions,
                     supported_features,
                 }
             })
@@ -630,6 +672,7 @@ impl PeerRuntime {
             pending_pairings,
             trusted_peers,
             connected_peer_ids,
+            clipboard_paused: st.db.clipboard_paused().unwrap_or(true),
             last_error: st.last_error.clone(),
         }
     }
@@ -1214,7 +1257,11 @@ impl PeerRuntime {
                 self.write_ack(stream, local_id, sender_id, env.message_id).await?;
             }
             Some(v1::envelope::Payload::ClipboardOffer(clip)) => {
-                let text = String::from_utf8_lossy(&clip.text_payload).into_owned();
+                if clip.mime_type != "text/plain" || !clip.is_manual || clip.size_bytes != clip.text_payload.len() as u64 || clip.text_payload.len() > 262_144 || clip.content_hash != sha256_bytes(&clip.text_payload) {
+                    return Err(UnifyError::InvalidArgument("invalid manual clipboard content".into()));
+                }
+                let text = String::from_utf8(clip.text_payload).map_err(|_| UnifyError::InvalidArgument("clipboard text must be UTF-8".into()))?;
+                self.execute_native_action(sender_id, NativeAction::Clipboard { text: text.clone() }).await?;
                 {
                     let st = self.inner.lock().unwrap();
                     let _ = st.db.record_audit(
@@ -1440,7 +1487,13 @@ impl PeerRuntime {
         }
         let result = response.result.ok_or_else(|| UnifyError::InvalidArgument("missing operation result".into()))?;
         if result.status != v1::ResultStatus::Ok as i32 {
-            return Err(UnifyError::TransientIo(format!("remote operation rejected: {}", result.redacted_context)));
+            let detail = format!("remote operation rejected: {}", result.redacted_context);
+            return Err(match v1::ErrorCode::try_from(result.error_code).ok() {
+                Some(v1::ErrorCode::PermissionRequired) => UnifyError::PermissionRequired("enable the feature on the receiving device and try again".into()),
+                Some(v1::ErrorCode::OsRestricted) => UnifyError::OsRestricted("receiving app could not execute the request".into()),
+                Some(v1::ErrorCode::Unsupported) => UnifyError::Unsupported(detail),
+                _ => UnifyError::TransientIo(detail),
+            });
         }
         Ok(())
     }
@@ -1562,6 +1615,10 @@ impl PeerRuntime {
     }
 
     pub async fn send_clipboard(&self, peer_id: PeerId, text: &str) -> Result<(), UnifyError> {
+        if self.inner.lock().unwrap().db.clipboard_paused()? {
+            return Err(UnifyError::PermissionRequired("outgoing clipboard is paused".into()));
+        }
+        if text.len() > 262_144 { return Err(UnifyError::InvalidArgument("clipboard exceeds 256 KiB".into())); }
         let local_id = self.local_peer_id();
         let mut tls = self.connect_trusted_peer(peer_id).await?;
         let item_id = OperationId::new();

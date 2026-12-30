@@ -71,6 +71,9 @@ async fn three_peer_symmetric_ecosystem_phone_tablet_without_pc() {
     assert!(phone.send_file(tablet.local_peer_id(), &sample_file, "../escape.txt").await.is_err());
 
 
+    // Native permissions require receiving-device approval.
+    assert!(phone.send_ring(tablet.local_peer_id(), true).await.is_err());
+    tablet.set_native_permission(phone.local_peer_id(), "ring", true).unwrap();
     // Ring completion waits for the actual platform executor.
     let sender = phone.clone();
     let target_id = tablet.local_peer_id();
@@ -96,6 +99,26 @@ async fn three_peer_symmetric_ecosystem_phone_tablet_without_pc() {
     assert!(tablet.complete_native_action(&request.request_id, Err(unify_types::UnifyError::OsRestricted("test native error".into()))));
     assert!(failed_ring.await.unwrap().is_err());
 
+
+    assert!(phone.send_clipboard(target_id, "clipboard test").await.is_err());
+    tablet.set_native_permission(phone.local_peer_id(), "clipboard", true).unwrap();
+    tablet.set_clipboard_paused(true).unwrap();
+    assert!(phone.send_clipboard(target_id, "clipboard test").await.is_err());
+    tablet.set_clipboard_paused(false).unwrap();
+    let sender = phone.clone();
+    let clip = tokio::spawn(async move { sender.send_clipboard(target_id, "clipboard test").await });
+    let request = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(request) = tablet.try_take_native_action() { break request; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    assert!(matches!(request.action, NativeAction::Clipboard { ref text } if text == "clipboard test"));
+    assert!(!clip.is_finished());
+    assert!(tablet.complete_native_action(&request.request_id, Ok(())));
+    clip.await.unwrap().unwrap();
+    tablet.set_native_permission(phone.local_peer_id(), "clipboard", false).unwrap();
+    assert!(phone.send_clipboard(target_id, "clipboard test").await.is_err());
 
     // 3. Pair PC with Phone and Tablet simultaneously.
     let mut pc_rx = pc.subscribe();

@@ -57,6 +57,7 @@ export interface RuntimeTrustedPeer {
   last_endpoint: string | null;
   last_seen_ms: number | null;
   grant_epoch: number;
+  allowed_native_actions: string[];
 }
 
 export interface RuntimeSnapshot {
@@ -71,6 +72,7 @@ export interface RuntimeSnapshot {
   pending_pairings: PendingPairingView[];
   trusted_peers: RuntimeTrustedPeer[];
   connected_peer_ids: string[];
+  clipboard_paused: boolean;
   last_error: string | null;
 }
 
@@ -286,6 +288,20 @@ export function useUnifyAgent() {
     return invoke<string>("send_clip_to_peer", { peerIdHex, text });
   };
 
+  const setClipboardPaused = async (paused: boolean) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return;
+    await invoke<void>("set_clipboard_paused", { paused });
+    await refreshRuntime();
+  };
+
+  const setNativePermission = async (peerIdHex: string, feature: string, enabled: boolean) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return;
+    await invoke<void>("set_native_permission", { peerIdHex, feature, enabled });
+    await refreshRuntime();
+  };
+
   const sendRingToPeer = async (peerIdHex: string, start: boolean) => {
     const invoke = getTauriInvoke();
     if (!invoke) return null;
@@ -318,6 +334,8 @@ export function useUnifyAgent() {
     sendNoteToPeer,
     sendClipToPeer,
     sendRingToPeer,
+    setNativePermission,
+    setClipboardPaused,
     listLocalInterfaces,
     getQrBootstrap,
     saveNote,

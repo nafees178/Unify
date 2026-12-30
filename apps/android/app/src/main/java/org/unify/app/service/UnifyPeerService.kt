@@ -224,6 +224,17 @@ class UnifyPeerService : Service() {
                 if (request.getLong("expires_at_ms") <= System.currentTimeMillis()) {
                     false
                 } else when (action.getString("kind")) {
+                    "clipboard" -> {
+                        val privateMode = getSharedPreferences("unify_prefs", Context.MODE_PRIVATE).getBoolean("private_clipboard", false)
+                        if (privateMode || !MainActivity.hasActiveWindow) {
+                            false
+                        } else {
+                            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                            val text = action.getString("text")
+                            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Unify", text))
+                            clipboard?.primaryClip?.getItemAt(0)?.text?.toString() == text
+                        }
+                    }
                     "ring" -> {
                         ringTimeout?.cancel()
                         val seconds = action.getInt("duration_seconds")

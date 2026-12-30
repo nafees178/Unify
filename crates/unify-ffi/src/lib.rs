@@ -750,6 +750,26 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeCompleteAction(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSetClipboardPaused(
+    mut env: JNIEnv, _class: JClass, paused: jint,
+ ) -> jstring {
+    let result = active_peer_rt().and_then(|rt| rt.set_clipboard_paused(paused != 0).map_err(|e| e.to_string()));
+    return_jstring(&mut env, match result { Ok(()) => "ok:clipboard_pause_updated".into(), Err(e) => format!("error:{e}") })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSetNativePermission(
+    mut env: JNIEnv, _class: JClass, peer: JString, feature: JString, enabled: jint,
+ ) -> jstring {
+    let result = (|| -> Result<(), String> {
+        let id = parse_peer_id(&jstr(&mut env, peer)?)?;
+        let feature = jstr(&mut env, feature)?;
+        active_peer_rt()?.set_native_permission(id, &feature, enabled != 0).map_err(|e| e.to_string())
+    })();
+    return_jstring(&mut env, match result { Ok(()) => "ok:permission_updated".into(), Err(e) => format!("error:{e}") })
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeGetRuntimeState(
     mut env: JNIEnv,
     _class: JClass,

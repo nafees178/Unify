@@ -96,6 +96,16 @@ fn send_clip_to_peer(
 }
 
 #[tauri::command]
+fn set_clipboard_paused(state: State<'_, AppState>, paused: bool) -> Result<(), String> {
+    state.peer_rt.set_clipboard_paused(paused).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_native_permission(state: State<'_, AppState>, peer_id_hex: String, feature: String, enabled: bool) -> Result<(), String> {
+    state.peer_rt.set_native_permission(parse_peer_id_hex(&peer_id_hex)?, &feature, enabled).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn send_ring_to_peer(
     state: State<'_, AppState>,
     peer_id_hex: String,
@@ -437,36 +447,44 @@ fn apply_clipboard_text(text: String) -> Result<bool, String> {
             fn CloseClipboard() -> i32;
             fn EmptyClipboard() -> i32;
             fn SetClipboardData(u_format: u32, h_mem: *mut c_void) -> *mut c_void;
+            fn CreateWindowExW(ex_style: u32, class: *const u16, title: *const u16, style: u32, x: i32, y: i32, width: i32, height: i32, parent: *mut c_void, menu: *mut c_void, instance: *mut c_void, param: *mut c_void) -> *mut c_void;
+            fn DestroyWindow(window: *mut c_void) -> i32;
         }
         #[link(name = "kernel32")]
         unsafe extern "system" {
             fn GlobalAlloc(u_flags: u32, dw_bytes: usize) -> *mut c_void;
             fn GlobalLock(h_mem: *mut c_void) -> *mut c_void;
             fn GlobalUnlock(h_mem: *mut c_void) -> i32;
+            fn GlobalFree(h_mem: *mut c_void) -> *mut c_void;
         }
         let mut utf16: Vec<u16> = text.encode_utf16().collect();
         utf16.push(0);
         let byte_len = utf16.len() * std::mem::size_of::<u16>();
         unsafe {
-            if OpenClipboard(ptr::null_mut()) == 0 {
-                return Err("unable to open Windows clipboard".into());
-            }
-            let _ = EmptyClipboard();
-            let h_mem = GlobalAlloc(GMEM_MOVEABLE, byte_len);
-            if h_mem.is_null() {
-                let _ = CloseClipboard();
-                return Err("GlobalAlloc failed".into());
-            }
-            let dst = GlobalLock(h_mem) as *mut u16;
-            if dst.is_null() {
-                let _ = CloseClipboard();
-                return Err("GlobalLock failed".into());
-            }
-            ptr::copy_nonoverlapping(utf16.as_ptr(), dst, utf16.len());
-            let _ = GlobalUnlock(h_mem);
-            let placed = SetClipboardData(CF_UNICODETEXT, h_mem);
-            let _ = CloseClipboard();
-            return Ok(!placed.is_null());
+            let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+            let owner = CreateWindowExW(0, class.as_ptr(), ptr::null(), 0, 0, 0, 0, 0, -3isize as *mut c_void, ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+            if owner.is_null() { return Err("unable to create clipboard owner".into()); }
+            let result = (|| {
+                let h_mem = GlobalAlloc(GMEM_MOVEABLE, byte_len);
+                if h_mem.is_null() { return Err("GlobalAlloc failed".into()); }
+                let dst = GlobalLock(h_mem) as *mut u16;
+                if dst.is_null() {
+                    GlobalFree(h_mem);
+                    return Err("GlobalLock failed".into());
+                }
+                ptr::copy_nonoverlapping(utf16.as_ptr(), dst, utf16.len());
+                GlobalUnlock(h_mem);
+                if OpenClipboard(owner) == 0 {
+                    GlobalFree(h_mem);
+                    return Err("unable to open Windows clipboard".into());
+                }
+                let placed = EmptyClipboard() != 0 && !SetClipboardData(CF_UNICODETEXT, h_mem).is_null();
+                CloseClipboard();
+                if !placed { GlobalFree(h_mem); }
+                Ok(placed)
+            })();
+            DestroyWindow(owner);
+            return result;
         }
     }
     #[cfg(not(target_os = "windows"))]
@@ -602,6 +620,12 @@ async fn run_native_actions(peer_rt: PeerRuntime) {
     loop {
         while let Some(request) = peer_rt.try_take_native_action() {
             let result = match request.action {
+                NativeAction::Clipboard { text } => {
+                    match apply_clipboard_text(text) {
+                        Ok(true) => Ok(()),
+                        _ => Err(unify_types::UnifyError::OsRestricted("Windows clipboard write failed".into())),
+                    }
+                }
                 NativeAction::Ring { duration_seconds, .. } => {
                     if duration_seconds == 0 {
                         ring_until = None;
@@ -697,6 +721,8 @@ fn main() {
             send_note_to_peer,
             send_clip_to_peer,
             send_ring_to_peer,
+            set_native_permission,
+            set_clipboard_paused,
             get_qr_bootstrap,
             list_local_interfaces,
             list_capabilities,
