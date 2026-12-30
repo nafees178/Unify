@@ -557,7 +557,77 @@ export function App() {
           </section>
         )}
 
-        {current.id !== "dashboard" && current.id !== "pair" && current.id !== "clipboard" && current.id !== "inbox" && current.id !== "automations" && (
+        {current.id === "notifications" && (
+          <section className="card" aria-live="polite">
+            <h2 style={{ marginTop: 0, fontSize: 16 }}>Forwarded Notifications (M05 · SQLite)</h2>
+            {notes.filter((n) => n.text.startsWith("[M05 ")).length === 0 ? (
+              <p style={{ color: "var(--text-muted)", marginBottom: 0 }}>
+                No forwarded Android notifications yet. Enable{" "}
+                <strong>Forward Allowed Notifications (M05)</strong> on the Android Privacy tab
+                and connect while the LAN Host is running.
+              </p>
+            ) : (
+              <div style={{ display: "grid", gap: 8 }}>
+                {notes
+                  .filter((n) => n.text.startsWith("[M05 "))
+                  .map((n) => (
+                    <div
+                      key={n.id}
+                      style={{
+                        padding: 10,
+                        borderRadius: 8,
+                        border: "1px solid var(--border)",
+                        background: "var(--bg)",
+                      }}
+                    >
+                      <div>{n.text}</div>
+                      <small style={{ color: "var(--text-muted)" }}>{n.createdAt}</small>
+                    </div>
+                  ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {current.id === "settings" && (
+          <section className="card" aria-live="polite">
+            <h2 style={{ marginTop: 0, fontSize: 16 }}>Runtime &amp; Storage</h2>
+            <div style={{ display: "grid", gap: 6, fontSize: 13, marginBottom: 14 }}>
+              <div>
+                <strong>License:</strong> AGPL-3.0-or-later (GitHub Releases distribution)
+              </div>
+              <div>
+                <strong>Core Identity:</strong>{" "}
+                {agent.status ? `${agent.status.peer_id_short} (DB schema v${agent.status.schema_version})` : "Open inside unify-desktop.exe"}
+              </div>
+              <div>
+                <strong>Storage:</strong> <code>%LOCALAPPDATA%\Unify\unify.db</code> (SQLite WAL)
+              </div>
+              <div>
+                <strong>LAN Host:</strong> {hostRunning ? "LISTENING" : "Stopped"}
+              </div>
+              <div>
+                <strong>Update Check:</strong> <code>powershell -File tools\release\check-update.ps1</code>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={!hostRunning}
+              onClick={() => void handleToggleHost()}
+              style={{ padding: "8px 14px", borderRadius: 8, cursor: "pointer" }}
+            >
+              Emergency Stop LAN Host
+            </button>
+          </section>
+        )}
+
+        {current.id !== "dashboard" &&
+          current.id !== "pair" &&
+          current.id !== "clipboard" &&
+          current.id !== "inbox" &&
+          current.id !== "automations" &&
+          current.id !== "notifications" &&
+          current.id !== "settings" && (
           <section className="card" aria-live="polite">
             <h2 style={{ marginTop: 0, fontSize: 16 }}>Local Agent Status</h2>
             <p style={{ marginBottom: 0, color: "var(--text-muted)" }}>
