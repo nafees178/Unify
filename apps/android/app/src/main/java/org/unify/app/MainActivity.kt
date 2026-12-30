@@ -48,9 +48,11 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.unify.app.alarm.UnifyAlarm
 import org.unify.app.comms.UnifyComms
 import org.unify.app.discovery.UnifyDiscovery
 import org.unify.app.media.UnifyMediaControl
+import org.unify.app.network.UnifyHotspot
 import org.unify.app.scanner.UnifyScanner
 import org.unify.bridge.UnifyCoreBridge
 import java.io.File
@@ -467,6 +469,17 @@ private fun ToolsTab(
                     },
                 ) {
                     Text("Ring PC (5s)")
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { UnifyAlarm.startLocalRing(context, true) }) {
+                    Text("Test Local Alarm")
+                }
+                OutlinedButton(onClick = { UnifyAlarm.stopLocalRing(context) }) {
+                    Text("Stop Alarm")
+                }
+                OutlinedButton(onClick = { UnifyHotspot.openTetheringSettings(context) }) {
+                    Text("Hotspot (M21)")
                 }
             }
         }
