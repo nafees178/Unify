@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.BatteryManager
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -33,6 +34,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -46,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.unify.app.discovery.UnifyDiscovery
 import org.unify.bridge.UnifyCoreBridge
 import java.io.File
 
@@ -125,6 +128,7 @@ private fun UnifyApp(initialSharedText: String?) {
                     onTargetAddrChange = { targetAddr = it },
                     inviteJson = inviteJson,
                     onInviteJsonChange = { inviteJson = it },
+                    onStatus = { statusMessage = it },
                 )
                 UnifyTab.Transfer -> TransferTab(
                     targetAddr = targetAddr,
@@ -158,8 +162,13 @@ private fun HomeTab(
     onTargetAddrChange: (String) -> Unit,
     inviteJson: String,
     onInviteJsonChange: (String) -> Unit,
+    onStatus: (String) -> Unit,
 ) {
     val context = LocalContext.current
+    val discovery = remember { UnifyDiscovery(context) }
+    DisposableEffect(Unit) {
+        onDispose { discovery.stopDiscovery() }
+    }
     val batteryPct = remember {
         val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
         bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
@@ -179,6 +188,21 @@ private fun HomeTab(
             Text("Battery (M16): ${batteryPct?.let { "$it%" } ?: "unknown"}")
             Text("Transport: Mutual TLS 1.3 · offline-first LAN")
         }
+    }
+    OutlinedButton(
+        onClick = {
+            onStatus("Scanning LAN for _unify._tcp services...")
+            discovery.startDiscovery(
+                onFound = { host, port, name ->
+                    onTargetAddrChange("$host:$port")
+                    onStatus("Discovered '$name' at $host:$port (verify pairing invite before trusting).")
+                },
+                onError = { err -> onStatus("Discovery: $err") },
+            )
+        },
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text("Scan LAN (_unify._tcp)")
     }
     OutlinedTextField(
         value = targetAddr,
@@ -353,15 +377,23 @@ private fun InboxTab(
 
 @Composable
 private fun PermissionsTab() {
+    val context = LocalContext.current
     Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Explicit Permission Gates", style = MaterialTheme.typography.titleMedium)
             Text("• Files: SAF picker only (no all-files access)")
             Text("• Clipboard: Foreground/explicit paste only")
-            Text("• Notifications (NLS): Disabled until opted in")
+            Text("• Notifications (M05 NLS): Disabled until opted in; OTP/secret notifications filtered")
             Text("• Camera / Mic: Fresh session consent required")
             Text("• SMS / Call Log: Not requested (policy-gated)")
             Text("• Root / ADB: Never required")
+            OutlinedButton(
+                onClick = {
+                    context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                },
+            ) {
+                Text("Open Notification Access Settings (M05)")
+            }
         }
     }
 }

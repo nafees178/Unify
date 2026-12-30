@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Minimal R0 permissions: only local network communication, no broad storage/SMS/call log. -->
+    <!-- Minimal permissions: local network discovery/communication only; no broad storage, SMS, or call log. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
@@ -16,12 +16,23 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Native share target for M01/M13/M20 -->
+            <!-- Native share target for M01/M03/M13/M20 -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+
+        <!-- M05 opt-in NotificationListenerService (disabled until user explicitly grants access in OS Settings) -->
+        <service
+            android:name=".notifications.UnifyNotificationListener"
+            android:exported="false"
+            android:label="Unify Notifications"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>
