@@ -9,6 +9,7 @@ bytes.workspace = true
 rand.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
+sha2.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
 unify-identity.workspace = true

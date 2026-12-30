@@ -3,6 +3,8 @@ use sha2::{Digest, Sha256};
 use std::path::{Component, Path, PathBuf};
 use unify_types::{OperationId, UnifyError};
 
+pub mod staging;
+
 /// Default chunk size bounds per M01-T03 (256 KiB - 1 MiB).
 pub const DEFAULT_CHUNK_SIZE: usize = 256 * 1024;
 pub const MAX_CHUNK_SIZE: usize = 1024 * 1024;
