@@ -53,6 +53,7 @@ apps/android/core-bridge/src/main/jniLibs/
 *.sln.docstates
 [Dd]ebug/
 [Rr]elease/
+!/tools/release/
 x64/
 x86/
 ARM64/
