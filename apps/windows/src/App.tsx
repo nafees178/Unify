@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useUnifyAgent } from "./hooks/useUnifyAgent";
 import { WINDOWS_ROUTES, type CapabilityStatus } from "./routes/routes";
 
 interface NoteEntry {
@@ -27,6 +28,7 @@ const MODULE_SUMMARY: Array<{ id: string; name: string; status: CapabilityStatus
 ];
 
 export function App() {
+  const agent = useUnifyAgent();
   const [activeId, setActiveId] = useState("dashboard");
   const [privateClipboard, setPrivateClipboard] = useState(false);
   const [clipboardDraft, setClipboardDraft] = useState("");
@@ -59,11 +61,12 @@ export function App() {
 
   const current = WINDOWS_ROUTES.find((r) => r.id === activeId) ?? WINDOWS_ROUTES[0];
 
-  const handleAddNote = () => {
+  const handleAddNote = async () => {
     const trimmed = noteDraft.trim();
     if (!trimmed) return;
+    const createdId = (await agent.saveNote(trimmed)) ?? crypto.randomUUID();
     setNotes((prev) => [
-      { id: crypto.randomUUID(), text: trimmed, createdAt: new Date().toLocaleTimeString() },
+      { id: createdId, text: trimmed, createdAt: new Date().toLocaleTimeString() },
       ...prev,
     ]);
     setNoteDraft("");
@@ -112,7 +115,14 @@ export function App() {
 
         {current.id === "dashboard" && (
           <section className="card" aria-live="polite">
-            <h2 style={{ marginTop: 0, fontSize: 16 }}>Capability Matrix (R0–R6)</h2>
+            <h2 style={{ marginTop: 0, fontSize: 16 }}>
+              Capability Matrix (R0–R6)
+              {agent.status && (
+                <span style={{ fontWeight: 400, fontSize: 12, color: "var(--ok)", marginLeft: 10 }}>
+                  Live Tauri Core · Peer {agent.status.peer_id_short} · DB v{agent.status.schema_version}
+                </span>
+              )}
+            </h2>
             <div style={{ display: "grid", gap: 8 }}>
               {MODULE_SUMMARY.map((m) => (
                 <div
