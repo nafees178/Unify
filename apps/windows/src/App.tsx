@@ -46,6 +46,8 @@ export function App() {
   const [syncDst, setSyncDst] = useState("");
   const [syncResult, setSyncResult] = useState<string | null>(null);
   const [localBattery, setLocalBattery] = useState<string | null>(null);
+  const [handoffDraft, setHandoffDraft] = useState("");
+  const [handoffStatus, setHandoffStatus] = useState<string | null>(null);
   const [notes, setNotes] = useState<NoteEntry[]>(() => {
     try {
       const saved = localStorage.getItem(NOTES_STORAGE_KEY);
@@ -472,6 +474,46 @@ export function App() {
                 </li>
               ))}
             </ul>
+            <div style={{ marginTop: 18, paddingTop: 14, borderTop: "1px solid var(--border)" }}>
+              <h3 style={{ marginTop: 0, fontSize: 15 }}>M13 Safe URL Handoff Check</h3>
+              <div style={{ display: "flex", gap: 8 }}>
+                <input
+                  type="text"
+                  value={handoffDraft}
+                  onChange={(e) => setHandoffDraft(e.target.value)}
+                  placeholder="https://example.com"
+                  style={{
+                    flex: 1,
+                    padding: "8px 12px",
+                    borderRadius: 8,
+                    border: "1px solid var(--border)",
+                    background: "var(--bg)",
+                    color: "var(--text)",
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={!handoffDraft.trim()}
+                  onClick={async () => {
+                    const url = handoffDraft.trim();
+                    const safe = await agent.checkHandoffUrl(url);
+                    setHandoffStatus(
+                      safe
+                        ? `ALLOWED safe scheme: ${url}`
+                        : "BLOCKED unsafe scheme (only http:// and https:// allowed)."
+                    );
+                  }}
+                  style={{ padding: "8px 14px", borderRadius: 8, cursor: "pointer" }}
+                >
+                  Verify URL
+                </button>
+              </div>
+              {handoffStatus && (
+                <div style={{ marginTop: 8, fontSize: 12, color: handoffStatus.startsWith("ALLOWED") ? "var(--ok)" : "var(--warn)" }}>
+                  {handoffStatus}
+                </div>
+              )}
+            </div>
           </section>
         )}
 
