@@ -60,6 +60,47 @@ pub fn decode_qr_invite(raw: &str, now_ms: i64) -> Result<PairingInvite, UnifyEr
     Ok(invite)
 }
 
+/// Versioned QR bootstrap payload containing NO private keys or reusable secrets.
+/// Scanning initiates a normal SAS-verified pairing handshake where both users confirm.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QrBootstrapPayload {
+    pub version: u32,
+    pub display_name: String,
+    pub device_type: String,
+    pub host: String,
+    pub port: u16,
+    pub expires_at_ms: i64,
+}
+
+pub fn encode_qr_bootstrap(payload: &QrBootstrapPayload) -> Result<String, UnifyError> {
+    if payload.host.is_empty() || payload.host == "0.0.0.0" || payload.port == 0 {
+        return Err(UnifyError::InvalidArgument("invalid bootstrap endpoint".into()));
+    }
+    serde_json::to_string(payload)
+        .map_err(|e| UnifyError::InvalidArgument(format!("qr bootstrap encode failed: {e}")))
+}
+
+pub fn decode_qr_bootstrap(raw: &str, now_ms: i64) -> Result<QrBootstrapPayload, UnifyError> {
+    if raw.len() > 1024 {
+        return Err(UnifyError::InvalidArgument("qr bootstrap payload too large".into()));
+    }
+    let payload: QrBootstrapPayload = serde_json::from_str(raw)
+        .map_err(|e| UnifyError::InvalidArgument(format!("invalid qr bootstrap: {e}")))?;
+    if payload.version != 1 {
+        return Err(UnifyError::VersionMismatch(format!(
+            "unsupported qr bootstrap version {}",
+            payload.version
+        )));
+    }
+    if now_ms >= payload.expires_at_ms {
+        return Err(UnifyError::Expired("qr bootstrap has expired".into()));
+    }
+    if payload.host.is_empty() || payload.host == "0.0.0.0" || payload.port == 0 {
+        return Err(UnifyError::InvalidArgument("invalid bootstrap endpoint".into()));
+    }
+    Ok(payload)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -72,5 +113,24 @@ mod tests {
         let parsed = decode_qr_invite(&raw, 500).unwrap();
         assert_eq!(parsed.address, "192.168.1.20:4242");
         assert!(decode_qr_invite(&raw, 1000).is_err());
+    }
+
+    #[test]
+    fn qr_bootstrap_roundtrip_rejects_expiry_and_wildcard() {
+        let p = QrBootstrapPayload {
+            version: 1,
+            display_name: "Pixel".into(),
+            device_type: "phone".into(),
+            host: "192.168.1.55".into(),
+            port: 45123,
+            expires_at_ms: 5000,
+        };
+        let raw = encode_qr_bootstrap(&p).unwrap();
+        let decoded = decode_qr_bootstrap(&raw, 1000).unwrap();
+        assert_eq!(decoded, p);
+        assert!(decode_qr_bootstrap(&raw, 5000).is_err());
+
+        let bad = QrBootstrapPayload { host: "0.0.0.0".into(), ..p };
+        assert!(encode_qr_bootstrap(&bad).is_err());
     }
 }

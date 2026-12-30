@@ -1,13 +1,25 @@
-# Current State
+# Unify — Current State
 
-- **Last pushed commit:** `16548a3` (plus release checksum sync) on `origin/main` (`https://github.com/nafees178/Unify.git`)
-- **Distribution model:** GitHub Releases only (`.github/workflows/release.yml` builds standalone `unify-desktop.exe` with `custom-protocol` embedded assets + `unify-win-agent.exe` + `unify-cli.exe` + Android APK + SHA-256 checksums; no Google Play or Microsoft Store dependency).
-- **Verified built executables & suites:**
-  - **Standalone Windows Tauri 2 desktop binary:** `apps/windows/src-tauri/target/release/unify-desktop.exe` (`11,432,960` bytes, **PASSED** `tools\test\smoke-windows-desktop.ps1` with zero `localhost:1420` dev server running, creates `%LOCALAPPDATA%\Unify\unify.db` + `identity.json`).
-  - **Staged portable release zip (gitignored `AI/`):** `AI/unify-windows-x64-portable.zip` (SHA-256 `f0821458c9e592d3c87987192aa9370c42f5e206bc0b54985f7fa9496252dd5e`).
-  - **Windows agent (`unify-win-agent`):** `5/5` tests passed, **0 warnings** — enforces single-use expiring `InviteRegistry`, persists SQLite peer trust & events, executes live Win32 `SendInput`/clipboard read+write/chime/WinRT Toast/`GetSystemPowerStatus`/`LockWorkStation`, and supports `--health` + `--clip-read`.
-  - **Android Debug APK:** `apps/android/app/build/outputs/apk/debug/app-debug.apk` (`assembleDebug` **PASSED** in `19s`) — packages `arm64-v8a` & `x86_64` `libunify_ffi.so`, persistent SQLite notes & trusted peer list, live TLS 1.3 JNI (`M14` touchpad drag surface / D-pad / clicks / slides, `M15` play/prev/next/vol/mute), SAF picker, `NsdManager`, `UnifyNotificationListener` + opt-in toggle, `UnifyQuickTile`, `UnifySyncWorker`, `UnifyGallery`, `UnifyComms`, `UnifyMediaControl`, `UnifyScanner`, `UnifyMicCapture`, and `UnifyStylusPad`.
-  - **Rust core (18 crates):** `cargo test --workspace` **PASSED**.
-  - **Windows React/Vite UI:** `pnpm build` **PASSED** (`535 ms`, `base: "./"`) — includes Dashboard, Pair (Start/Stop LAN Host + Copy Invite JSON), Transfer Center (`open_received_folder`), Clipboard (`apply_clipboard_text`), Notifications (`M05`), Inbox & Handoff (`delete_inbox_note`, `check_handoff_url`), Media Controls (`send_media_key`), Automations/Folder Sync (`M09`/`M24`), and Settings (Emergency Stop).
-  - **Native Windows C++20 libs:** `unify_win_adapters.lib`, `unify_media_broker.lib`, `unify_virtual_camera.lib` built (Release x64).
-- **Immediate next task:** Android QR scanner + live CameraX capture (`M10`/`M19`), touchpad drag surface (`M14`), Windows GSMTC metadata readout (`M15`), Windows Toast popups (`M05`), outbound `AddClipboardFormatListener` loop (`M03`), and cross-device watcher-triggered sync jobs (`M09`). External/hardware items remain explicitly tracked: WDK driver compilation & WHCP/HLK signing, pinned `libwebrtc` binary integration, `L6` physical multi-device LAN validation, and release signing keys.
+- **Updated:** 2026-12-30
+- **Distribution:** GitHub Releases only (`https://github.com/nafees178/Unify`, `AGPL-3.0-or-later`)
+- **Latest Architecture Decision:** `ADR-0003` — Symmetric Decentralized Peer-to-Peer Runtime (`PeerRuntime`)
+
+## Working & Verified Now
+- **Shared `PeerRuntime` (`crates/unify-core/src/peer_runtime.rs`):** Symmetric mutual-TLS 1.3 listener, `AvailabilityMode::{Available, Paused, Offline}`, transcript-derived 6-digit SAS pairing confirmation on both sides, persistent SQLite trust & certificate pinning, immediate revocation, and direct `NoteSend`, `ClipboardOffer`, chunked `TransferOffer/TransferChunkData/TransferCommit`, `HandoffOffer`, `RingRequest`, and `NotificationEvent`.
+- **Native RFC 6762/6763 mDNS/DNS-SD (`crates/unify-discovery/src/mdns.rs`):** Pure-Rust announcer & browser for `_unify._tcp.local.` (no Bonjour install required on Windows), broadcasting only non-sensitive metadata and `TTL=0` goodbye packets on stop.
+- **QR Bootstrap Payload (`crates/unify-discovery/src/lib.rs`):** Versioned, expiring `QrBootstrapPayload` with zero private keys or long-lived secrets; rejects wildcard `0.0.0.0` endpoints.
+- **3-Peer Symmetric Ecosystem Test (`crates/unify-core/tests/p2p_ecosystem.rs`):** Verified PC, Phone, and Tablet paired simultaneously; direct Phone↔Tablet pairing, note, and file transfer succeeded with PC stopped; revoked peer rejected immediately; rejected pairing persisted zero trust.
+- **Android App (`apps/android/app/build/outputs/apk/debug/app-debug.apk`):**
+  - Packages `arm64-v8a` & `x86_64` `libunify_ffi.so` with full symmetric `PeerRuntime` JNI APIs.
+  - `UnifyPeerService` (`connectedDevice` foreground service) owns `PeerRuntime` + bidirectional `NsdManager` advertisement & discovery.
+  - `Home`, `Files`, `Clip`, and `Inbox` tabs operate directly against paired phones, tablets, or PCs with zero JSON invite required in normal UX.
+- **Windows Standalone App (`apps/windows/src-tauri/target/release/unify-desktop.exe`):**
+  - Embeds and auto-starts `PeerRuntime` + RFC 6762 mDNS on launch (no manual "Start LAN Host" needed).
+  - Smoke-tested with zero `localhost:1420` dev server (`13,535,744` bytes).
+  - Portable ZIP: `AI/unify-windows-x64-portable.zip` (`7,195,763` bytes, SHA-256 `C4BAE46A36CE4071A7D3F75167C0F8975407571DE356B3676583261DD3004267`).
+  - Removed `R1`–`R6` milestone badges; added `Available / Paused / Offline` toggle, Nearby Devices one-click **Pair**, global 6-digit SAS pairing confirmation banner, direct trusted-device actions, and collapsible **Advanced Network Diagnostics**.
+
+## Outstanding / Next Priorities
+1. QR code visual rendering (Windows/Android) and Android CameraX QR scanner wired to `decode_qr_bootstrap` → `request_pairing`.
+2. Physical multi-device LAN validation (`L6`) across real Windows PC, Android phone, and Android tablet (all 17 acceptance scenarios).
+3. Remaining external/hardware dependencies (WDK/WHCP driver signing for `M02`/`M11`, `libwebrtc` native binaries for `M08`/`M10`/`M11`/`M12`, release signing keys).

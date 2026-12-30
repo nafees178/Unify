@@ -605,6 +605,24 @@ private fun ClipboardTab(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var draft by remember { mutableStateOf(initialText) }
+    val stateJson by UnifyPeerService.runtimeStateJson.collectAsState()
+    val trustedPeersList = remember(stateJson) {
+        val out = mutableListOf<Pair<String, String>>()
+        try {
+            val arr = JSONObject(stateJson).optJSONArray("trusted_peers") ?: JSONArray()
+            for (i in 0 until arr.length()) {
+                val p = arr.optJSONObject(i) ?: continue
+                val id = p.optString("peer_id")
+                val name = "${p.optString("name", "Peer")} (${p.optString("device_type", "device")})"
+                if (id.isNotBlank()) out.add(id to name)
+            }
+        } catch (_: Exception) {
+        }
+        out
+    }
+    var selectedPeerId by remember { mutableStateOf<String?>(null) }
+    val activePeerId = selectedPeerId?.takeIf { id -> trustedPeersList.any { it.first == id } }
+        ?: trustedPeersList.firstOrNull()?.first
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -617,6 +635,20 @@ private fun ClipboardTab(
                 Switch(checked = privateMode, onCheckedChange = onPrivateModeChange)
             }
             Text("Android 10+ restricts background clipboard reads. Use explicit paste/send below.")
+            if (trustedPeersList.isNotEmpty()) {
+                Text("Recipient:", style = MaterialTheme.typography.labelLarge)
+                trustedPeersList.forEach { (id, label) ->
+                    if (id == activePeerId) {
+                        Button(onClick = { selectedPeerId = id }, modifier = Modifier.fillMaxWidth()) {
+                            Text("✓ $label")
+                        }
+                    } else {
+                        OutlinedButton(onClick = { selectedPeerId = id }, modifier = Modifier.fillMaxWidth()) {
+                            Text(label)
+                        }
+                    }
+                }
+            }
             OutlinedButton(
                 onClick = {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -638,13 +670,17 @@ private fun ClipboardTab(
                 modifier = Modifier.fillMaxWidth(),
             )
             Button(
-                enabled = !privateMode && draft.isNotBlank(),
+                enabled = !privateMode && draft.isNotBlank() && (activePeerId != null || inviteJson.isNotBlank()),
                 onClick = {
                     val payload = draft
-                    onStatus("Sending clipboard over TLS 1.3...")
+                    onStatus("Sending clipboard over mutual TLS 1.3…")
                     scope.launch {
                         val res = withContext(Dispatchers.IO) {
-                            UnifyCoreBridge.nativeSendClip(targetAddr, inviteJson, payload)
+                            if (activePeerId != null) {
+                                UnifyCoreBridge.nativeSendClipToPeer(activePeerId, payload)
+                            } else {
+                                UnifyCoreBridge.nativeSendClip(targetAddr, inviteJson, payload)
+                            }
                         }
                         onStatus(res)
                         if (res.startsWith("ok:")) draft = ""
@@ -667,10 +703,57 @@ private fun InboxTab(
 ) {
     val scope = rememberCoroutineScope()
     var draft by remember { mutableStateOf("") }
+    val stateJson by UnifyPeerService.runtimeStateJson.collectAsState()
+    val trustedPeersList = remember(stateJson) {
+        val out = mutableListOf<Pair<String, String>>()
+        try {
+            val arr = JSONObject(stateJson).optJSONArray("trusted_peers") ?: JSONArray()
+            for (i in 0 until arr.length()) {
+                val p = arr.optJSONObject(i) ?: continue
+                val id = p.optString("peer_id")
+                val name = "${p.optString("name", "Peer")} (${p.optString("device_type", "device")})"
+                if (id.isNotBlank()) out.add(id to name)
+            }
+        } catch (_: Exception) {
+        }
+        out
+    }
+    var selectedPeerId by remember { mutableStateOf<String?>(null) }
+    val activePeerId = selectedPeerId?.takeIf { id -> trustedPeersList.any { it.first == id } }
+        ?: trustedPeersList.firstOrNull()?.first
+
+    val liveNotes = remember(stateJson) {
+        val out = mutableListOf<String>()
+        try {
+            val raw = UnifyCoreBridge.nativeListRuntimeNotes(50)
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val body = arr.optJSONObject(i)?.optString("body").orEmpty()
+                if (body.isNotBlank()) out.add(body)
+            }
+        } catch (_: Throwable) {
+        }
+        out
+    }
+
+    if (trustedPeersList.isNotEmpty()) {
+        Text("Recipient:", style = MaterialTheme.typography.labelLarge)
+        trustedPeersList.forEach { (id, label) ->
+            if (id == activePeerId) {
+                Button(onClick = { selectedPeerId = id }, modifier = Modifier.fillMaxWidth()) {
+                    Text("✓ $label")
+                }
+            } else {
+                OutlinedButton(onClick = { selectedPeerId = id }, modifier = Modifier.fillMaxWidth()) {
+                    Text(label)
+                }
+            }
+        }
+    }
     OutlinedTextField(
         value = draft,
         onValueChange = { draft = it },
-        label = { Text("New personal note (M20)") },
+        label = { Text("New personal note") },
         modifier = Modifier.fillMaxWidth(),
     )
     Button(
@@ -687,14 +770,20 @@ private fun InboxTab(
                         "local"
                     }
                 }
-                if (inviteJson.isNotBlank()) {
+                if (activePeerId != null) {
+                    onStatus("Sending note directly over mutual TLS 1.3…")
+                    val res = withContext(Dispatchers.IO) {
+                        UnifyCoreBridge.nativeSendNoteToPeer(activePeerId, text)
+                    }
+                    onStatus(res)
+                } else if (inviteJson.isNotBlank()) {
                     onStatus("Saved ($saved); sending note over TLS 1.3...")
                     val res = withContext(Dispatchers.IO) {
                         UnifyCoreBridge.nativeSendNote(targetAddr, inviteJson, text)
                     }
                     onStatus(res)
                 } else {
-                    onStatus("Persisted to SQLite ($saved).")
+                    onStatus("Persisted locally ($saved).")
                 }
             }
         },
@@ -702,7 +791,8 @@ private fun InboxTab(
         Text("Save & Send Note")
     }
     Spacer(modifier = Modifier.height(4.dp))
-    notes.forEach { note ->
+    val combined = (liveNotes + notes).distinct()
+    combined.forEach { note ->
         Card(modifier = Modifier.fillMaxWidth()) {
             Text(text = note, modifier = Modifier.padding(14.dp))
         }
