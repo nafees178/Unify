@@ -1,0 +1,61 @@
+;
+; unify_iddcx.inf — Unify Indirect Display Driver (UMDF 2 / IddCx)
+; Unsigned development template; retail distribution requires WHCP/HLK signing.
+;
+
+[Version]
+Signature   = "$Windows NT$"
+Class       = Display
+ClassGuid   = {4d36e968-e325-11ce-bfc1-08002be10318}
+Provider    = %ManufacturerName%
+CatalogFile = unify_iddcx.cat
+DriverVer   = 12/30/2026,0.1.0.0
+PnpLockdown = 1
+
+[Manufacturer]
+%ManufacturerName% = Standard,NTamd64.10.0...22000
+
+[Standard.NTamd64.10.0...22000]
+%DeviceName% = UnifyIdd_Install, Root\UnifyIddCx
+
+[SourceDisksFiles]
+unify_iddcx.dll = 1
+
+[SourceDisksNames]
+1 = %DiskName%
+
+[DestinationDirs]
+UMDriverCopy = 12,UMDF
+
+[UnifyIdd_Install.NT]
+CopyFiles = UMDriverCopy
+
+[UnifyIdd_Install.NT.Services]
+AddService = WUDFRd,0x000001fa,WUDFRD_ServiceInstall
+
+[UnifyIdd_Install.NT.Wdf]
+UmdfService = unify_iddcx,UnifyIdd_WdfSection
+UmdfServiceOrder = unify_iddcx
+UmdfKernelModeClientPolicy = AllowKernelModeClients
+UmdfFileObjectPolicy = AllowNullAndUnknownFileObjects
+
+[UnifyIdd_WdfSection]
+UmdfLibraryVersion = 2.33.0
+ServiceBinary = %12%\UMDF\unify_iddcx.dll
+UmdfExtensions = IddCx0102
+
+[WUDFRD_ServiceInstall]
+DisplayName   = %WudfRdDisplayName%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %12%\WUDFRd.sys
+
+[UMDriverCopy]
+unify_iddcx.dll
+
+[Strings]
+ManufacturerName  = "Unify Open Source Contributors"
+DeviceName        = "Unify Virtual Display Adapter"
+DiskName          = "Unify Virtual Display Installation Disk"
+WudfRdDisplayName = "Windows Driver Foundation - User-mode Driver Framework Reflector"
