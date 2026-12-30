@@ -8,5 +8,6 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # Runs strictly inside the interactive per-user session (never SYSTEM).
 add_library(unify_win_adapters STATIC
     src/win_adapters.cpp
+    src/clipboard_win.cpp
 )
 target_include_directories(unify_win_adapters PUBLIC include)
