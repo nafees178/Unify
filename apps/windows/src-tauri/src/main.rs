@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use tauri::State;
-use unify_core::{AvailabilityMode, PeerRuntime, RuntimeSnapshot, UnifyCore};
+use unify_core::{AvailabilityMode, NativeAction, PeerRuntime, RuntimeSnapshot, UnifyCore};
 use unify_types::{Capability, OperationId, PeerId};
 
 struct AppState {
@@ -583,6 +583,52 @@ fn stop_host_agent(state: State<'_, AppState>) -> Result<String, String> {
     Ok("not_running".into())
 }
 
+fn play_ring_sound() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn MessageBeep(kind: u32) -> i32;
+        }
+        return unsafe { MessageBeep(0x0000_0030) != 0 };
+    }
+    #[cfg(not(target_os = "windows"))]
+    false
+}
+
+async fn run_native_actions(peer_rt: PeerRuntime) {
+    let mut ring_until = None;
+    let mut last_beep = std::time::Instant::now();
+    loop {
+        while let Some(request) = peer_rt.try_take_native_action() {
+            let result = match request.action {
+                NativeAction::Ring { duration_seconds, .. } => {
+                    if duration_seconds == 0 {
+                        ring_until = None;
+                        Ok(())
+                    } else if play_ring_sound() {
+                        last_beep = std::time::Instant::now();
+                        ring_until = Some(last_beep + std::time::Duration::from_secs(u64::from(duration_seconds)));
+                        Ok(())
+                    } else {
+                        Err(unify_types::UnifyError::OsRestricted("Windows could not play the ring sound".into()))
+                    }
+                }
+            };
+            peer_rt.complete_native_action(&request.request_id, result);
+        }
+        if let Some(deadline) = ring_until {
+            if std::time::Instant::now() >= deadline || peer_rt.availability() != AvailabilityMode::Available {
+                ring_until = None;
+            } else if last_beep.elapsed() >= std::time::Duration::from_secs(1) {
+                play_ring_sound();
+                last_beep = std::time::Instant::now();
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
 fn main() {
     let db_path = default_db_path();
     let core = UnifyCore::init_at_path(&db_path, "Unify Desktop")
@@ -598,6 +644,7 @@ fn main() {
         .expect("failed to initialize persistent PeerRuntime");
     // Auto-start symmetric P2P listener on launch — no manual "Start LAN Host" click required!
     let _ = tokio_rt.block_on(peer_rt.start("0.0.0.0:0"));
+    tokio_rt.spawn(run_native_actions(peer_rt.clone()));
 
     tauri::Builder::default()
         .manage(AppState {

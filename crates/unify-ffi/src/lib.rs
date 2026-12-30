@@ -731,6 +731,25 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSetAvailability(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeTakeNextAction(
+    mut env: JNIEnv, _class: JClass,
+ ) -> jstring {
+    let action = active_peer_rt().ok().and_then(|rt| rt.try_take_native_action());
+    let json = action.and_then(|request| serde_json::to_string(&request).ok()).unwrap_or_default();
+    return_jstring(&mut env, json)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeCompleteAction(
+    mut env: JNIEnv, _class: JClass, request_id: JString, success: jint,
+ ) {
+    if let (Ok(rt), Ok(id)) = (active_peer_rt(), jstr(&mut env, request_id)) {
+        let result = if success != 0 { Ok(()) } else { Err(unify_types::UnifyError::OsRestricted("native action failed".into())) };
+        rt.complete_native_action(&id, result);
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeGetRuntimeState(
     mut env: JNIEnv,
     _class: JClass,

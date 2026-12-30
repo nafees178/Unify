@@ -8,7 +8,7 @@ use unify_types::{Capability, CoreEvent, UnifyError};
 
 pub mod peer_runtime;
 pub use peer_runtime::{
-    AuditEventView, AvailabilityMode, DiscoveredPeer, PairingDirection, PeerEvent, PeerRuntime,
+    AuditEventView, AvailabilityMode, DiscoveredPeer, NativeAction, NativeActionRequest, PairingDirection, PeerEvent, PeerRuntime,
     PendingPairingView, ReceivedNoteView, RuntimeSnapshot, TrustedPeerView,
 };
 

@@ -68,6 +68,8 @@ object UnifyCoreBridge {
     external fun nativeStopPeerRuntime()
     external fun nativeSetAvailability(mode: String)
     external fun nativeGetRuntimeState(): String
+    external fun nativeTakeNextAction(): String
+    external fun nativeCompleteAction(requestId: String, success: Int)
     external fun nativeOnPeerDiscovered(
         tempId: String,
         name: String,

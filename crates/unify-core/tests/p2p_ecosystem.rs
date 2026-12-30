@@ -1,6 +1,6 @@
 use std::fs;
 use std::time::Duration;
-use unify_core::{AvailabilityMode, DiscoveredPeer, PairingDirection, PeerEvent, PeerRuntime};
+use unify_core::{AvailabilityMode, DiscoveredPeer, NativeAction, PairingDirection, PeerEvent, PeerRuntime};
 
 async fn wait_for_incoming_pairing(rx: &mut tokio::sync::broadcast::Receiver<PeerEvent>) -> (String, String) {
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -63,6 +63,32 @@ async fn three_peer_symmetric_ecosystem_phone_tablet_without_pc() {
     assert_eq!(tablet_notes.len(), 1);
     assert_eq!(tablet_notes[0].body, "hello tablet direct");
     assert_eq!(fs::read(tablet_dir.join("direct.txt")).unwrap(), b"direct phone to tablet payload");
+
+    // Ring completion waits for the actual platform executor.
+    let sender = phone.clone();
+    let target_id = tablet.local_peer_id();
+    let ring = tokio::spawn(async move { sender.send_ring(target_id, true).await });
+    let request = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(request) = tablet.try_take_native_action() { break request; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    assert!(matches!(request.action, NativeAction::Ring { duration_seconds: 30, .. }));
+    assert!(!ring.is_finished());
+    assert!(tablet.complete_native_action(&request.request_id, Ok(())));
+    ring.await.unwrap().unwrap();
+    let sender = phone.clone();
+    let failed_ring = tokio::spawn(async move { sender.send_ring(target_id, true).await });
+    let request = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(request) = tablet.try_take_native_action() { break request; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    assert!(tablet.complete_native_action(&request.request_id, Err(unify_types::UnifyError::OsRestricted("test native error".into()))));
+    assert!(failed_ring.await.unwrap().is_err());
+
 
     // 3. Pair PC with Phone and Tablet simultaneously.
     let mut pc_rx = pc.subscribe();

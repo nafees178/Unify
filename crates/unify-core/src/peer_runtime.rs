@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{broadcast, oneshot, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use unify_db::{Database, PeerRecord};
@@ -156,6 +156,21 @@ pub enum PeerEvent {
     PeerRevoked { peer_id: String },
 }
 
+/// Platform-owned execution request. Completion requires an actual handler result.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct NativeActionRequest {
+    pub request_id: String,
+    pub from_peer: String,
+    pub expires_at_ms: i64,
+    pub action: NativeAction,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NativeAction {
+    Ring { duration_seconds: u32, vibrate: bool },
+}
+
 struct PendingApproval {
     view: PendingPairingView,
     tx: Option<oneshot::Sender<bool>>,
@@ -175,6 +190,7 @@ struct SharedState {
     connected_peers: HashMap<PeerId, i64>,
     pending_pairings: HashMap<String, PendingApproval>,
     incoming_files: HashMap<Vec<u8>, (String, PathBuf)>,
+    pending_native_actions: HashMap<String, oneshot::Sender<Result<(), UnifyError>>>,
     last_error: Option<String>,
 }
 
@@ -187,6 +203,8 @@ pub struct PeerRuntime {
     event_tx: broadcast::Sender<PeerEvent>,
     shutdown_tx: Arc<Mutex<Option<watch::Sender<bool>>>>,
     listener_task: Arc<Mutex<Option<JoinHandle<()>>>>,
+    native_tx: mpsc::Sender<NativeActionRequest>,
+    native_rx: Arc<Mutex<mpsc::Receiver<NativeActionRequest>>>,
 }
 
 impl PeerRuntime {
@@ -246,6 +264,7 @@ impl PeerRuntime {
             }
         }
         let (event_tx, _) = broadcast::channel(256);
+        let (native_tx, native_rx) = mpsc::channel(64);
         Ok(Self {
             inner: Arc::new(Mutex::new(SharedState {
                 mode: AvailabilityMode::Offline,
@@ -261,12 +280,62 @@ impl PeerRuntime {
                 connected_peers: HashMap::new(),
                 pending_pairings: HashMap::new(),
                 incoming_files: HashMap::new(),
+                pending_native_actions: HashMap::new(),
                 last_error: None,
             })),
             event_tx,
             shutdown_tx: Arc::new(Mutex::new(None)),
             listener_task: Arc::new(Mutex::new(None)),
+            native_tx,
+            native_rx: Arc::new(Mutex::new(native_rx)),
         })
+    }
+
+    pub fn try_take_native_action(&self) -> Option<NativeActionRequest> {
+        let mut receiver = self.native_rx.lock().unwrap();
+        while let Ok(request) = receiver.try_recv() {
+            if request.expires_at_ms <= Utc::now().timestamp_millis() {
+                continue;
+            }
+            let trusted = hex::decode(&request.from_peer).ok()
+                .and_then(|bytes| PeerId::from_bytes(&bytes).ok())
+                .is_some_and(|id| {
+                    let st = self.inner.lock().unwrap();
+                    st.mode == AvailabilityMode::Available && st.db.get_peer(&id).ok().flatten().is_some_and(|peer| peer.trust_state == TrustState::Trusted)
+                });
+            if trusted {
+                return Some(request);
+            }
+            self.complete_native_action(&request.request_id, Err(UnifyError::Untrusted("native action no longer authorized".into())));
+        }
+        None
+    }
+
+    pub fn complete_native_action(&self, request_id: &str, result: Result<(), UnifyError>) -> bool {
+        let sender = self.inner.lock().unwrap().pending_native_actions.remove(request_id);
+        sender.is_some_and(|sender| sender.send(result).is_ok())
+    }
+
+    async fn execute_native_action(&self, sender_id: PeerId, action: NativeAction) -> Result<(), UnifyError> {
+        let request_id = OperationId::new().0.to_string();
+        let (tx, rx) = oneshot::channel();
+        self.inner.lock().unwrap().pending_native_actions.insert(request_id.clone(), tx);
+        let request = NativeActionRequest {
+            request_id: request_id.clone(),
+            from_peer: sender_id.to_hex(),
+            expires_at_ms: Utc::now().timestamp_millis() + 5_000,
+            action,
+        };
+        if self.native_tx.try_send(request).is_err() {
+            self.inner.lock().unwrap().pending_native_actions.remove(&request_id);
+            return Err(UnifyError::Busy("native action queue unavailable".into()));
+        }
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), rx).await;
+        self.inner.lock().unwrap().pending_native_actions.remove(&request_id);
+        match result {
+            Ok(Ok(result)) => result,
+            _ => Err(UnifyError::OsRestricted("platform action was not confirmed".into())),
+        }
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<PeerEvent> {
@@ -462,6 +531,7 @@ impl PeerRuntime {
         st.mode = AvailabilityMode::Offline;
         st.local_port = 0;
         st.connected_peers.clear();
+        st.pending_native_actions.clear();
         let _ = self.event_tx.send(PeerEvent::StateChanged {
             mode: AvailabilityMode::Offline,
             port: 0,
@@ -926,9 +996,16 @@ impl PeerRuntime {
             addr: remote_addr.clone(),
         });
 
-        self.dispatch_authenticated(&mut tls, sender_id, first).await?;
-        while let Ok(env) = read_envelope(&mut tls, &mut buf, MAX_FRAME_BYTES).await {
-            self.dispatch_authenticated(&mut tls, sender_id, env).await?;
+        let mut request = first;
+        loop {
+            let correlation = request.message_id.clone();
+            if let Err(error) = self.dispatch_authenticated(&mut tls, sender_id, request).await {
+                self.write_operation_result(&mut tls, self.local_peer_id(), sender_id, correlation, Some(&error)).await?;
+            }
+            match read_envelope(&mut tls, &mut buf, MAX_FRAME_BYTES).await {
+                Ok(next) => request = next,
+                Err(_) => break,
+            }
         }
         Ok(())
     }
@@ -1070,6 +1147,9 @@ impl PeerRuntime {
         env: v1::Envelope,
     ) -> Result<(), UnifyError> {
         let local_id = self.local_peer_id();
+        if env.protocol_major != PROTOCOL_MAJOR {
+            return Err(UnifyError::VersionMismatch("unsupported protocol major".into()));
+        }
         if env.sender_id != sender_id.as_bytes() || env.recipient_id != local_id.as_bytes() {
             return Err(UnifyError::Untrusted("message identity does not match authenticated session".into()));
         }
@@ -1142,7 +1222,13 @@ impl PeerRuntime {
             }
             Some(v1::envelope::Payload::HandoffOffer(offer)) => {
                 let url = offer.url_or_descriptor;
-                if is_safe_handoff_url(&url) {
+                if !is_safe_handoff_url(&url) {
+                    return Err(UnifyError::InvalidArgument("invalid handoff URL".into()));
+                }
+                if offer.expires_at_ms <= now {
+                    return Err(UnifyError::Expired("handoff expired".into()));
+                }
+                {
                     let st = self.inner.lock().unwrap();
                     let _ = st.db.record_audit(
                         Some(&sender_id),
@@ -1160,6 +1246,10 @@ impl PeerRuntime {
             }
             Some(v1::envelope::Payload::RingRequest(req)) => {
                 let active = req.duration_seconds > 0;
+                if req.duration_seconds > 30 {
+                    return Err(UnifyError::InvalidArgument("ring duration must be at most 30 seconds".into()));
+                }
+                self.execute_native_action(sender_id, NativeAction::Ring { duration_seconds: req.duration_seconds, vibrate: req.vibrate }).await?;
                 {
                     let st = self.inner.lock().unwrap();
                     let _ = st.db.record_audit(
@@ -1220,7 +1310,8 @@ impl PeerRuntime {
                     .incoming_files
                     .get(&chunk.transfer_id)
                     .map(|(_, p)| p.clone());
-                if let Some(dest) = dest {
+                let dest = dest.ok_or_else(|| UnifyError::NotFound("unknown transfer".into()))?;
+                {
                     let mut f = fs::OpenOptions::new()
                         .create(true)
                         .append(true)
@@ -1239,7 +1330,8 @@ impl PeerRuntime {
                     .unwrap()
                     .incoming_files
                     .remove(&commit.transfer_id);
-                if let Some((file_name, dest)) = entry {
+                let (file_name, dest) = entry.ok_or_else(|| UnifyError::NotFound("unknown transfer".into()))?;
+                {
                     let size = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
                     {
                         let st = self.inner.lock().unwrap();
@@ -1260,9 +1352,7 @@ impl PeerRuntime {
                 }
                 self.write_ack(stream, local_id, sender_id, env.message_id).await?;
             }
-            _ => {
-                self.write_ack(stream, local_id, sender_id, env.message_id).await?;
-            }
+            _ => return Err(UnifyError::Unsupported("operation not implemented by this peer".into())),
         }
         Ok(())
     }
@@ -1274,6 +1364,38 @@ impl PeerRuntime {
         recipient_id: PeerId,
         corr_id: Vec<u8>,
     ) -> Result<(), UnifyError> {
+        self.write_operation_result(stream, local_id, recipient_id, corr_id, None).await
+    }
+
+    async fn write_operation_result<S: tokio::io::AsyncWrite + Unpin>(
+        &self, stream: &mut S, local_id: PeerId, recipient_id: PeerId, corr_id: Vec<u8>, error: Option<&UnifyError>,
+    ) -> Result<(), UnifyError> {
+        let (status, code) = match error {
+            None => (v1::ResultStatus::Ok, v1::ErrorCode::Unspecified),
+            Some(error) => {
+                use unify_types::ErrorCode as E;
+                let code = match error.code() {
+                    E::Untrusted => v1::ErrorCode::Untrusted,
+                    E::Revoked => v1::ErrorCode::Revoked,
+                    E::PermissionRequired => v1::ErrorCode::PermissionRequired,
+                    E::UserDeclined => v1::ErrorCode::UserDeclined,
+                    E::Unsupported => v1::ErrorCode::Unsupported,
+                    E::VersionMismatch => v1::ErrorCode::VersionMismatch,
+                    E::Offline => v1::ErrorCode::Offline,
+                    E::Expired => v1::ErrorCode::Expired,
+                    E::Busy => v1::ErrorCode::Busy,
+                    E::Quota => v1::ErrorCode::Quota,
+                    E::NotFound => v1::ErrorCode::NotFound,
+                    E::InvalidArgument => v1::ErrorCode::InvalidArgument,
+                    E::IntegrityFailed => v1::ErrorCode::IntegrityFailed,
+                    E::Conflict => v1::ErrorCode::Conflict,
+                    E::Cancelled => v1::ErrorCode::Cancelled,
+                    E::OsRestricted => v1::ErrorCode::OsRestricted,
+                    E::TransientIo => v1::ErrorCode::TransientIo,
+                };
+                (v1::ResultStatus::Error, code)
+            }
+        };
         let ack = v1::Envelope {
             protocol_major: PROTOCOL_MAJOR,
             protocol_minor: PROTOCOL_MINOR,
@@ -1283,14 +1405,30 @@ impl PeerRuntime {
             message_kind: v1::MessageKind::Ack as i32,
             schema_version: 1,
             result: Some(v1::WireResult {
-                status: v1::ResultStatus::Ok as i32,
-                error_code: v1::ErrorCode::Unspecified as i32,
+                status: status as i32,
+                error_code: code as i32,
                 retry_after_ms: 0,
-                redacted_context: "ok".into(),
+                redacted_context: code.as_str_name().into(),
             }),
             ..Default::default()
         };
         write_envelope(stream, &ack, MAX_FRAME_BYTES).await
+    }
+
+    async fn read_operation_result<S: tokio::io::AsyncRead + Unpin>(
+        stream: &mut S, buf: &mut BytesMut, request: &v1::Envelope,
+    ) -> Result<(), UnifyError> {
+        let response = tokio::time::timeout(std::time::Duration::from_secs(15), read_envelope(stream, buf, MAX_FRAME_BYTES))
+            .await.map_err(|_| UnifyError::Offline("operation response timed out".into()))??;
+        if response.sender_id != request.recipient_id || response.recipient_id != request.sender_id
+            || response.correlation_id != request.message_id || response.message_kind != v1::MessageKind::Ack as i32 {
+            return Err(UnifyError::Untrusted("operation response did not match request".into()));
+        }
+        let result = response.result.ok_or_else(|| UnifyError::InvalidArgument("missing operation result".into()))?;
+        if result.status != v1::ResultStatus::Ok as i32 {
+            return Err(UnifyError::TransientIo(format!("remote operation rejected: {}", result.redacted_context)));
+        }
+        Ok(())
     }
 
     async fn connect_trusted_peer(
@@ -1405,7 +1543,7 @@ impl PeerRuntime {
         };
         write_envelope(&mut tls, &env, MAX_FRAME_BYTES).await?;
         let mut buf = BytesMut::new();
-        let _ = read_envelope(&mut tls, &mut buf, MAX_FRAME_BYTES).await?;
+        Self::read_operation_result(&mut tls, &mut buf, &env).await?;
         Ok(())
     }
 
@@ -1435,7 +1573,7 @@ impl PeerRuntime {
         };
         write_envelope(&mut tls, &env, MAX_FRAME_BYTES).await?;
         let mut buf = BytesMut::new();
-        let _ = read_envelope(&mut tls, &mut buf, MAX_FRAME_BYTES).await?;
+        Self::read_operation_result(&mut tls, &mut buf, &env).await?;
         Ok(())
     }
 
@@ -1465,7 +1603,7 @@ impl PeerRuntime {
         };
         write_envelope(&mut tls, &env, MAX_FRAME_BYTES).await?;
         let mut buf = BytesMut::new();
-        let _ = read_envelope(&mut tls, &mut buf, MAX_FRAME_BYTES).await?;
+        Self::read_operation_result(&mut tls, &mut buf, &env).await?;
         Ok(())
     }
 
@@ -1491,7 +1629,7 @@ impl PeerRuntime {
         };
         write_envelope(&mut tls, &env, MAX_FRAME_BYTES).await?;
         let mut buf = BytesMut::new();
-        let _ = read_envelope(&mut tls, &mut buf, MAX_FRAME_BYTES).await?;
+        Self::read_operation_result(&mut tls, &mut buf, &env).await?;
         Ok(())
     }
 
@@ -1515,6 +1653,7 @@ impl PeerRuntime {
 
         const CHUNK: usize = 64 * 1024;
         let offer = v1::Envelope {
+            message_id: OperationId::new().as_bytes().to_vec(),
             protocol_major: PROTOCOL_MAJOR,
             protocol_minor: PROTOCOL_MINOR,
             sender_id: local_id.as_bytes().to_vec(),
@@ -1534,10 +1673,11 @@ impl PeerRuntime {
             ..Default::default()
         };
         write_envelope(&mut tls, &offer, MAX_FRAME_BYTES).await?;
-        let _ = read_envelope(&mut tls, &mut buf, MAX_FRAME_BYTES).await?;
+        Self::read_operation_result(&mut tls, &mut buf, &offer).await?;
 
         for (idx, slice) in data.chunks(CHUNK).enumerate() {
             let chunk = v1::Envelope {
+                message_id: OperationId::new().as_bytes().to_vec(),
                 protocol_major: PROTOCOL_MAJOR,
                 protocol_minor: PROTOCOL_MINOR,
                 sender_id: local_id.as_bytes().to_vec(),
@@ -1558,9 +1698,10 @@ impl PeerRuntime {
                 ..Default::default()
             };
             write_envelope(&mut tls, &chunk, MAX_FRAME_BYTES).await?;
-            let _ = read_envelope(&mut tls, &mut buf, MAX_FRAME_BYTES).await?;
+            Self::read_operation_result(&mut tls, &mut buf, &chunk).await?;
         }
         let commit = v1::Envelope {
+            message_id: OperationId::new().as_bytes().to_vec(),
             protocol_major: PROTOCOL_MAJOR,
             protocol_minor: PROTOCOL_MINOR,
             sender_id: local_id.as_bytes().to_vec(),
@@ -1577,7 +1718,7 @@ impl PeerRuntime {
             ..Default::default()
         };
         write_envelope(&mut tls, &commit, MAX_FRAME_BYTES).await?;
-        let _ = read_envelope(&mut tls, &mut buf, MAX_FRAME_BYTES).await?;
+        Self::read_operation_result(&mut tls, &mut buf, &commit).await?;
         Ok(total)
     }
 }

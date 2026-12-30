@@ -22,6 +22,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import org.unify.app.alarm.UnifyAlarm
 import org.unify.app.MainActivity
 import org.unify.app.discovery.UnifyDiscovery
 import org.unify.bridge.UnifyCoreBridge
@@ -44,6 +47,8 @@ class UnifyPeerService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var discovery: UnifyDiscovery
     private var pollJob: Job? = null
+    private var actionJob: Job? = null
+    private var ringTimeout: Job? = null
     private val starting = AtomicBoolean(false)
 
     override fun onCreate() {
@@ -72,6 +77,8 @@ class UnifyPeerService : Service() {
                     } catch (_: Throwable) {
                     }
                     discovery.stopAll()
+                    ringTimeout?.cancel()
+                    withContext(Dispatchers.Main) { UnifyAlarm.stopLocalRing(this@UnifyPeerService) }
                     _initState.value = "paused"
                     updateNotification("Paused — not discoverable")
                     refreshSnapshot()
@@ -183,6 +190,13 @@ class UnifyPeerService : Service() {
                     _lastError.value = "Discovery unavailable: ${e.message ?: e.javaClass.simpleName}"
                 }
 
+                actionJob?.cancel()
+                actionJob = serviceScope.launch {
+                    while (isActive) {
+                        val request = UnifyCoreBridge.nativeTakeNextAction()
+                        if (request.isNotBlank()) executeNativeAction(request) else delay(100)
+                    }
+                }
                 pollJob?.cancel()
                 pollJob = serviceScope.launch {
                     while (isActive) {
@@ -201,7 +215,47 @@ class UnifyPeerService : Service() {
         }
     }
 
+    private suspend fun executeNativeAction(raw: String) {
+        val request = JSONObject(raw)
+        val requestId = request.getString("request_id")
+        val action = request.getJSONObject("action")
+        val success = try {
+            withContext(Dispatchers.Main) {
+                if (request.getLong("expires_at_ms") <= System.currentTimeMillis()) {
+                    false
+                } else when (action.getString("kind")) {
+                    "ring" -> {
+                        ringTimeout?.cancel()
+                        val seconds = action.getInt("duration_seconds")
+                        if (seconds == 0) {
+                            UnifyAlarm.stopLocalRing(this@UnifyPeerService)
+                            true
+                        } else {
+                            val started = UnifyAlarm.startLocalRing(this@UnifyPeerService, action.getBoolean("vibrate"))
+                            if (started) {
+                                ringTimeout = serviceScope.launch(Dispatchers.Main) {
+                                    delay(seconds * 1000L)
+                                    UnifyAlarm.stopLocalRing(this@UnifyPeerService)
+                                }
+                            }
+                            started
+                        }
+                    }
+                    else -> false
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Native action failed", e)
+            false
+        }
+        UnifyCoreBridge.nativeCompleteAction(requestId, if (success) 1 else 0)
+    }
+
     private fun stopPeerEngine() {
+        actionJob?.cancel()
+        actionJob = null
+        ringTimeout?.cancel()
+        UnifyAlarm.stopLocalRing(this)
         pollJob?.cancel()
         pollJob = null
         try {
