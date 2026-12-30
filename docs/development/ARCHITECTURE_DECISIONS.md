@@ -1,0 +1,4 @@
+# Architecture Decisions Index
+
+- **ADR-0001** (`docs/adr/0001-architecture-baseline.md`): Rust shared core (edition 2024), Protobuf v1 (`protoc-bin-vendored`), SQLite (`rusqlite` bundled), Tauri 2 + React/TS desktop, Kotlin/Compose Android, `AGPL-3.0-or-later`.
+- **ADR-0002** (`docs/adr/0002-disable-tls-resumption.md`): Disable TLS 1.3 session tickets and resumption so revoked peer pins are always re-verified on reconnect.

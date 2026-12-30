@@ -303,6 +303,79 @@ impl Database {
             .map_err(|e| UnifyError::TransientIo(format!("record_audit failed: {e}")))?;
         Ok(())
     }
+
+    pub fn insert_inbox_note(
+        &self,
+        message_id: &OperationId,
+        origin_id: &PeerId,
+        body: &[u8],
+        created_at_ms: i64,
+        expires_at_ms: Option<i64>,
+    ) -> Result<(), UnifyError> {
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO inbox_messages (message_id, origin_id, thread_id, encrypted_body, pinned, created_at, expiry)
+                 VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6)",
+                params![
+                    message_id.as_bytes().as_slice(),
+                    origin_id.as_bytes().as_slice(),
+                    message_id.as_bytes().as_slice(),
+                    body,
+                    created_at_ms,
+                    expires_at_ms,
+                ],
+            )
+            .map_err(|e| UnifyError::TransientIo(format!("insert_inbox_note failed: {e}")))?;
+        Ok(())
+    }
+
+    pub fn list_inbox_notes(&self, limit: i64) -> Result<Vec<(Vec<u8>, i64)>, UnifyError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT encrypted_body, created_at FROM inbox_messages ORDER BY created_at DESC LIMIT ?1",
+            )
+            .map_err(|e| UnifyError::TransientIo(format!("list_inbox_notes prep failed: {e}")))?;
+        let rows = stmt
+            .query_map(params![limit.clamp(1, 500)], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(|e| UnifyError::TransientIo(format!("list_inbox_notes query failed: {e}")))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| UnifyError::TransientIo(format!("note row failed: {e}")))?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_trusted_peers(&self) -> Result<Vec<PeerRecord>, UnifyError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT peer_id, public_key, alias, reported_name, device_type, trust_state, grant_epoch, paired_at, last_seen
+                 FROM peers WHERE trust_state = 'trusted'",
+            )
+            .map_err(|e| UnifyError::TransientIo(format!("list_trusted_peers prep failed: {e}")))?;
+        let rows = stmt
+            .query_map([], |r| {
+                let id_bytes: Vec<u8> = r.get(0)?;
+                Ok(PeerRecord {
+                    peer_id: PeerId::from_bytes(&id_bytes).unwrap_or(PeerId([0u8; 32])),
+                    public_key: r.get(1)?,
+                    alias: r.get(2)?,
+                    reported_name: r.get(3)?,
+                    device_type: r.get(4)?,
+                    trust_state: TrustState::Trusted,
+                    grant_epoch: GrantEpoch(r.get::<_, i64>(6)? as u64),
+                    paired_at: r.get(7)?,
+                    last_seen: r.get(8)?,
+                })
+            })
+            .map_err(|e| UnifyError::TransientIo(format!("list_trusted_peers query failed: {e}")))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| UnifyError::TransientIo(format!("peer row failed: {e}")))?);
+        }
+        Ok(out)
+    }
 }
 
 #[cfg(test)]

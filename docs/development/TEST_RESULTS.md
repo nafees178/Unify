@@ -1,0 +1,23 @@
+# Test Results
+
+- `cargo test --workspace`: **PASSED** (18 crates, all unit tests + `e2e_flow` integration test green)
+  - `unify-authz`: 1/1 passed
+  - `unify-automation`: 2/2 passed
+  - `unify-core`: 1/1 unit + 1/1 `e2e_flow` integration passed
+  - `unify-db`: 1/1 passed
+  - `unify-discovery`: 1/1 passed
+  - `unify-features`: 11/11 passed (M03, M06, M07, M13, M15, M16, M17, M18, M19, M20, M22)
+  - `unify-ffi`: 1/1 passed
+  - `unify-identity`: 1/1 passed
+  - `unify-media-session`: 2/2 passed
+  - `unify-plugin-host`: 1/1 passed
+  - `unify-protocol`: 2/2 passed
+  - `unify-sync`: 2/2 passed
+  - `unify-transfer`: 3/3 passed (incl. disk-backed staged chunk resume & SHA-256 commit)
+  - `unify-transport`: 3/3 passed (incl. mutual TLS 1.3 revocation & 3-peer offline pairing)
+  - `unify-types`: 1/1 passed
+  - `unify-win-agent`: 2/2 passed (incl. unknown method rejection)
+- Live loopback E2E CLI transfer (`300 KiB` `sample.bin`): **PASSED** (SHA-256 matched `7DB0323F884E3DF1B0592768C6A696CA5A43A41E4E8B0FE4D3D0C8A6589353FC`)
+- `pnpm build` (`apps/windows`): **PASSED** (975 ms)
+- `tools/build/build-android-ffi.ps1`: **PASSED** (`arm64-v8a` & `x86_64` built in release mode)
+- `apps/android/gradlew.bat assembleDebug --no-daemon`: **PASSED** (`BUILD SUCCESSFUL in 27s`)

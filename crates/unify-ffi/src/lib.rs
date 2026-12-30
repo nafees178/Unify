@@ -397,6 +397,50 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendRing(
     return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendNotification(
+    mut env: JNIEnv,
+    _class: JClass,
+    target_addr: JString,
+    invite_json: JString,
+    app_label: JString,
+    title: JString,
+    preview_text: JString,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let addr = jstr(&mut env, target_addr)?;
+        let inv = jstr(&mut env, invite_json)?;
+        let app = jstr(&mut env, app_label)?;
+        let t = jstr(&mut env, title)?;
+        let p = jstr(&mut env, preview_text)?;
+        runtime().block_on(async move {
+            let (mut tls, _local) = connect_and_pair(&addr, &inv, "Unify Android").await?;
+            let id = OperationId::new();
+            let frame = v1::Envelope {
+                protocol_major: PROTOCOL_MAJOR,
+                protocol_minor: PROTOCOL_MINOR,
+                message_kind: v1::MessageKind::Event as i32,
+                payload: Some(v1::envelope::Payload::NotificationEvent(v1::NotificationEvent {
+                    notification_id: id.as_bytes().to_vec(),
+                    revision: 1,
+                    app_label: app,
+                    title: t,
+                    preview_text: p,
+                    removed: false,
+                    supports_reply: false,
+                    action_token: String::new(),
+                })),
+                ..Default::default()
+            };
+            write_envelope(&mut tls, &frame, MAX_FRAME_BYTES)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok("ok:notification_sent".into())
+        })
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

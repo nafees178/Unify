@@ -51,6 +51,14 @@ pub fn handle_ipc_request(core: &UnifyCore, req: AgentRequest) -> AgentResponse 
     }
 }
 
+fn default_db_path() -> PathBuf {
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        PathBuf::from(local_app_data).join("Unify").join("unify.db")
+    } else {
+        PathBuf::from("AI").join("unify.db")
+    }
+}
+
 /// Persistent TLS 1.3 LAN host accepting repeated connections from Android/PC peers
 /// for M01 file transfers, M03 clipboard items, and M20 personal inbox notes.
 async fn run_tls_host(
@@ -58,7 +66,8 @@ async fn run_tls_host(
     out_dir: PathBuf,
     invite_file: PathBuf,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let core = UnifyCore::init_in_memory("Unify Windows Host")?;
+    let db_path = default_db_path();
+    let core = UnifyCore::init_at_path(&db_path, "Unify Windows Host")?;
     let listener = TcpListener::bind(bind_addr).await?;
     let actual_addr = listener.local_addr()?.to_string();
 

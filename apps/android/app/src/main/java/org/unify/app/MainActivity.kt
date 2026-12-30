@@ -81,11 +81,17 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun UnifyApp(initialSharedText: String?) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("unify_prefs", Context.MODE_PRIVATE) }
     var selectedTab by remember {
         mutableStateOf(if (initialSharedText != null) UnifyTab.Clipboard else UnifyTab.Home)
     }
-    var targetAddr by remember { mutableStateOf("192.168.1.100:42420") }
-    var inviteJson by remember { mutableStateOf("") }
+    var targetAddr by remember {
+        mutableStateOf(prefs.getString("target_addr", "192.168.1.100:42420") ?: "192.168.1.100:42420")
+    }
+    var inviteJson by remember {
+        mutableStateOf(prefs.getString("invite_json", "") ?: "")
+    }
     var statusMessage by remember { mutableStateOf("Ready. Enter PC IP:port and invite JSON on Home.") }
     val notes = remember { mutableStateListOf<String>() }
     var privateClipboard by remember { mutableStateOf(false) }
@@ -126,9 +132,15 @@ private fun UnifyApp(initialSharedText: String?) {
             when (selectedTab) {
                 UnifyTab.Home -> HomeTab(
                     targetAddr = targetAddr,
-                    onTargetAddrChange = { targetAddr = it },
+                    onTargetAddrChange = {
+                        targetAddr = it
+                        prefs.edit().putString("target_addr", it).apply()
+                    },
                     inviteJson = inviteJson,
-                    onInviteJsonChange = { inviteJson = it },
+                    onInviteJsonChange = {
+                        inviteJson = it
+                        prefs.edit().putString("invite_json", it).apply()
+                    },
                     onStatus = { statusMessage = it },
                 )
                 UnifyTab.Transfer -> TransferTab(

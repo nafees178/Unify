@@ -33,4 +33,11 @@ object UnifyCoreBridge {
         charging: Int,
     ): String
     external fun nativeSendRing(targetAddr: String, inviteJson: String, durationSecs: Int): String
+    external fun nativeSendNotification(
+        targetAddr: String,
+        inviteJson: String,
+        appLabel: String,
+        title: String,
+        previewText: String,
+    ): String
 }
