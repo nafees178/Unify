@@ -850,6 +850,19 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeRequestPairing(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeRequestQrPairing(
+    mut env: JNIEnv, _class: JClass, raw: JString,
+ ) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let raw = jstr(&mut env, raw)?;
+        let rt = active_peer_rt()?;
+        let (view, _) = runtime().block_on(rt.request_pairing_from_qr(&raw)).map_err(|e| e.to_string())?;
+        serde_json::to_string(&view).map_err(|e| e.to_string())
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeAcceptPairing(
     mut env: JNIEnv,
     _class: JClass,

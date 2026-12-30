@@ -73,6 +73,7 @@ import org.unify.app.scanner.UnifyScanner
 import org.unify.app.service.UnifyPeerService
 import org.unify.app.stylus.UnifyStylusPad
 import org.unify.app.ui.QrCodePanel
+import org.unify.app.ui.QrScannerPanel
 import org.unify.bridge.UnifyCoreBridge
 import java.io.File
 
@@ -283,6 +284,12 @@ private fun HomeTab(
     var manualHost by remember { mutableStateOf(targetAddr) }
     var showDiagnostics by remember { mutableStateOf(false) }
     var showQr by remember { mutableStateOf(false) }
+    var showScanner by remember { mutableStateOf(false) }
+    var scanningRequest by remember { mutableStateOf(false) }
+    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        showScanner = granted
+        if (!granted) onStatus("Camera permission is required to scan a pairing QR code.")
+    }
 
     val batteryPct = remember {
         val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
@@ -465,6 +472,26 @@ private fun HomeTab(
                         }
                     }
                 }
+            }
+        }
+    }
+
+    OutlinedButton(onClick = {
+        if (showScanner) showScanner = false
+        else if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) showScanner = true
+        else cameraPermission.launch(Manifest.permission.CAMERA)
+    }, enabled = !scanningRequest, modifier = Modifier.fillMaxWidth()) {
+        Text(if (showScanner) "Close QR Scanner" else "Scan Pairing QR")
+    }
+    if (showScanner) {
+        QrScannerPanel { raw ->
+            showScanner = false
+            scanningRequest = true
+            scope.launch {
+                try {
+                    val result = withContext(Dispatchers.IO) { UnifyCoreBridge.nativeRequestQrPairing(raw) }
+                    onStatus(if (result.startsWith("error:")) result else "QR verified. Compare the six-digit pairing code on both devices.")
+                } finally { scanningRequest = false }
             }
         }
     }

@@ -70,12 +70,24 @@ pub struct QrBootstrapPayload {
     pub host: String,
     pub port: u16,
     pub expires_at_ms: i64,
+    pub peer_id: String,
+    pub certificate_fingerprint: String,
+}
+
+fn validate_qr_bootstrap(payload: &QrBootstrapPayload) -> Result<(), UnifyError> {
+    if payload.version != 2 { return Err(UnifyError::VersionMismatch("unsupported QR bootstrap version".into())); }
+    let ip = payload.host.parse::<std::net::IpAddr>().map_err(|_| UnifyError::InvalidArgument("invalid QR host address".into()))?;
+    if ip.is_unspecified() || ip.is_multicast() || payload.port == 0 { return Err(UnifyError::InvalidArgument("invalid QR endpoint".into())); }
+    for fingerprint in [&payload.peer_id, &payload.certificate_fingerprint] {
+        if fingerprint.len() != 64 || !fingerprint.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(UnifyError::InvalidArgument("invalid QR identity fingerprint".into()));
+        }
+    }
+    Ok(())
 }
 
 pub fn encode_qr_bootstrap(payload: &QrBootstrapPayload) -> Result<String, UnifyError> {
-    if payload.host.is_empty() || payload.host == "0.0.0.0" || payload.port == 0 {
-        return Err(UnifyError::InvalidArgument("invalid bootstrap endpoint".into()));
-    }
+    validate_qr_bootstrap(payload)?;
     serde_json::to_string(payload)
         .map_err(|e| UnifyError::InvalidArgument(format!("qr bootstrap encode failed: {e}")))
 }
@@ -86,17 +98,12 @@ pub fn decode_qr_bootstrap(raw: &str, now_ms: i64) -> Result<QrBootstrapPayload,
     }
     let payload: QrBootstrapPayload = serde_json::from_str(raw)
         .map_err(|e| UnifyError::InvalidArgument(format!("invalid qr bootstrap: {e}")))?;
-    if payload.version != 1 {
-        return Err(UnifyError::VersionMismatch(format!(
-            "unsupported qr bootstrap version {}",
-            payload.version
-        )));
-    }
+    validate_qr_bootstrap(&payload)?;
     if now_ms >= payload.expires_at_ms {
         return Err(UnifyError::Expired("qr bootstrap has expired".into()));
     }
-    if payload.host.is_empty() || payload.host == "0.0.0.0" || payload.port == 0 {
-        return Err(UnifyError::InvalidArgument("invalid bootstrap endpoint".into()));
+    if payload.expires_at_ms - now_ms > 600_000 {
+        return Err(UnifyError::InvalidArgument("QR expiry exceeds ten minutes".into()));
     }
     Ok(payload)
 }
@@ -118,7 +125,9 @@ mod tests {
     #[test]
     fn qr_bootstrap_roundtrip_rejects_expiry_and_wildcard() {
         let p = QrBootstrapPayload {
-            version: 1,
+            version: 2,
+            peer_id: "ab".repeat(32),
+            certificate_fingerprint: "cd".repeat(32),
             display_name: "Pixel".into(),
             device_type: "phone".into(),
             host: "192.168.1.55".into(),

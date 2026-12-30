@@ -81,6 +81,7 @@ object UnifyCoreBridge {
     )
     external fun nativeOnPeerLost(tempId: String)
     external fun nativeRequestPairing(host: String, port: Int): String
+    external fun nativeRequestQrPairing(payload: String): String
     external fun nativeAcceptPairing(reqId: String): String
     external fun nativeRejectPairing(reqId: String): String
     external fun nativeRevokePeer(peerIdHex: String): String

@@ -38,8 +38,12 @@ async fn three_peer_symmetric_ecosystem_phone_tablet_without_pc() {
 
     // 1. Phone discovers & pairs DIRECTLY with Tablet (PC is not involved at all).
     let mut tablet_rx = tablet.subscribe();
+    let qr = tablet.qr_bootstrap_json("127.0.0.1", 300).unwrap();
+    let mut wrong = serde_json::from_str::<serde_json::Value>(&qr).unwrap();
+    wrong["certificate_fingerprint"] = serde_json::Value::String("00".repeat(32));
+    assert!(phone.request_pairing_from_qr(&wrong.to_string()).await.is_err());
     let (phone_view, phone_pair_task) = phone
-        .request_pairing(format!("127.0.0.1:{tablet_port}"))
+        .request_pairing_from_qr(&qr)
         .await
         .unwrap();
     let (tablet_req_id, tablet_sas) = wait_for_incoming_pairing(&mut tablet_rx).await;

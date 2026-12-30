@@ -410,7 +410,9 @@ impl PeerRuntime {
     pub fn qr_bootstrap_json(&self, host: &str, ttl_secs: i64) -> Result<String, UnifyError> {
         let st = self.inner.lock().unwrap();
         let payload = unify_discovery::QrBootstrapPayload {
-            version: 1,
+            version: 2,
+            peer_id: st.identity.peer_id.to_hex(),
+            certificate_fingerprint: cert_fingerprint(&rustls::pki_types::CertificateDer::from(st.identity.cert_der.as_slice())).to_hex(),
             display_name: st.device_name.clone(),
             device_type: st.device_type.clone(),
             host: host.trim().to_string(),
@@ -786,6 +788,17 @@ impl PeerRuntime {
         &self,
         addr: String,
     ) -> Result<(PendingPairingView, JoinHandle<Result<PeerId, UnifyError>>), UnifyError> {
+        self.request_pairing_expected(addr, None).await
+    }
+
+    pub async fn request_pairing_from_qr(&self, raw: &str) -> Result<(PendingPairingView, JoinHandle<Result<PeerId, UnifyError>>), UnifyError> {
+        let payload = unify_discovery::decode_qr_bootstrap(raw, Utc::now().timestamp_millis())?;
+        let ip = payload.host.parse::<std::net::IpAddr>().map_err(|_| UnifyError::InvalidArgument("invalid QR host".into()))?;
+        let addr = std::net::SocketAddr::new(ip, payload.port).to_string();
+        self.request_pairing_expected(addr, Some(payload)).await
+    }
+
+    async fn request_pairing_expected(&self, addr: String, expected: Option<unify_discovery::QrBootstrapPayload>) -> Result<(PendingPairingView, JoinHandle<Result<PeerId, UnifyError>>), UnifyError> {
         let (identity, pins, local_name, local_type) = {
             let st = self.inner.lock().unwrap();
             (
@@ -797,15 +810,14 @@ impl PeerRuntime {
         };
         let client_cfg = build_tls_client_config(&identity, pins, true)?;
         let connector = TlsConnector::from(client_cfg);
-        let tcp = TcpStream::connect(&addr)
-            .await
+        let tcp = tokio::time::timeout(std::time::Duration::from_secs(8), TcpStream::connect(&addr)).await
+            .map_err(|_| UnifyError::Offline("pairing endpoint timed out".into()))?
             .map_err(|e| UnifyError::Offline(format!("connect {addr} failed: {e}")))?;
         let server_name = ServerName::try_from("unify.local")
             .map_err(|e| UnifyError::InvalidArgument(format!("server name: {e}")))?
             .to_owned();
-        let mut tls = connector
-            .connect(server_name, tcp)
-            .await
+        let mut tls = tokio::time::timeout(std::time::Duration::from_secs(8), connector.connect(server_name, tcp)).await
+            .map_err(|_| UnifyError::Offline("pairing TLS handshake timed out".into()))?
             .map_err(|e| UnifyError::Untrusted(format!("TLS handshake failed: {e}")))?;
 
         let remote_cert_der = tls
@@ -816,6 +828,12 @@ impl PeerRuntime {
             .map(|c| c.as_ref().to_vec())
             .ok_or_else(|| UnifyError::Untrusted("remote peer presented no certificate".into()))?;
 
+        if let Some(payload) = &expected {
+            let actual = cert_fingerprint(&rustls::pki_types::CertificateDer::from(remote_cert_der.as_slice())).to_hex();
+            if !actual.eq_ignore_ascii_case(&payload.certificate_fingerprint) {
+                return Err(UnifyError::Untrusted("QR certificate fingerprint mismatch".into()));
+            }
+        }
         let mut init_nonce = [0u8; 16];
         let mut invite_id = [0u8; 16];
         rand::thread_rng().fill_bytes(&mut init_nonce);
@@ -843,18 +861,22 @@ impl PeerRuntime {
         write_envelope(&mut tls, &hello, MAX_FRAME_BYTES).await?;
 
         let mut buf = BytesMut::new();
-        let ch_env = read_envelope(&mut tls, &mut buf, MAX_FRAME_BYTES).await?;
+        let ch_env = tokio::time::timeout(std::time::Duration::from_secs(8), read_envelope(&mut tls, &mut buf, MAX_FRAME_BYTES)).await
+            .map_err(|_| UnifyError::Offline("pairing challenge timed out".into()))??;
         let ch = match ch_env.payload {
             Some(v1::envelope::Payload::PairChallenge(c)) => c,
             _ => return Err(UnifyError::InvalidArgument("expected PairChallenge".into())),
         };
         let remote_peer_id = PeerId::from_bytes(&ch.responder_fingerprint)?;
-        let sas_code = derive_sas_code(
-            &identity.peer_id,
-            &remote_peer_id,
-            &init_nonce,
-            &ch.responder_nonce,
-        );
+        if let Some(payload) = &expected {
+            if !remote_peer_id.to_hex().eq_ignore_ascii_case(&payload.peer_id) || Utc::now().timestamp_millis() >= payload.expires_at_ms {
+                return Err(UnifyError::Untrusted("QR peer identity mismatch or expired".into()));
+            }
+        }
+        let channel_binding = tls.get_ref().1.export_keying_material([0u8; 32], b"EXPORTER-Unify-Pairing-v2", None)
+            .map_err(|e| UnifyError::Untrusted(format!("pairing channel binding failed: {e}")))?;
+        let sas_nonce = [init_nonce.as_slice(), channel_binding.as_slice()].concat();
+        let sas_code = derive_sas_code(&identity.peer_id, &remote_peer_id, &sas_nonce, &ch.responder_nonce);
         let request_id = OperationId::new().0.to_string();
         let view = PendingPairingView {
             request_id: request_id.clone(),
@@ -990,9 +1012,8 @@ impl PeerRuntime {
         tcp: TcpStream,
         remote_addr: String,
     ) -> Result<(), UnifyError> {
-        let mut tls = acceptor
-            .accept(tcp)
-            .await
+        let mut tls = tokio::time::timeout(std::time::Duration::from_secs(8), acceptor.accept(tcp)).await
+            .map_err(|_| UnifyError::Offline("incoming TLS handshake timed out".into()))?
             .map_err(|e| UnifyError::Untrusted(format!("TLS accept failed: {e}")))?;
         let remote_cert_der = tls
             .get_ref()
@@ -1005,12 +1026,15 @@ impl PeerRuntime {
         let remote_cert_fp = cert_fingerprint(&cert_der_ref);
 
         let mut buf = BytesMut::new();
-        let first = read_envelope(&mut tls, &mut buf, MAX_FRAME_BYTES).await?;
+        let first = tokio::time::timeout(std::time::Duration::from_secs(8), read_envelope(&mut tls, &mut buf, MAX_FRAME_BYTES)).await
+            .map_err(|_| UnifyError::Offline("incoming request timed out".into()))??;
 
         // Pairing path (allowed for unpinned peers; strictly gated on explicit SAS confirmation).
         if let Some(v1::envelope::Payload::PairHello(hello)) = first.payload.clone() {
+            let channel_binding = tls.get_ref().1.export_keying_material([0u8; 32], b"EXPORTER-Unify-Pairing-v2", None)
+                .map_err(|e| UnifyError::Untrusted(format!("pairing channel binding failed: {e}")))?;
             return self
-                .handle_incoming_pairing(&mut tls, &mut buf, hello, remote_cert_der, remote_addr)
+                .handle_incoming_pairing(&mut tls, &mut buf, hello, remote_cert_der, remote_addr, channel_binding)
                 .await;
         }
 
@@ -1071,6 +1095,7 @@ impl PeerRuntime {
         hello: v1::PairHello,
         remote_cert_der: Vec<u8>,
         remote_addr: String,
+        channel_binding: [u8; 32],
     ) -> Result<(), UnifyError> {
         let initiator_id = PeerId::from_bytes(&hello.initiator_fingerprint)?;
         let (local_id, local_name, local_type) = {
@@ -1108,12 +1133,8 @@ impl PeerRuntime {
         };
         write_envelope(stream, &challenge, MAX_FRAME_BYTES).await?;
 
-        let sas_code = derive_sas_code(
-            &initiator_id,
-            &local_id,
-            &hello.initiator_nonce,
-            &resp_nonce,
-        );
+        let sas_nonce = [hello.initiator_nonce.as_slice(), channel_binding.as_slice()].concat();
+        let sas_code = derive_sas_code(&initiator_id, &local_id, &sas_nonce, &resp_nonce);
         let request_id = OperationId::new().0.to_string();
         let view = PendingPairingView {
             request_id: request_id.clone(),
