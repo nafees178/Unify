@@ -12,7 +12,7 @@ Resume strictly from the actual repository state on `origin/main` (`https://gith
 3. **Git convention:**
    - Commit and push frequently to `origin main` strictly as `Nafees Ansari <70885999+nafees178@users.noreply.github.com>` — no AI co-author trailers.
 4. **Next actionable engineering tasks:**
-   - Render `list_audit_events` in the Windows desktop UI (Notifications / Health / Activity feed) and add a one-click copy button for the generated invite JSON.
-   - Link/bridge `native/windows/win-adapters/` (`clipboard_win.cpp`, `SendInput`, `fs_watcher.cpp`) into `unify-win-agent` via FFI/C ABI so incoming `M03` clips, `M14` input, and `M18` lock trigger real Windows actions.
-   - Add Android QR scanner for pairing invites and live CameraX preview/capture for `M10`/`M19`.
+   - Add Android QR scanner for pairing invites and live CameraX capture (`M10`/`M19`).
+   - Add live Windows Toast notifications for incoming `M05` events and an outbound `AddClipboardFormatListener` loop for `M03`.
+   - Connect `native/windows/adapters/src/fs_watcher.cpp` events into cross-device TLS `M09` sync jobs.
    - External/hardware items (track explicitly, never fake): WDK compilation & WHCP/HLK driver signing (`IddCx`/`SysVAD`/`VHF`), pinned `libwebrtc` binary acquisition & integration, physical multi-device LAN validation (`L6` per `docs/validation/PHYSICAL_DEVICE_TESTING.md`), and release signing keys.

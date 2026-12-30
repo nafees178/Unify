@@ -1,9 +1,9 @@
 # Test & Build Verification Results
 
-- **`cargo test --workspace`:** **PASSED** (all 18 crates + `invite_registry_enforces_single_use_expiry_and_revocation` + `persistent_sqlite_survives_reopen` + `identity_persists_and_single_use_invite_rejects_replay_and_expiry` + `executor_dedups_enforces_cooldown_and_halts_for_consent` + `edge_handoff_detects_right_adjacent_tablet` + `codec_negotiation_prefers_h264_then_vp8` + `e2e_flow` green)
+- **`cargo test --workspace`:** **PASSED** (all 18 crates green, including `multi_megabyte_streamed_staging_resume_and_keep_both` 16 MiB, `one_way_sync_copies_changes_and_preserves_target_files`, `plugin_host_enforces_lifecycle_revocation_and_isolation`, `battery_query_returns_valid_percentage_when_present`, `invite_registry_enforces_single_use_expiry_and_revocation`, `persistent_sqlite_survives_reopen`, `executor_dedups_enforces_cooldown_and_halts_for_consent`, and `e2e_flow`)
 - **Live loopback E2E CLI transfer (`300 KiB` `sample.bin`):** **PASSED** (SHA-256 matched `7DB0323F884E3DF1B0592768C6A696CA5A43A41E4E8B0FE4D3D0C8A6589353FC`)
-- **Windows Tauri 2 desktop binary (`apps/windows/src-tauri/target/debug/unify-desktop.exe`):** **PASSED** (`cargo build` with `tray-icon v0.27.0`, persistent SQLite/identity, pairing/peer/revoke commands)
-- **Windows React/Vite UI (`apps/windows`):** **PASSED** (`pnpm build` in `548 ms`)
+- **Windows Tauri 2 desktop binary (`apps/windows/src-tauri/target/debug/unify-desktop.exe`):** **PASSED** (`cargo build` `4.16s` with `tray-icon v0.27.0`, persistent SQLite/identity, host lifecycle, `list_audit_events`, `run_one_way_sync`, `get_local_health`)
+- **Windows React/Vite UI (`apps/windows`):** **PASSED** (`pnpm build` in `499 ms`)
 - **Native Windows C++20 libraries (MSVC 19.44, WinSDK 10.0.26100.0, CMake 4.4.5, Release x64):**
   - `unify_win_adapters.lib`: **BUILT**
   - `unify_media_broker.lib`: **BUILT**
