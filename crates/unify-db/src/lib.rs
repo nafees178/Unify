@@ -346,6 +346,42 @@ impl Database {
         Ok(out)
     }
 
+    pub fn list_inbox_notes_with_ids(
+        &self,
+        limit: i64,
+    ) -> Result<Vec<(String, Vec<u8>, i64)>, UnifyError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT message_id, encrypted_body, created_at FROM inbox_messages ORDER BY created_at DESC LIMIT ?1",
+            )
+            .map_err(|e| UnifyError::TransientIo(format!("list_inbox_notes_with_ids prep failed: {e}")))?;
+        let rows = stmt
+            .query_map(params![limit.clamp(1, 500)], |r| {
+                let id_bytes: Vec<u8> = r.get(0)?;
+                Ok((hex::encode(id_bytes), r.get(1)?, r.get(2)?))
+            })
+            .map_err(|e| UnifyError::TransientIo(format!("list_inbox_notes_with_ids query failed: {e}")))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| UnifyError::TransientIo(format!("note row failed: {e}")))?);
+        }
+        Ok(out)
+    }
+
+    pub fn delete_inbox_note(&self, message_id_hex: &str) -> Result<usize, UnifyError> {
+        let id_bytes = hex::decode(message_id_hex.trim())
+            .map_err(|e| UnifyError::InvalidArgument(format!("invalid message_id hex: {e}")))?;
+        let count = self
+            .conn
+            .execute(
+                "DELETE FROM inbox_messages WHERE message_id = ?1",
+                params![id_bytes],
+            )
+            .map_err(|e| UnifyError::TransientIo(format!("delete_inbox_note failed: {e}")))?;
+        Ok(count)
+    }
+
     pub fn list_trusted_peers(&self) -> Result<Vec<PeerRecord>, UnifyError> {
         let mut stmt = self
             .conn

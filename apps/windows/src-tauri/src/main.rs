@@ -51,22 +51,29 @@ fn save_inbox_note(state: State<'_, AppState>, body: String) -> Result<String, S
     core.db
         .insert_inbox_note(&id, &core.identity.peer_id, trimmed.as_bytes(), now, None)
         .map_err(|e| e.to_string())?;
-    Ok(id.0.to_string())
+    Ok(hex::encode(id.as_bytes()))
 }
 
 #[tauri::command]
 fn list_inbox_notes(state: State<'_, AppState>) -> Result<Vec<serde_json::Value>, String> {
     let core = state.core.lock().map_err(|_| "state lock poisoned".to_string())?;
-    let rows = core.db.list_inbox_notes(100).map_err(|e| e.to_string())?;
+    let rows = core.db.list_inbox_notes_with_ids(100).map_err(|e| e.to_string())?;
     Ok(rows
         .into_iter()
-        .map(|(body, created_at)| {
+        .map(|(id, body, created_at)| {
             serde_json::json!({
+                "id": id,
                 "text": String::from_utf8_lossy(&body),
                 "created_at_ms": created_at,
             })
         })
         .collect())
+}
+
+#[tauri::command]
+fn delete_inbox_note(state: State<'_, AppState>, id_hex: String) -> Result<usize, String> {
+    let core = state.core.lock().map_err(|_| "state lock poisoned".to_string())?;
+    core.db.delete_inbox_note(&id_hex).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -335,6 +342,7 @@ fn main() {
             list_capabilities,
             save_inbox_note,
             list_inbox_notes,
+            delete_inbox_note,
             check_handoff_url,
             generate_pairing_invite,
             list_trusted_peers,

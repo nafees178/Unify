@@ -74,10 +74,10 @@ export function App() {
     if (!agent.isTauri) return;
     const loadNotesAndHost = () => {
       agent.listNotes().then((rows) => {
-        if (!rows || rows.length === 0) return;
+        if (!rows) return;
         setNotes(
-          rows.map((r, i) => ({
-            id: `db-${r.created_at_ms}-${i}`,
+          rows.map((r) => ({
+            id: r.id,
             text: r.text,
             createdAt: new Date(r.created_at_ms).toLocaleTimeString(),
           }))
@@ -146,8 +146,11 @@ export function App() {
     setNoteDraft("");
   };
 
-  const handleDeleteNote = (id: string) => {
+  const handleDeleteNote = async (id: string) => {
     setNotes((prev) => prev.filter((n) => n.id !== id));
+    if (agent.isTauri) {
+      await agent.deleteNote(id).catch(() => {});
+    }
   };
 
   const handleQueueClipboard = () => {

@@ -7,6 +7,7 @@ export interface AgentStatus {
 }
 
 export interface PersistedNote {
+  id: string;
   text: string;
   created_at_ms: number;
 }
@@ -75,6 +76,12 @@ export function useUnifyAgent() {
     const invoke = getTauriInvoke();
     if (!invoke) return null;
     return invoke<PersistedNote[]>("list_inbox_notes");
+  };
+
+  const deleteNote = async (idHex: string): Promise<number | null> => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    return invoke<number>("delete_inbox_note", { idHex });
   };
 
   const checkHandoffUrl = async (url: string): Promise<boolean> => {
@@ -151,6 +158,7 @@ export function useUnifyAgent() {
     refreshPeers,
     saveNote,
     listNotes,
+    deleteNote,
     checkHandoffUrl,
     generatePairingInvite,
     revokePeer,
