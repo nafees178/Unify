@@ -10,6 +10,15 @@
 - Physical device Logcat and bidirectional LAN testing are still pending. Initial emulator launch selected the wrong SDK root; retry using `ANDROID_HOME` and `ANDROID_SDK_ROOT` set to `D:\AndroidStudio`.
 - Remaining repair priorities: native receiving dispatcher and correlated execution results; authenticated endpoint persistence and heartbeat; NSD resolution lifecycle; QR scanning; transfer staging and integrity; notification forwarding; remote clipboard/media; module-specific UI and full 24-module acceptance audit. None of these remaining items are considered complete.
 
+## Follow-up checkpoints (e65eccb, c455b2a)
+
+- Remote Find Device requests now use a bounded native execution queue. Android foreground service invokes its alarm controller and Windows uses a bounded repeated system alert sound. The sender waits for actual completion and receives a correlated failure when execution fails. Peer identity, request correlation, protocol version, and result checks were added to peer replies; unknown operations and missing transfers no longer receive successful acknowledgements.
+- Direct file transfer now streams bounded chunks and uses the existing staged writer. Receivers verify the exact chunk position/length, chunk hash and whole-file hash before publishing a file, isolate transfer IDs by sender, and keep both versions on collisions. Persistent resume and cancellation still need integration.
+- `cargo test -p unify-transfer -p unify-core`: 9 tests passed. This includes authenticated reconnect after port change, failed native execution, bidirectional note sending, staged integrity, and duplicate file names.
+- Windows `npm run build`, `cargo build --release --manifest-path apps/windows/src-tauri/Cargo.toml`, and `tools/test/smoke-windows-desktop.ps1` all passed. Windows executable built from `c455b2a` is 13,621,760 bytes.
+- Android FFI arm64 and x86_64 build and `assembleDebug` passed; smoke installation and launch of the latest APK on `emulator-5554` passed (API 37.0). Earlier on the same emulator, UI automation verified Home status `Available for nearby devices`, a running connected-device foreground service, granted VIBRATE permission, and survival of Test Local Alarm + Stop Alarm with no crash buffer entries.
+- The next active work is to extend native execution to clipboard, URL handoff, media and notifications, implement user-facing per-peer module permissions, persist authenticated endpoint hints in the existing peer-route store, and verify regular heartbeats. Physical Windows/Android and Android/Android end-to-end operation results remain unverified. No hardware-dependent modules or the full product are declared complete.
+
 ## Earlier session evidence
 
 - **Last Verified Branch/Repo:** `main` (`e0832b0`, `https://github.com/nafees178/Unify.git`)
