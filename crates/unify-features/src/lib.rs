@@ -4,6 +4,8 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use unify_types::{modules, Capability, CapabilityStatus, OperationId, PeerId, UnifyError};
 
+pub mod r3;
+
 /// Build the initial capability catalog reflecting documented R0–R6 statuses
 /// honestly (no unsupported feature claimed as available).
 pub fn default_capabilities() -> Vec<Capability> {
