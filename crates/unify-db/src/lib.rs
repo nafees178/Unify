@@ -189,6 +189,8 @@ impl Database {
             params![peer_id.as_bytes().as_slice()],
         )
         .map_err(|e| UnifyError::TransientIo(format!("revoke grants delete failed: {e}")))?;
+        tx.execute("DELETE FROM peer_routes WHERE peer_id = ?1", params![peer_id.as_bytes().as_slice()])
+            .map_err(|e| UnifyError::TransientIo(format!("revoke routes delete failed: {e}")))?;
         tx.execute(
             "DELETE FROM outbox WHERE peer_id = ?1",
             params![peer_id.as_bytes().as_slice()],
@@ -204,6 +206,23 @@ impl Database {
         tx.commit()
             .map_err(|e| UnifyError::TransientIo(format!("revoke commit failed: {e}")))?;
         Ok(GrantEpoch(new_epoch as u64))
+    }
+
+    /// Persist an encrypted, authenticated route hint for a paired installation.
+    pub fn save_authenticated_route(&self, peer_id: &PeerId, encrypted: &[u8], observed_at: i64, expires_at: i64) -> Result<(), UnifyError> {
+        self.conn.execute(
+            "INSERT INTO peer_routes(peer_id, route_id, transport, encrypted_endpoint, last_success, expiry) VALUES (?1, 'lan-tls', 'tcp-tls', ?2, ?3, ?4)
+             ON CONFLICT(peer_id, route_id) DO UPDATE SET encrypted_endpoint=excluded.encrypted_endpoint, last_success=excluded.last_success, expiry=excluded.expiry",
+            params![peer_id.as_bytes().as_slice(), encrypted, observed_at, expires_at],
+        ).map_err(|e| UnifyError::TransientIo(format!("save route hint: {e}")))?;
+        Ok(())
+    }
+
+    pub fn authenticated_route(&self, peer_id: &PeerId, now_ms: i64) -> Result<Option<Vec<u8>>, UnifyError> {
+        self.conn.query_row(
+            "SELECT encrypted_endpoint FROM peer_routes WHERE peer_id=?1 AND route_id='lan-tls' AND expiry>?2",
+            params![peer_id.as_bytes().as_slice(), now_ms], |r| r.get(0),
+        ).optional().map_err(|e| UnifyError::TransientIo(format!("load route hint: {e}")))
     }
 
     pub fn insert_grant(&self, grant: &GrantRecord) -> Result<(), UnifyError> {

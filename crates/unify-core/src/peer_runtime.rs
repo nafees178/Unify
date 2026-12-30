@@ -1,6 +1,7 @@
 use bytes::BytesMut;
 use chrono::Utc;
 use rand::RngCore;
+use ring::aead;
 use rustls::pki_types::ServerName;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -203,6 +204,41 @@ struct IncomingFile {
     total_bytes: u64,
 }
 
+const ROUTE_HINT_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
+fn route_key(identity: &LocalIdentity) -> Result<aead::LessSafeKey, UnifyError> {
+    let hkdf = hkdf::Hkdf::<Sha256>::new(Some(b"unify-route-at-rest-v1"), &identity.key_der);
+    let mut key = [0u8; 32];
+    hkdf.expand(b"encrypted peer route", &mut key).map_err(|_| UnifyError::TransientIo("route key derivation failed".into()))?;
+    let key = aead::UnboundKey::new(&aead::AES_256_GCM, &key).map_err(|_| UnifyError::TransientIo("route key initialization failed".into()))?;
+    Ok(aead::LessSafeKey::new(key))
+}
+
+fn save_route(st: &SharedState, peer_id: PeerId, address: &str, now: i64) -> Result<(), UnifyError> {
+    let endpoint = address.parse::<std::net::SocketAddr>().map_err(|_| UnifyError::InvalidArgument("route must be a socket address".into()))?;
+    if endpoint.ip().is_unspecified() || endpoint.ip().is_multicast() || endpoint.port() == 0 {
+        return Err(UnifyError::InvalidArgument("invalid route endpoint".into()));
+    }
+    let mut nonce = [0u8; 12];
+    rand::thread_rng().fill_bytes(&mut nonce);
+    let mut sealed = endpoint.to_string().into_bytes();
+    route_key(&st.identity)?.seal_in_place_append_tag(aead::Nonce::assume_unique_for_key(nonce), aead::Aad::from(peer_id.as_bytes()), &mut sealed)
+        .map_err(|_| UnifyError::TransientIo("route encryption failed".into()))?;
+    let mut encrypted = Vec::with_capacity(12 + sealed.len());
+    encrypted.extend_from_slice(&nonce);
+    encrypted.extend_from_slice(&sealed);
+    st.db.save_authenticated_route(&peer_id, &encrypted, now, now + ROUTE_HINT_TTL_MS)
+}
+
+fn load_route(identity: &LocalIdentity, peer_id: PeerId, encrypted: &[u8]) -> Option<String> {
+    let nonce: [u8; 12] = encrypted.get(..12)?.try_into().ok()?;
+    let mut sealed = encrypted.get(12..)?.to_vec();
+    let plain = route_key(identity).ok()?.open_in_place(aead::Nonce::assume_unique_for_key(nonce), aead::Aad::from(peer_id.as_bytes()), &mut sealed).ok()?;
+    let endpoint = std::str::from_utf8(plain).ok()?.parse::<std::net::SocketAddr>().ok()?;
+    if endpoint.ip().is_unspecified() || endpoint.ip().is_multicast() || endpoint.port() == 0 { return None; }
+    Some(endpoint.to_string())
+}
+
 struct SharedState {
     mode: AvailabilityMode,
     device_name: String,
@@ -214,6 +250,7 @@ struct SharedState {
     pins: PinStore,
     discovered: HashMap<String, DiscoveredPeer>,
     peer_endpoints: HashMap<PeerId, String>,
+    route_last_saved: HashMap<PeerId, i64>,
     connected_peers: HashMap<PeerId, i64>,
     pending_pairings: HashMap<String, PendingApproval>,
     incoming_files: HashMap<(PeerId, Vec<u8>), Arc<Mutex<Option<IncomingFile>>>>,
@@ -230,6 +267,7 @@ pub struct PeerRuntime {
     event_tx: broadcast::Sender<PeerEvent>,
     shutdown_tx: Arc<Mutex<Option<watch::Sender<bool>>>>,
     listener_task: Arc<Mutex<Option<JoinHandle<()>>>>,
+    heartbeat_task: Arc<Mutex<Option<JoinHandle<()>>>>,
     native_tx: mpsc::Sender<NativeActionRequest>,
     native_rx: Arc<Mutex<mpsc::Receiver<NativeActionRequest>>>,
     transfer_commit_lock: Arc<Mutex<()>>,
@@ -285,10 +323,18 @@ impl PeerRuntime {
         receive_dir: PathBuf,
     ) -> Result<Self, UnifyError> {
         let pins = PinStore::new();
+        let mut peer_endpoints = HashMap::new();
+        let mut route_last_saved = HashMap::new();
         // Reload all trusted peer certificate pins from persistent SQLite storage.
         for peer in db.list_trusted_peers()? {
             if !peer.public_key.is_empty() {
                 pins.allow_cert_der(&peer.public_key);
+                if let Some(encrypted) = db.authenticated_route(&peer.peer_id, Utc::now().timestamp_millis())? {
+                    if let Some(endpoint) = load_route(&identity, peer.peer_id, &encrypted) {
+                        peer_endpoints.insert(peer.peer_id, endpoint);
+                        route_last_saved.insert(peer.peer_id, Utc::now().timestamp_millis());
+                    }
+                }
             }
         }
         let (event_tx, _) = broadcast::channel(256);
@@ -304,7 +350,8 @@ impl PeerRuntime {
                 db,
                 pins,
                 discovered: HashMap::new(),
-                peer_endpoints: HashMap::new(),
+                peer_endpoints,
+                route_last_saved,
                 connected_peers: HashMap::new(),
                 pending_pairings: HashMap::new(),
                 incoming_files: HashMap::new(),
@@ -314,6 +361,7 @@ impl PeerRuntime {
             event_tx,
             shutdown_tx: Arc::new(Mutex::new(None)),
             listener_task: Arc::new(Mutex::new(None)),
+            heartbeat_task: Arc::new(Mutex::new(None)),
             native_tx,
             native_rx: Arc::new(Mutex::new(native_rx)),
             transfer_commit_lock: Arc::new(Mutex::new(())),
@@ -477,7 +525,12 @@ impl PeerRuntime {
         let server_cfg = build_tls_server_config(&identity, pins, true)?;
         let acceptor = TlsAcceptor::from(server_cfg);
         let (shut_tx, mut shut_rx) = watch::channel(false);
+        let heartbeat_shutdown = shut_tx.subscribe();
         *self.shutdown_tx.lock().unwrap() = Some(shut_tx);
+        let heartbeat_runtime = self.clone();
+        *self.heartbeat_task.lock().unwrap() = Some(tokio::spawn(async move {
+            heartbeat_runtime.run_heartbeats(heartbeat_shutdown).await;
+        }));
 
         let rt = self.clone();
         let handle = tokio::spawn(async move {
@@ -571,11 +624,48 @@ impl PeerRuntime {
         Ok(port)
     }
 
+    async fn run_heartbeats(&self, mut shutdown: watch::Receiver<bool>) {
+        let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + std::time::Duration::from_secs(3), std::time::Duration::from_secs(15));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                _ = shutdown.changed() => break,
+                _ = interval.tick() => {
+                    let peers = {
+                        let st = self.inner.lock().unwrap();
+                        if st.mode != AvailabilityMode::Available { continue; }
+                        st.db.list_trusted_peers().unwrap_or_default().into_iter().map(|p| p.peer_id).collect::<Vec<_>>()
+                    };
+                    for batch in peers.chunks(8) {
+                        let mut probes = tokio::task::JoinSet::new();
+                        for &peer_id in batch {
+                            let rt = self.clone();
+                            probes.spawn(async move {
+                                let started = Utc::now().timestamp_millis();
+                                let result = tokio::time::timeout(std::time::Duration::from_secs(8), rt.ping_peer(peer_id)).await;
+                                if !matches!(result, Ok(Ok(()))) {
+                                    let mut st = rt.inner.lock().unwrap();
+                                    if st.connected_peers.get(&peer_id).is_some_and(|seen| *seen <= started) {
+                                        st.connected_peers.remove(&peer_id);
+                                        let _ = rt.event_tx.send(PeerEvent::PeerDisconnected { peer_id: peer_id.to_hex() });
+                                    }
+                                }
+                            });
+                        }
+                        while probes.join_next().await.is_some() {}
+                    }
+                }
+            }
+        }
+    }
+
     /// Stop the listener cleanly and mark the runtime offline.
     pub async fn stop(&self) {
         if let Some(tx) = self.shutdown_tx.lock().unwrap().take() {
             let _ = tx.send(true);
         }
+        let heartbeat = self.heartbeat_task.lock().unwrap().take();
+        if let Some(task) = heartbeat { task.abort(); let _ = task.await; }
         let handle = self.listener_task.lock().unwrap().take();
         if let Some(h) = handle {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(2), h).await;
@@ -669,7 +759,7 @@ impl PeerRuntime {
             local_port: st.local_port,
             discovered_peers: st.discovered.values().filter(|peer| {
                 let addr = peer.host.parse::<std::net::IpAddr>().ok().map(|ip| std::net::SocketAddr::new(ip, peer.port).to_string());
-                Utc::now().timestamp_millis() - peer.last_seen_ms < 120_000 && !st.peer_endpoints.values().any(|endpoint| Some(endpoint) == addr.as_ref())
+                Utc::now().timestamp_millis() - peer.last_seen_ms < 120_000 && !st.peer_endpoints.iter().any(|(id, endpoint)| st.route_last_saved.contains_key(id) && Some(endpoint) == addr.as_ref())
             }).cloned().collect(),
             pending_pairings,
             trusted_peers,
@@ -712,11 +802,9 @@ impl PeerRuntime {
 
     /// Record/update a known reachable endpoint for a trusted peer (e.g. after IP change).
     pub fn set_peer_endpoint(&self, peer_id: PeerId, addr: impl Into<String>) {
-        self.inner
-            .lock()
-            .unwrap()
-            .peer_endpoints
-            .insert(peer_id, addr.into());
+        let mut st = self.inner.lock().unwrap();
+        st.route_last_saved.remove(&peer_id);
+        st.peer_endpoints.insert(peer_id, addr.into());
     }
 
     /// Revoke a trusted peer immediately: drop its TLS pin, increment grant epoch,
@@ -731,6 +819,7 @@ impl PeerRuntime {
         let _ = st.db.revoke_peer(peer_id)?;
         st.connected_peers.remove(peer_id);
         st.peer_endpoints.remove(peer_id);
+        st.route_last_saved.remove(peer_id);
         let _ = st.db.record_audit(
             Some(peer_id),
             "core.trust",
@@ -987,6 +1076,10 @@ impl PeerRuntime {
                 last_seen: Some(now),
             })?;
             if !addr.is_empty() {
+                match save_route(&st, remote_peer_id, addr, now) {
+                    Ok(()) => { st.route_last_saved.insert(remote_peer_id, now); },
+                    Err(error) => tracing::warn!(?error, "could not persist pairing route hint"),
+                }
                 st.peer_endpoints.insert(remote_peer_id, addr.to_string());
             }
             st.connected_peers.insert(remote_peer_id, now);
@@ -1536,11 +1629,13 @@ impl PeerRuntime {
                 _ => return Err(UnifyError::Untrusted("peer is not trusted".into())),
             };
             let mut candidates = Vec::new();
-            if let Some(addr) = st.peer_endpoints.get(&peer_id) {
-                candidates.push(addr.clone());
-            }
             let now = Utc::now().timestamp_millis();
-            for peer in st.discovered.values() {
+            if let Some(addr) = st.peer_endpoints.get(&peer_id) {
+                if !st.route_last_saved.get(&peer_id).is_some_and(|saved| now - saved > ROUTE_HINT_TTL_MS) { candidates.push(addr.clone()); }
+            }
+            let mut discoveries = st.discovered.values().collect::<Vec<_>>();
+            discoveries.sort_by_key(|p| std::cmp::Reverse(p.last_seen_ms));
+            for peer in discoveries.into_iter().take(16) {
                 if peer.protocol_major != PROTOCOL_MAJOR || now - peer.last_seen_ms > 120_000 {
                     continue;
                 }
@@ -1569,18 +1664,25 @@ impl PeerRuntime {
                 if !st.db.get_peer(&peer_id)?.is_some_and(|p| p.trust_state == TrustState::Trusted && p.public_key == expected_cert) {
                     return Err(UnifyError::Revoked("peer trust changed while connecting".into()));
                 }
+                let now = Utc::now().timestamp_millis();
+                let refresh = st.peer_endpoints.get(&peer_id) != Some(&addr) || !st.route_last_saved.get(&peer_id).is_some_and(|saved| now - saved < 3_600_000);
+                if refresh {
+                    match save_route(&st, peer_id, &addr, now) {
+                        Ok(()) => { st.route_last_saved.insert(peer_id, now); },
+                        Err(error) => tracing::warn!(?error, "could not persist authenticated route hint"),
+                    }
+                }
                 st.peer_endpoints.insert(peer_id, addr);
-                st.connected_peers.insert(peer_id, Utc::now().timestamp_millis());
                 return Ok(tls);
             }
         }
-        self.inner.lock().unwrap().connected_peers.remove(&peer_id);
         Err(UnifyError::Offline("no reachable endpoint authenticated as the requested peer".into()))
     }
 
     pub async fn ping_peer(&self, peer_id: PeerId) -> Result<(), UnifyError> {
         let local_id = self.local_peer_id();
         let mut tls = self.connect_trusted_peer(peer_id).await?;
+        let nonce: u64 = rand::random();
         let ping = v1::Envelope {
             protocol_major: PROTOCOL_MAJOR,
             protocol_minor: PROTOCOL_MINOR,
@@ -1589,21 +1691,29 @@ impl PeerRuntime {
             module_id: "core.transport".into(),
             message_kind: v1::MessageKind::Ping as i32,
             schema_version: 1,
-            payload: Some(v1::envelope::Payload::Ping(v1::Ping { nonce: 1 })),
+            payload: Some(v1::envelope::Payload::Ping(v1::Ping { nonce })),
             ..Default::default()
         };
         write_envelope(&mut tls, &ping, MAX_FRAME_BYTES).await?;
         let mut buf = BytesMut::new();
-        let resp = read_envelope(&mut tls, &mut buf, MAX_FRAME_BYTES).await?;
-        if resp.message_kind != v1::MessageKind::Pong as i32 {
-            return Err(UnifyError::InvalidArgument("expected Pong".into()));
+        let resp = tokio::time::timeout(std::time::Duration::from_secs(4), read_envelope(&mut tls, &mut buf, MAX_FRAME_BYTES)).await
+            .map_err(|_| UnifyError::Offline("heartbeat timed out".into()))??;
+        if resp.message_kind != v1::MessageKind::Pong as i32 || resp.protocol_major != PROTOCOL_MAJOR || resp.sender_id != peer_id.as_bytes() || resp.recipient_id != local_id.as_bytes() || !matches!(resp.payload, Some(v1::envelope::Payload::Pong(pong)) if pong.nonce == nonce) {
+            return Err(UnifyError::Untrusted("heartbeat response did not match authenticated peer".into()));
         }
-        self.inner
-            .lock()
-            .unwrap()
-            .connected_peers
-            .insert(peer_id, Utc::now().timestamp_millis());
+        self.mark_peer_reachable(peer_id);
         Ok(())
+    }
+
+    fn mark_peer_reachable(&self, peer_id: PeerId) {
+        let mut st = self.inner.lock().unwrap();
+        if st.mode == AvailabilityMode::Offline || !st.db.get_peer(&peer_id).ok().flatten().is_some_and(|peer| peer.trust_state == TrustState::Trusted) { return; }
+        let now = Utc::now().timestamp_millis();
+        let previous = st.connected_peers.insert(peer_id, now);
+        if previous.is_none_or(|seen| now - seen >= 45_000) {
+            let addr = st.peer_endpoints.get(&peer_id).cloned().unwrap_or_default();
+            let _ = self.event_tx.send(PeerEvent::PeerConnected { peer_id: peer_id.to_hex(), addr });
+        }
     }
 
     pub async fn send_note(&self, peer_id: PeerId, body: &str) -> Result<(), UnifyError> {
@@ -1632,6 +1742,7 @@ impl PeerRuntime {
         write_envelope(&mut tls, &env, MAX_FRAME_BYTES).await?;
         let mut buf = BytesMut::new();
         Self::read_operation_result(&mut tls, &mut buf, &env).await?;
+        self.mark_peer_reachable(peer_id);
         Ok(())
     }
 
@@ -1666,6 +1777,7 @@ impl PeerRuntime {
         write_envelope(&mut tls, &env, MAX_FRAME_BYTES).await?;
         let mut buf = BytesMut::new();
         Self::read_operation_result(&mut tls, &mut buf, &env).await?;
+        self.mark_peer_reachable(peer_id);
         Ok(())
     }
 
@@ -1696,6 +1808,7 @@ impl PeerRuntime {
         write_envelope(&mut tls, &env, MAX_FRAME_BYTES).await?;
         let mut buf = BytesMut::new();
         Self::read_operation_result(&mut tls, &mut buf, &env).await?;
+        self.mark_peer_reachable(peer_id);
         Ok(())
     }
 
@@ -1722,6 +1835,7 @@ impl PeerRuntime {
         write_envelope(&mut tls, &env, MAX_FRAME_BYTES).await?;
         let mut buf = BytesMut::new();
         Self::read_operation_result(&mut tls, &mut buf, &env).await?;
+        self.mark_peer_reachable(peer_id);
         Ok(())
     }
 
@@ -1824,6 +1938,7 @@ impl PeerRuntime {
         };
         write_envelope(&mut tls, &commit, MAX_FRAME_BYTES).await?;
         Self::read_operation_result(&mut tls, &mut buf, &commit).await?;
+        self.mark_peer_reachable(peer_id);
         Ok(total)
     }
 }

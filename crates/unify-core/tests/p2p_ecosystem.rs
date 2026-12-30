@@ -203,6 +203,15 @@ async fn persistent_peer_reconnects_after_restart_and_endpoint_change() {
     assert!(caps.contains(&"file_transfer".to_string()));
     assert!(!caps.contains(&"extended_display_host_experimental".to_string()));
 
+    // Route hints are stored encrypted and expire independently of trust.
+    let route_db = unify_db::Database::open(&phone_db).unwrap();
+    let now = chrono::Utc::now().timestamp_millis();
+    let encrypted = route_db.authenticated_route(&tablet_id, now).unwrap().unwrap();
+    let plain = format!("127.0.0.1:{tablet_port_1}");
+    assert!(!encrypted.windows(plain.len()).any(|bytes| bytes == plain.as_bytes()));
+    assert!(route_db.authenticated_route(&tablet_id, now + 8 * 24 * 60 * 60 * 1000).unwrap().is_none());
+    drop(route_db);
+
     // Restart BOTH devices; Tablet binds a DIFFERENT port (simulating IP/port change)
     phone.stop().await;
     tablet.stop().await;
@@ -211,6 +220,8 @@ async fn persistent_peer_reconnects_after_restart_and_endpoint_change() {
 
     let phone2 = PeerRuntime::open(&phone_db, "Phone", "phone", base.join("phone_rx")).unwrap();
     let tablet2 = PeerRuntime::open(&tablet_db, "Tablet", "tablet", base.join("tablet_rx")).unwrap();
+    assert_eq!(phone2.snapshot().trusted_peers[0].last_endpoint.as_deref(), Some(format!("127.0.0.1:{tablet_port_1}").as_str()));
+    assert!(!phone2.snapshot().trusted_peers[0].online);
     let _ = phone2.start("127.0.0.1:0").await.unwrap();
     let tablet_port_2 = tablet2.start("127.0.0.1:0").await.unwrap();
     assert_ne!(tablet_port_1, tablet_port_2);
@@ -225,11 +236,20 @@ async fn persistent_peer_reconnects_after_restart_and_endpoint_change() {
         last_seen_ms: chrono::Utc::now().timestamp_millis(),
         protocol_major: 1,
     });
+    tokio::time::timeout(Duration::from_secs(12), async {
+        loop {
+            let snapshot = phone2.snapshot();
+            if snapshot.trusted_peers[0].online && snapshot.trusted_peers[0].last_endpoint.as_deref() == Some(format!("127.0.0.1:{tablet_port_2}").as_str()) { break; }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await.expect("automatically authenticate discovered peer after restart");
     phone2.send_note(tablet_id, "survived restart and port change").await.unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(tablet2.list_notes(10).unwrap()[0].body, "survived restart and port change");
     assert!(phone2.snapshot().discovered_peers.is_empty());
 
+    phone2.revoke_peer(&tablet_id).unwrap();
+    assert!(unify_db::Database::open(&phone_db).unwrap().authenticated_route(&tablet_id, chrono::Utc::now().timestamp_millis()).unwrap().is_none());
     phone2.stop().await;
     tablet2.stop().await;
     let _ = fs::remove_dir_all(&base);
