@@ -486,4 +486,22 @@ mod tests {
             .unwrap());
         assert_eq!(db.get_peer(&peer_id).unwrap().unwrap().trust_state, TrustState::Revoked);
     }
+
+    #[test]
+    fn inbox_note_insert_list_with_id_and_delete() {
+        let db = Database::open_in_memory().unwrap();
+        let peer_id = PeerId([3u8; 32]);
+        let id = OperationId::new();
+        db.insert_inbox_note(&id, &peer_id, b"delete me", 1000, None).unwrap();
+
+        let rows = db.list_inbox_notes_with_ids(10).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].1, b"delete me");
+        let id_hex = rows[0].0.clone();
+
+        let deleted = db.delete_inbox_note(&id_hex).unwrap();
+        assert_eq!(deleted, 1);
+        assert!(db.list_inbox_notes_with_ids(10).unwrap().is_empty());
+        assert!(db.delete_inbox_note("not-valid-hex").is_err());
+    }
 }
