@@ -685,7 +685,7 @@ export function App() {
               <code>%LOCALAPPDATA%\Unify\received</code> using chunked SHA-256 staging and{" "}
               <code>KeepBoth</code> collision safety.
             </p>
-            <div style={{ marginBottom: 12 }}>
+            <div style={{ marginBottom: 12, display: "flex", alignItems: "center", gap: 8 }}>
               <button
                 type="button"
                 onClick={() => void handleToggleHost()}
@@ -693,7 +693,14 @@ export function App() {
               >
                 {hostRunning ? "Stop Receiving Host" : "Start Receiving Host"}
               </button>
-              <span style={{ marginLeft: 10, fontSize: 12, color: hostRunning ? "var(--ok)" : "var(--text-muted)" }}>
+              <button
+                type="button"
+                onClick={() => void agent.openReceivedFolder()}
+                style={{ padding: "8px 14px", borderRadius: 8, cursor: "pointer" }}
+              >
+                Open Received Folder
+              </button>
+              <span style={{ marginLeft: 4, fontSize: 12, color: hostRunning ? "var(--ok)" : "var(--text-muted)" }}>
                 {hostRunning ? "LISTENING on TLS 1.3" : "Host stopped"}
               </span>
             </div>

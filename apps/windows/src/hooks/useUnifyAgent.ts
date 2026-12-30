@@ -165,6 +165,12 @@ export function useUnifyAgent() {
     return invoke<boolean>("send_media_key", { command });
   };
 
+  const openReceivedFolder = async (): Promise<string | null> => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    return invoke<string>("open_received_folder");
+  };
+
   return {
     isTauri,
     status,
@@ -184,5 +190,6 @@ export function useUnifyAgent() {
     getLocalHealth,
     applyClipboardText,
     sendMediaKey,
+    openReceivedFolder,
   };
 }

@@ -187,6 +187,21 @@ fn run_one_way_sync(
 }
 
 #[tauri::command]
+fn open_received_folder() -> Result<String, String> {
+    let received_dir = default_data_dir().join("received");
+    std::fs::create_dir_all(&received_dir)
+        .map_err(|e| format!("create received dir failed: {e}"))?;
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("explorer.exe")
+            .arg(&received_dir)
+            .spawn()
+            .map_err(|e| format!("failed to open explorer: {e}"))?;
+    }
+    Ok(received_dir.display().to_string())
+}
+
+#[tauri::command]
 fn send_media_key(command: String) -> Result<bool, String> {
     #[cfg(target_os = "windows")]
     {
@@ -445,6 +460,7 @@ fn main() {
             list_trusted_peers,
             list_audit_events,
             revoke_peer,
+            open_received_folder,
             send_media_key,
             apply_clipboard_text,
             get_local_health,
