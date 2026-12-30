@@ -19,4 +19,4 @@ Early R0 foundation — repository scaffold initialized. No modules are released
 
 ## License
 
-Apache License 2.0 (see [LICENSE](LICENSE) and [NOTICE](NOTICE)). Third-party components retain their respective licenses.
+GNU General Public License v3.0 or later (`GPL-3.0-or-later`; see [LICENSE](LICENSE) and [NOTICE](NOTICE)). Anyone who modifies or builds upon Unify and distributes it must also share their complete corresponding source code under the same license. Third-party components retain their respective licenses.
