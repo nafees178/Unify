@@ -157,6 +157,14 @@ export function useUnifyAgent() {
     return invoke<boolean>("apply_clipboard_text", { text });
   };
 
+  const sendMediaKey = async (
+    command: "play_pause" | "next" | "prev" | "vol_up" | "vol_down" | "mute"
+  ): Promise<boolean | null> => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    return invoke<boolean>("send_media_key", { command });
+  };
+
   return {
     isTauri,
     status,
@@ -175,5 +183,6 @@ export function useUnifyAgent() {
     runOneWaySync,
     getLocalHealth,
     applyClipboardText,
+    sendMediaKey,
   };
 }

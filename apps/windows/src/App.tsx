@@ -728,6 +728,36 @@ export function App() {
           </section>
         )}
 
+        {current.id === "media" && (
+          <section className="card" aria-live="polite">
+            <h2 style={{ marginTop: 0, fontSize: 16 }}>Media Controls (M15 · Win32 SendInput)</h2>
+            <p style={{ fontSize: 13, color: "var(--text-muted)", marginTop: 0 }}>
+              Dispatches real Windows media and volume keys to the active player session.
+            </p>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              {(
+                [
+                  ["prev", "Previous"],
+                  ["play_pause", "Play / Pause"],
+                  ["next", "Next"],
+                  ["vol_down", "Vol −"],
+                  ["mute", "Mute"],
+                  ["vol_up", "Vol +"],
+                ] as const
+              ).map(([cmd, label]) => (
+                <button
+                  key={cmd}
+                  type="button"
+                  onClick={() => void agent.sendMediaKey(cmd)}
+                  style={{ padding: "8px 14px", borderRadius: 8, cursor: "pointer" }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+
         {current.id !== "dashboard" &&
           current.id !== "pair" &&
           current.id !== "clipboard" &&
@@ -735,7 +765,8 @@ export function App() {
           current.id !== "automations" &&
           current.id !== "notifications" &&
           current.id !== "settings" &&
-          current.id !== "transfers" && (
+          current.id !== "transfers" &&
+          current.id !== "media" && (
           <section className="card" aria-live="polite">
             <h2 style={{ marginTop: 0, fontSize: 16 }}>Local Agent Status</h2>
             <p style={{ marginBottom: 0, color: "var(--text-muted)" }}>

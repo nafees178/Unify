@@ -187,6 +187,50 @@ fn run_one_way_sync(
 }
 
 #[tauri::command]
+fn send_media_key(command: String) -> Result<bool, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let vk: u16 = match command.as_str() {
+            "play_pause" => 0xB3,
+            "next" => 0xB0,
+            "prev" => 0xB1,
+            "vol_up" => 0xAF,
+            "vol_down" => 0xAE,
+            "mute" => 0xAD,
+            _ => return Err(format!("unsupported media command: {command}")),
+        };
+        const INPUT_KEYBOARD: u32 = 1;
+        const KEYEVENTF_KEYUP: u32 = 0x0002;
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct KeybdInput { w_vk: u16, w_scan: u16, dw_flags: u32, time: u32, dw_extra_info: usize }
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct MouseInput { dx: i32, dy: i32, mouse_data: u32, dw_flags: u32, time: u32, dw_extra_info: usize }
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        union InputUnion { mi: MouseInput, ki: KeybdInput }
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct Input { input_type: u32, data: InputUnion }
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn SendInput(c_inputs: u32, p_inputs: *const Input, cb_size: i32) -> u32;
+        }
+        let inputs = [
+            Input { input_type: INPUT_KEYBOARD, data: InputUnion { ki: KeybdInput { w_vk: vk, w_scan: 0, dw_flags: 0, time: 0, dw_extra_info: 0 } } },
+            Input { input_type: INPUT_KEYBOARD, data: InputUnion { ki: KeybdInput { w_vk: vk, w_scan: 0, dw_flags: KEYEVENTF_KEYUP, time: 0, dw_extra_info: 0 } } },
+        ];
+        return Ok(unsafe { SendInput(2, inputs.as_ptr(), std::mem::size_of::<Input>() as i32) == 2 });
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = command;
+        Ok(false)
+    }
+}
+
+#[tauri::command]
 fn apply_clipboard_text(text: String) -> Result<bool, String> {
     #[cfg(target_os = "windows")]
     {
@@ -401,6 +445,7 @@ fn main() {
             list_trusted_peers,
             list_audit_events,
             revoke_peer,
+            send_media_key,
             apply_clipboard_text,
             get_local_health,
             get_host_status,
