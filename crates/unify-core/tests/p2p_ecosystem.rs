@@ -1,0 +1,112 @@
+use std::fs;
+use std::time::Duration;
+use unify_core::{AvailabilityMode, PairingDirection, PeerEvent, PeerRuntime};
+
+async fn wait_for_incoming_pairing(rx: &mut tokio::sync::broadcast::Receiver<PeerEvent>) -> (String, String) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(PeerEvent::PairingRequested { pairing }) = rx.recv().await {
+                if matches!(pairing.direction, PairingDirection::Incoming) {
+                    return (pairing.request_id, pairing.sas_code);
+                }
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for incoming pairing request")
+}
+
+#[tokio::test]
+async fn three_peer_symmetric_ecosystem_phone_tablet_without_pc() {
+    let base = std::env::temp_dir().join(format!("unify_p2p_eco_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let pc_dir = base.join("pc");
+    let phone_dir = base.join("phone");
+    let tablet_dir = base.join("tablet");
+
+    let pc = PeerRuntime::open_in_memory("Windows PC", "desktop", pc_dir.clone()).unwrap();
+    let phone = PeerRuntime::open_in_memory("Android Phone", "phone", phone_dir.clone()).unwrap();
+    let tablet = PeerRuntime::open_in_memory("Android Tablet", "tablet", tablet_dir.clone()).unwrap();
+
+    let pc_port = pc.start("127.0.0.1:0").await.unwrap();
+    let phone_port = phone.start("127.0.0.1:0").await.unwrap();
+    let tablet_port = tablet.start("127.0.0.1:0").await.unwrap();
+
+    assert_ne!(pc_port, 0);
+    assert_ne!(phone_port, 0);
+    assert_ne!(tablet_port, 0);
+
+    // 1. Phone discovers & pairs DIRECTLY with Tablet (PC is not involved at all).
+    let mut tablet_rx = tablet.subscribe();
+    let (phone_view, phone_pair_task) = phone
+        .request_pairing(format!("127.0.0.1:{tablet_port}"))
+        .await
+        .unwrap();
+    let (tablet_req_id, tablet_sas) = wait_for_incoming_pairing(&mut tablet_rx).await;
+    assert_eq!(phone_view.sas_code.len(), 6);
+    assert_eq!(phone_view.sas_code, tablet_sas, "both peers must display matching SAS code");
+
+    phone.accept_pairing(&phone_view.request_id).unwrap();
+    tablet.accept_pairing(&tablet_req_id).unwrap();
+    let paired_tablet_id = phone_pair_task.await.unwrap().unwrap();
+    assert_eq!(paired_tablet_id, tablet.local_peer_id());
+
+    // 2. Phone sends a note AND a file directly to Tablet.
+    phone.send_note(tablet.local_peer_id(), "hello tablet direct").await.unwrap();
+    let sample_file = base.join("direct.txt");
+    fs::write(&sample_file, b"direct phone to tablet payload").unwrap();
+    let sent_bytes = phone.send_file(tablet.local_peer_id(), &sample_file, "direct.txt").await.unwrap();
+    assert_eq!(sent_bytes, 30);
+
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let tablet_notes = tablet.list_notes(10).unwrap();
+    assert_eq!(tablet_notes.len(), 1);
+    assert_eq!(tablet_notes[0].body, "hello tablet direct");
+    assert_eq!(fs::read(tablet_dir.join("direct.txt")).unwrap(), b"direct phone to tablet payload");
+
+    // 3. Pair PC with Phone and Tablet simultaneously.
+    let mut pc_rx = pc.subscribe();
+    let (p_pc_view, p_pc_task) = phone.request_pairing(format!("127.0.0.1:{pc_port}")).await.unwrap();
+    let (pc_req_id, pc_sas) = wait_for_incoming_pairing(&mut pc_rx).await;
+    assert_eq!(p_pc_view.sas_code, pc_sas);
+    phone.accept_pairing(&p_pc_view.request_id).unwrap();
+    pc.accept_pairing(&pc_req_id).unwrap();
+    let _ = p_pc_task.await.unwrap().unwrap();
+
+    let (t_pc_view, t_pc_task) = tablet.request_pairing(format!("127.0.0.1:{pc_port}")).await.unwrap();
+    let (pc_req_id2, pc_sas2) = wait_for_incoming_pairing(&mut pc_rx).await;
+    assert_eq!(t_pc_view.sas_code, pc_sas2);
+    tablet.accept_pairing(&t_pc_view.request_id).unwrap();
+    pc.accept_pairing(&pc_req_id2).unwrap();
+    let _ = t_pc_task.await.unwrap().unwrap();
+
+    assert_eq!(pc.snapshot().trusted_peers.len(), 2);
+
+    // 4. Stop Windows PC completely — confirm Phone <-> Tablet continues working!
+    pc.stop().await;
+    assert_eq!(pc.availability(), AvailabilityMode::Offline);
+    tablet.set_peer_endpoint(phone.local_peer_id(), format!("127.0.0.1:{phone_port}"));
+    tablet.send_note(phone.local_peer_id(), "tablet reply while pc offline").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let phone_notes = phone.list_notes(10).unwrap();
+    assert_eq!(phone_notes[0].body, "tablet reply while pc offline");
+
+    // 5. Revoke Phone on Tablet — Phone's next message MUST be rejected immediately!
+    tablet.revoke_peer(&phone.local_peer_id()).unwrap();
+    let err = phone.send_note(tablet.local_peer_id(), "should be rejected").await;
+    assert!(err.is_err(), "revoked peer must not be able to send messages");
+
+    // 6. Reject a pairing request — no trust persisted.
+    let rogue = PeerRuntime::open_in_memory("Rogue Device", "phone", base.join("rogue")).unwrap();
+    let _ = rogue.start("127.0.0.1:0").await.unwrap();
+    let (r_view, r_task) = rogue.request_pairing(format!("127.0.0.1:{tablet_port}")).await.unwrap();
+    let (t_rogue_req, _) = wait_for_incoming_pairing(&mut tablet_rx).await;
+    rogue.accept_pairing(&r_view.request_id).unwrap();
+    tablet.reject_pairing(&t_rogue_req).unwrap();
+    assert!(r_task.await.unwrap().is_err());
+
+    phone.stop().await;
+    tablet.stop().await;
+    rogue.stop().await;
+    let _ = fs::remove_dir_all(&base);
+}

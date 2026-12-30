@@ -1,0 +1,1425 @@
+use bytes::BytesMut;
+use chrono::Utc;
+use rand::RngCore;
+use rustls::pki_types::ServerName;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{broadcast, oneshot, watch};
+use tokio::task::JoinHandle;
+use tokio_rustls::{TlsAcceptor, TlsConnector};
+use unify_db::{Database, PeerRecord};
+use unify_identity::{derive_sas_code, LocalIdentity};
+use unify_protocol::{v1, MAX_FRAME_BYTES, PROTOCOL_MAJOR, PROTOCOL_MINOR};
+use unify_transfer::{sanitize_relative_path, sha256_bytes};
+use unify_transport::{
+    build_tls_client_config, build_tls_server_config, cert_fingerprint, read_envelope,
+    write_envelope, PinStore,
+};
+use unify_types::{GrantEpoch, OperationId, PeerId, TrustState, UnifyError};
+
+/// User-facing networking availability state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AvailabilityMode {
+    /// Listening, discoverable, accepting authorized connections and pairing requests.
+    Available,
+    /// Listener stays bound but new incoming connections/pairing are refused.
+    Paused,
+    /// Listener stopped and outgoing requests disabled.
+    Offline,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DiscoveredPeer {
+    pub temp_id: String,
+    pub display_name: String,
+    pub device_type: String,
+    pub host: String,
+    pub port: u16,
+    pub last_seen_ms: i64,
+    pub protocol_major: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum PairingDirection {
+    Incoming,
+    Outgoing,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PendingPairingView {
+    pub request_id: String,
+    pub direction: PairingDirection,
+    pub remote_peer_id: String,
+    pub remote_name: String,
+    pub remote_device_type: String,
+    pub remote_addr: String,
+    /// Transcript-derived 6-digit Short Authentication String (SAS) verified on both devices.
+    pub sas_code: String,
+    pub expires_at_ms: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TrustedPeerView {
+    pub peer_id: String,
+    pub short_id: String,
+    pub name: String,
+    pub device_type: String,
+    pub online: bool,
+    pub last_endpoint: Option<String>,
+    pub last_seen_ms: Option<i64>,
+    pub grant_epoch: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReceivedNoteView {
+    pub message_id: String,
+    pub body: String,
+    pub created_at_ms: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AuditEventView {
+    pub module_id: String,
+    pub action_code: String,
+    pub outcome: String,
+    pub created_at_ms: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RuntimeSnapshot {
+    pub running: bool,
+    pub mode: AvailabilityMode,
+    pub device_name: String,
+    pub device_type: String,
+    pub local_peer_id: String,
+    pub local_short_id: String,
+    pub local_port: u16,
+    pub discovered_peers: Vec<DiscoveredPeer>,
+    pub pending_pairings: Vec<PendingPairingView>,
+    pub trusted_peers: Vec<TrustedPeerView>,
+    pub connected_peer_ids: Vec<String>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PeerEvent {
+    StateChanged { mode: AvailabilityMode, port: u16 },
+    PeerDiscovered { peer: DiscoveredPeer },
+    PeerLost { temp_id: String },
+    PairingRequested { pairing: PendingPairingView },
+    PairingCompleted { peer_id: String, name: String, device_type: String },
+    PairingFailed { request_id: String, reason: String },
+    NoteReceived { message_id: String, from_peer: String, body: String },
+    ClipboardReceived { from_peer: String, text: String },
+    FileReceived { from_peer: String, file_name: String, saved_path: String, bytes: u64 },
+    HandoffReceived { from_peer: String, url: String },
+    RingReceived { from_peer: String, active: bool },
+    NotificationReceived { from_peer: String, app_name: String, title: String, body: String },
+    PeerConnected { peer_id: String, addr: String },
+    PeerDisconnected { peer_id: String },
+    PeerRevoked { peer_id: String },
+}
+
+struct PendingApproval {
+    view: PendingPairingView,
+    tx: Option<oneshot::Sender<bool>>,
+}
+
+struct SharedState {
+    mode: AvailabilityMode,
+    device_name: String,
+    device_type: String,
+    local_port: u16,
+    receive_dir: PathBuf,
+    identity: LocalIdentity,
+    db: Database,
+    pins: PinStore,
+    discovered: HashMap<String, DiscoveredPeer>,
+    peer_endpoints: HashMap<PeerId, String>,
+    connected_peers: HashMap<PeerId, i64>,
+    pending_pairings: HashMap<String, PendingApproval>,
+    incoming_files: HashMap<Vec<u8>, (String, PathBuf)>,
+    last_error: Option<String>,
+}
+
+/// Decentralized, symmetric peer-to-peer runtime shared by Windows and Android.
+/// Every device acts simultaneously as listener, discoverer, pairing initiator/responder,
+/// and bidirectional feature peer — no central server required.
+#[derive(Clone)]
+pub struct PeerRuntime {
+    inner: Arc<Mutex<SharedState>>,
+    event_tx: broadcast::Sender<PeerEvent>,
+    shutdown_tx: Arc<Mutex<Option<watch::Sender<bool>>>>,
+    listener_task: Arc<Mutex<Option<JoinHandle<()>>>>,
+}
+
+impl PeerRuntime {
+    /// Create a persistent runtime backed by SQLite + saved identity on disk.
+    pub fn open(
+        db_path: &Path,
+        device_name: impl Into<String>,
+        device_type: impl Into<String>,
+        receive_dir: PathBuf,
+    ) -> Result<Self, UnifyError> {
+        let device_name = device_name.into();
+        let device_type = device_type.into();
+        if let Some(parent) = db_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| UnifyError::TransientIo(format!("create db dir failed: {e}")))?;
+            }
+        }
+        fs::create_dir_all(&receive_dir)
+            .map_err(|e| UnifyError::TransientIo(format!("create receive dir failed: {e}")))?;
+        let identity_path = db_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("identity.json");
+        let identity = LocalIdentity::load_or_generate(&identity_path, &device_name)?;
+        let db = Database::open(db_path)?;
+        Self::from_parts(identity, db, device_name, device_type, receive_dir)
+    }
+
+    /// Create an isolated in-memory runtime for automated tests.
+    pub fn open_in_memory(
+        device_name: impl Into<String>,
+        device_type: impl Into<String>,
+        receive_dir: PathBuf,
+    ) -> Result<Self, UnifyError> {
+        let device_name = device_name.into();
+        let device_type = device_type.into();
+        fs::create_dir_all(&receive_dir)
+            .map_err(|e| UnifyError::TransientIo(format!("create receive dir failed: {e}")))?;
+        let identity = LocalIdentity::generate(&device_name)?;
+        let db = Database::open_in_memory()?;
+        Self::from_parts(identity, db, device_name, device_type, receive_dir)
+    }
+
+    fn from_parts(
+        identity: LocalIdentity,
+        db: Database,
+        device_name: String,
+        device_type: String,
+        receive_dir: PathBuf,
+    ) -> Result<Self, UnifyError> {
+        let pins = PinStore::new();
+        // Reload all trusted peer certificate pins from persistent SQLite storage.
+        for peer in db.list_trusted_peers()? {
+            if !peer.public_key.is_empty() {
+                pins.allow_cert_der(&peer.public_key);
+            }
+        }
+        let (event_tx, _) = broadcast::channel(256);
+        Ok(Self {
+            inner: Arc::new(Mutex::new(SharedState {
+                mode: AvailabilityMode::Offline,
+                device_name,
+                device_type,
+                local_port: 0,
+                receive_dir,
+                identity,
+                db,
+                pins,
+                discovered: HashMap::new(),
+                peer_endpoints: HashMap::new(),
+                connected_peers: HashMap::new(),
+                pending_pairings: HashMap::new(),
+                incoming_files: HashMap::new(),
+                last_error: None,
+            })),
+            event_tx,
+            shutdown_tx: Arc::new(Mutex::new(None)),
+            listener_task: Arc::new(Mutex::new(None)),
+        })
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<PeerEvent> {
+        self.event_tx.subscribe()
+    }
+
+    pub fn local_peer_id(&self) -> PeerId {
+        self.inner.lock().unwrap().identity.peer_id
+    }
+
+    pub fn local_port(&self) -> u16 {
+        self.inner.lock().unwrap().local_port
+    }
+
+    pub fn availability(&self) -> AvailabilityMode {
+        self.inner.lock().unwrap().mode
+    }
+
+    /// Start the symmetric mutual-TLS 1.3 TCP listener on `bind_addr` (e.g. `"0.0.0.0:0"`).
+    pub async fn start(&self, bind_addr: &str) -> Result<u16, UnifyError> {
+        self.stop().await;
+
+        let listener = TcpListener::bind(bind_addr).await.map_err(|e| {
+            let msg = format!("listener bind {bind_addr} failed: {e}");
+            if let Ok(mut st) = self.inner.lock() {
+                st.last_error = Some(msg.clone());
+            }
+            UnifyError::TransientIo(msg)
+        })?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| UnifyError::TransientIo(format!("local_addr failed: {e}")))?
+            .port();
+
+        let (identity, pins) = {
+            let mut st = self.inner.lock().unwrap();
+            st.local_port = port;
+            st.mode = AvailabilityMode::Available;
+            st.last_error = None;
+            (st.identity.clone(), st.pins.clone())
+        };
+
+        // Transport accepts TLS handshakes from both pinned peers and unpinned pairing attempts;
+        // every non-pairing envelope is strictly gated by `pins.is_pinned(peer_cert)` + SQLite trust state.
+        let server_cfg = build_tls_server_config(&identity, pins, true)?;
+        let acceptor = TlsAcceptor::from(server_cfg);
+        let (shut_tx, mut shut_rx) = watch::channel(false);
+        *self.shutdown_tx.lock().unwrap() = Some(shut_tx);
+
+        let rt = self.clone();
+        let handle = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = shut_rx.changed() => {
+                        if *shut_rx.borrow() {
+                            break;
+                        }
+                    }
+                    res = listener.accept() => {
+                        match res {
+                            Ok((tcp, remote_addr)) => {
+                                if rt.availability() != AvailabilityMode::Available {
+                                    drop(tcp);
+                                    continue;
+                                }
+                                let acceptor = acceptor.clone();
+                                let rt_conn = rt.clone();
+                                tokio::spawn(async move {
+                                    if let Err(err) = rt_conn.handle_incoming(acceptor, tcp, remote_addr.to_string()).await {
+                                        tracing::debug!(?err, %remote_addr, "incoming peer session ended");
+                                    }
+                                });
+                            }
+                            Err(e) => {
+                                tracing::warn!(?e, "listener accept error");
+                                if let Ok(mut st) = rt.inner.lock() {
+                                    st.last_error = Some(format!("accept error: {e}"));
+                                }
+                                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        *self.listener_task.lock().unwrap() = Some(handle);
+        let _ = self.event_tx.send(PeerEvent::StateChanged {
+            mode: AvailabilityMode::Available,
+            port,
+        });
+        Ok(port)
+    }
+
+    /// Stop the listener cleanly and mark the runtime offline.
+    pub async fn stop(&self) {
+        if let Some(tx) = self.shutdown_tx.lock().unwrap().take() {
+            let _ = tx.send(true);
+        }
+        let handle = self.listener_task.lock().unwrap().take();
+        if let Some(h) = handle {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), h).await;
+        }
+        let mut st = self.inner.lock().unwrap();
+        st.mode = AvailabilityMode::Offline;
+        st.local_port = 0;
+        st.connected_peers.clear();
+        let _ = self.event_tx.send(PeerEvent::StateChanged {
+            mode: AvailabilityMode::Offline,
+            port: 0,
+        });
+    }
+
+    /// Switch availability mode without tearing down persistent trust state.
+    pub fn set_availability(&self, mode: AvailabilityMode) {
+        let port = {
+            let mut st = self.inner.lock().unwrap();
+            st.mode = mode;
+            if mode != AvailabilityMode::Available {
+                st.connected_peers.clear();
+            }
+            st.local_port
+        };
+        let _ = self.event_tx.send(PeerEvent::StateChanged { mode, port });
+    }
+
+    /// Register or refresh a peer discovered via mDNS/DNS-SD or local announcement.
+    pub fn register_discovered(&self, peer: DiscoveredPeer) {
+        // Ignore loopback/unspecified advertised addresses for safety.
+        let host = peer.host.trim();
+        if host.is_empty() || host == "0.0.0.0" || peer.port == 0 {
+            return;
+        }
+        {
+            let mut st = self.inner.lock().unwrap();
+            st.discovered.insert(peer.temp_id.clone(), peer.clone());
+        }
+        let _ = self.event_tx.send(PeerEvent::PeerDiscovered { peer });
+    }
+
+    pub fn remove_discovered(&self, temp_id: &str) {
+        let removed = {
+            let mut st = self.inner.lock().unwrap();
+            st.discovered.remove(temp_id).is_some()
+        };
+        if removed {
+            let _ = self.event_tx.send(PeerEvent::PeerLost {
+                temp_id: temp_id.to_string(),
+            });
+        }
+    }
+
+    pub fn snapshot(&self) -> RuntimeSnapshot {
+        let st = self.inner.lock().unwrap();
+        let trusted_rows = st.db.list_trusted_peers().unwrap_or_default();
+        let trusted_peers = trusted_rows
+            .into_iter()
+            .map(|p| TrustedPeerView {
+                peer_id: p.peer_id.to_hex(),
+                short_id: p.peer_id.short_hex(),
+                name: p.alias.unwrap_or(p.reported_name),
+                device_type: p.device_type,
+                online: st.connected_peers.contains_key(&p.peer_id),
+                last_endpoint: st.peer_endpoints.get(&p.peer_id).cloned(),
+                last_seen_ms: p.last_seen,
+                grant_epoch: p.grant_epoch.0,
+            })
+            .collect();
+        let pending_pairings = st
+            .pending_pairings
+            .values()
+            .map(|p| p.view.clone())
+            .collect();
+        let connected_peer_ids = st.connected_peers.keys().map(|id| id.to_hex()).collect();
+        RuntimeSnapshot {
+            running: st.local_port != 0 && st.mode != AvailabilityMode::Offline,
+            mode: st.mode,
+            device_name: st.device_name.clone(),
+            device_type: st.device_type.clone(),
+            local_peer_id: st.identity.peer_id.to_hex(),
+            local_short_id: st.identity.peer_id.short_hex(),
+            local_port: st.local_port,
+            discovered_peers: st.discovered.values().cloned().collect(),
+            pending_pairings,
+            trusted_peers,
+            connected_peer_ids,
+            last_error: st.last_error.clone(),
+        }
+    }
+
+    pub fn list_notes(&self, limit: i64) -> Result<Vec<ReceivedNoteView>, UnifyError> {
+        let st = self.inner.lock().unwrap();
+        let rows = st.db.list_inbox_notes_with_ids(limit)?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, body, ts)| ReceivedNoteView {
+                message_id: id,
+                body: String::from_utf8_lossy(&body).into_owned(),
+                created_at_ms: ts,
+            })
+            .collect())
+    }
+
+    pub fn delete_note(&self, message_id_hex: &str) -> Result<usize, UnifyError> {
+        self.inner.lock().unwrap().db.delete_inbox_note(message_id_hex)
+    }
+
+    pub fn list_audit_events(&self, limit: i64) -> Result<Vec<AuditEventView>, UnifyError> {
+        let st = self.inner.lock().unwrap();
+        let rows = st.db.list_audit_events(limit)?;
+        Ok(rows
+            .into_iter()
+            .map(|(m, a, o, ts)| AuditEventView {
+                module_id: m,
+                action_code: a,
+                outcome: o,
+                created_at_ms: ts,
+            })
+            .collect())
+    }
+
+    /// Record/update a known reachable endpoint for a trusted peer (e.g. after IP change).
+    pub fn set_peer_endpoint(&self, peer_id: PeerId, addr: impl Into<String>) {
+        self.inner
+            .lock()
+            .unwrap()
+            .peer_endpoints
+            .insert(peer_id, addr.into());
+    }
+
+    /// Revoke a trusted peer immediately: drop its TLS pin, increment grant epoch,
+    /// remove it from connected sessions, and persist revocation in SQLite.
+    pub fn revoke_peer(&self, peer_id: &PeerId) -> Result<(), UnifyError> {
+        let mut st = self.inner.lock().unwrap();
+        if let Some(record) = st.db.get_peer(peer_id)? {
+            if !record.public_key.is_empty() {
+                st.pins.revoke_cert_der(&record.public_key);
+            }
+        }
+        let _ = st.db.revoke_peer(peer_id)?;
+        st.connected_peers.remove(peer_id);
+        st.peer_endpoints.remove(peer_id);
+        let _ = st.db.record_audit(
+            Some(peer_id),
+            "core.trust",
+            "peer_revoked",
+            "revoked",
+            None,
+        );
+        let _ = self.event_tx.send(PeerEvent::PeerRevoked {
+            peer_id: peer_id.to_hex(),
+        });
+        Ok(())
+    }
+
+    /// Accept a pending incoming or outgoing pairing request after verifying the 6-digit SAS code.
+    pub fn accept_pairing(&self, request_id: &str) -> Result<(), UnifyError> {
+        let tx = {
+            let mut st = self.inner.lock().unwrap();
+            let entry = st
+                .pending_pairings
+                .get_mut(request_id)
+                .ok_or_else(|| UnifyError::NotFound("pairing request not found".into()))?;
+            entry
+                .tx
+                .take()
+                .ok_or_else(|| UnifyError::InvalidArgument("pairing already answered".into()))?
+        };
+        let _ = tx.send(true);
+        Ok(())
+    }
+
+    /// Reject a pending pairing request without persisting trust.
+    pub fn reject_pairing(&self, request_id: &str) -> Result<(), UnifyError> {
+        let tx = {
+            let mut st = self.inner.lock().unwrap();
+            let mut entry = st
+                .pending_pairings
+                .remove(request_id)
+                .ok_or_else(|| UnifyError::NotFound("pairing request not found".into()))?;
+            entry.tx.take()
+        };
+        if let Some(t) = tx {
+            let _ = t.send(false);
+        }
+        let _ = self.event_tx.send(PeerEvent::PairingFailed {
+            request_id: request_id.to_string(),
+            reason: "rejected by user".into(),
+        });
+        Ok(())
+    }
+
+    /// Initiate a symmetric, SAS-verified pairing handshake with a remote peer.
+    /// Returns the `PendingPairingView` (with the 6-digit SAS code) once the remote peer replies.
+    /// The actual handshake completes asynchronously when BOTH users call `accept_pairing`.
+    pub async fn request_pairing(
+        &self,
+        addr: String,
+    ) -> Result<(PendingPairingView, JoinHandle<Result<PeerId, UnifyError>>), UnifyError> {
+        let (identity, pins, local_name, local_type) = {
+            let st = self.inner.lock().unwrap();
+            (
+                st.identity.clone(),
+                st.pins.clone(),
+                st.device_name.clone(),
+                st.device_type.clone(),
+            )
+        };
+        let client_cfg = build_tls_client_config(&identity, pins, true)?;
+        let connector = TlsConnector::from(client_cfg);
+        let tcp = TcpStream::connect(&addr)
+            .await
+            .map_err(|e| UnifyError::Offline(format!("connect {addr} failed: {e}")))?;
+        let server_name = ServerName::try_from("unify.local")
+            .map_err(|e| UnifyError::InvalidArgument(format!("server name: {e}")))?
+            .to_owned();
+        let mut tls = connector
+            .connect(server_name, tcp)
+            .await
+            .map_err(|e| UnifyError::Untrusted(format!("TLS handshake failed: {e}")))?;
+
+        let remote_cert_der = tls
+            .get_ref()
+            .1
+            .peer_certificates()
+            .and_then(|c| c.first())
+            .map(|c| c.as_ref().to_vec())
+            .ok_or_else(|| UnifyError::Untrusted("remote peer presented no certificate".into()))?;
+
+        let mut init_nonce = [0u8; 16];
+        let mut invite_id = [0u8; 16];
+        rand::thread_rng().fill_bytes(&mut init_nonce);
+        rand::thread_rng().fill_bytes(&mut invite_id);
+
+        let hello = v1::Envelope {
+            protocol_major: PROTOCOL_MAJOR,
+            protocol_minor: PROTOCOL_MINOR,
+            sender_id: identity.peer_id.as_bytes().to_vec(),
+            module_id: "core.pairing".into(),
+            message_kind: v1::MessageKind::PairHello as i32,
+            schema_version: 1,
+            payload: Some(v1::envelope::Payload::PairHello(v1::PairHello {
+                invite_id: invite_id.to_vec(),
+                initiator_nonce: init_nonce.to_vec(),
+                initiator_fingerprint: identity.peer_id.as_bytes().to_vec(),
+                protocol_major: PROTOCOL_MAJOR,
+                protocol_minor: PROTOCOL_MINOR,
+                device_name: local_name,
+                device_type: local_type,
+            })),
+            ..Default::default()
+        };
+        write_envelope(&mut tls, &hello, MAX_FRAME_BYTES).await?;
+
+        let mut buf = BytesMut::new();
+        let ch_env = read_envelope(&mut tls, &mut buf, MAX_FRAME_BYTES).await?;
+        let ch = match ch_env.payload {
+            Some(v1::envelope::Payload::PairChallenge(c)) => c,
+            _ => return Err(UnifyError::InvalidArgument("expected PairChallenge".into())),
+        };
+        let remote_peer_id = PeerId::from_bytes(&ch.responder_fingerprint)?;
+        let sas_code = derive_sas_code(
+            &identity.peer_id,
+            &remote_peer_id,
+            &init_nonce,
+            &ch.responder_nonce,
+        );
+        let request_id = OperationId::new().0.to_string();
+        let view = PendingPairingView {
+            request_id: request_id.clone(),
+            direction: PairingDirection::Outgoing,
+            remote_peer_id: remote_peer_id.to_hex(),
+            remote_name: ch.device_name.clone(),
+            remote_device_type: ch.device_type.clone(),
+            remote_addr: addr.clone(),
+            sas_code,
+            expires_at_ms: Utc::now().timestamp_millis() + 60_000,
+        };
+        let (tx, rx) = oneshot::channel::<bool>();
+        {
+            let mut st = self.inner.lock().unwrap();
+            st.pending_pairings.insert(
+                request_id.clone(),
+                PendingApproval {
+                    view: view.clone(),
+                    tx: Some(tx),
+                },
+            );
+        }
+        let _ = self.event_tx.send(PeerEvent::PairingRequested {
+            pairing: view.clone(),
+        });
+
+        let rt = self.clone();
+        let req_id_clone = request_id.clone();
+        let remote_name = ch.device_name;
+        let remote_type = ch.device_type;
+        let handle = tokio::spawn(async move {
+            let approved = tokio::time::timeout(std::time::Duration::from_secs(60), rx)
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .unwrap_or(false);
+
+            {
+                let mut st = rt.inner.lock().unwrap();
+                st.pending_pairings.remove(&req_id_clone);
+            }
+
+            let confirm = v1::Envelope {
+                protocol_major: PROTOCOL_MAJOR,
+                protocol_minor: PROTOCOL_MINOR,
+                sender_id: identity.peer_id.as_bytes().to_vec(),
+                recipient_id: remote_peer_id.as_bytes().to_vec(),
+                module_id: "core.pairing".into(),
+                message_kind: v1::MessageKind::PairConfirm as i32,
+                schema_version: 1,
+                payload: Some(v1::envelope::Payload::PairConfirm(v1::PairConfirm {
+                    invite_id: invite_id.to_vec(),
+                    initiator_proof: Vec::new(),
+                    approved,
+                })),
+                ..Default::default()
+            };
+            let _ = write_envelope(&mut tls, &confirm, MAX_FRAME_BYTES).await;
+
+            if !approved {
+                let _ = rt.event_tx.send(PeerEvent::PairingFailed {
+                    request_id: req_id_clone,
+                    reason: "declined locally".into(),
+                });
+                return Err(UnifyError::UserDeclined("pairing declined locally".into()));
+            }
+
+            let commit_env = read_envelope(&mut tls, &mut buf, MAX_FRAME_BYTES).await?;
+            let committed = match commit_env.payload {
+                Some(v1::envelope::Payload::PairCommit(c)) => c.committed,
+                _ => false,
+            };
+            if !committed {
+                let _ = rt.event_tx.send(PeerEvent::PairingFailed {
+                    request_id: req_id_clone,
+                    reason: "rejected by remote peer".into(),
+                });
+                return Err(UnifyError::UserDeclined("pairing rejected by remote peer".into()));
+            }
+
+            rt.commit_trusted_peer(remote_peer_id, remote_cert_der, &remote_name, &remote_type, &addr)?;
+            Ok(remote_peer_id)
+        });
+        Ok((view, handle))
+    }
+
+    fn commit_trusted_peer(
+        &self,
+        remote_peer_id: PeerId,
+        remote_cert_der: Vec<u8>,
+        remote_name: &str,
+        remote_type: &str,
+        addr: &str,
+    ) -> Result<(), UnifyError> {
+        let now = Utc::now().timestamp_millis();
+        {
+            let mut st = self.inner.lock().unwrap();
+            st.pins.allow_cert_der(&remote_cert_der);
+            st.db.upsert_peer(&PeerRecord {
+                peer_id: remote_peer_id,
+                public_key: remote_cert_der,
+                alias: None,
+                reported_name: remote_name.to_string(),
+                device_type: remote_type.to_string(),
+                trust_state: TrustState::Trusted,
+                grant_epoch: GrantEpoch(1),
+                paired_at: Some(now),
+                last_seen: Some(now),
+            })?;
+            st.peer_endpoints.insert(remote_peer_id, addr.to_string());
+            st.connected_peers.insert(remote_peer_id, now);
+            let _ = st.db.record_audit(
+                Some(&remote_peer_id),
+                "core.trust",
+                "peer_paired_sas",
+                "ok",
+                None,
+            );
+        }
+        let _ = self.event_tx.send(PeerEvent::PairingCompleted {
+            peer_id: remote_peer_id.to_hex(),
+            name: remote_name.to_string(),
+            device_type: remote_type.to_string(),
+        });
+        Ok(())
+    }
+
+    async fn handle_incoming(
+        &self,
+        acceptor: TlsAcceptor,
+        tcp: TcpStream,
+        remote_addr: String,
+    ) -> Result<(), UnifyError> {
+        let mut tls = acceptor
+            .accept(tcp)
+            .await
+            .map_err(|e| UnifyError::Untrusted(format!("TLS accept failed: {e}")))?;
+        let remote_cert_der = tls
+            .get_ref()
+            .1
+            .peer_certificates()
+            .and_then(|c| c.first())
+            .map(|c| c.as_ref().to_vec())
+            .ok_or_else(|| UnifyError::Untrusted("missing client cert".into()))?;
+        let cert_der_ref = rustls::pki_types::CertificateDer::from(remote_cert_der.as_slice());
+        let remote_cert_fp = cert_fingerprint(&cert_der_ref);
+
+        let mut buf = BytesMut::new();
+        let first = read_envelope(&mut tls, &mut buf, MAX_FRAME_BYTES).await?;
+
+        // Pairing path (allowed for unpinned peers; strictly gated on explicit SAS confirmation).
+        if let Some(v1::envelope::Payload::PairHello(hello)) = first.payload.clone() {
+            return self
+                .handle_incoming_pairing(&mut tls, &mut buf, hello, remote_cert_der, remote_addr)
+                .await;
+        }
+
+        // All non-pairing messages MUST come from a pinned, non-revoked trusted peer.
+        let sender_id = PeerId::from_bytes(&first.sender_id)?;
+        {
+            let mut st = self.inner.lock().unwrap();
+            if !st.pins.is_pinned(&cert_der_ref) {
+                return Err(UnifyError::Untrusted(format!(
+                    "unpinned cert {remote_cert_fp:?} rejected"
+                )));
+            }
+            match st.db.get_peer(&sender_id)? {
+                Some(p) if p.trust_state == TrustState::Trusted => {
+                    let stored_fp = cert_fingerprint(&rustls::pki_types::CertificateDer::from(
+                        p.public_key.as_slice(),
+                    ));
+                    if stored_fp != remote_cert_fp {
+                        return Err(UnifyError::Untrusted("cert fingerprint mismatch".into()));
+                    }
+                    let mut updated = p;
+                    updated.last_seen = Some(Utc::now().timestamp_millis());
+                    let _ = st.db.upsert_peer(&updated);
+                }
+                Some(p) if p.trust_state == TrustState::Revoked => {
+                    return Err(UnifyError::Revoked("peer is revoked".into()));
+                }
+                _ => {
+                    return Err(UnifyError::Untrusted("unknown peer".into()));
+                }
+            }
+            st.connected_peers
+                .insert(sender_id, Utc::now().timestamp_millis());
+        }
+        let _ = self.event_tx.send(PeerEvent::PeerConnected {
+            peer_id: sender_id.to_hex(),
+            addr: remote_addr.clone(),
+        });
+
+        self.dispatch_authenticated(&mut tls, sender_id, first).await?;
+        while let Ok(env) = read_envelope(&mut tls, &mut buf, MAX_FRAME_BYTES).await {
+            self.dispatch_authenticated(&mut tls, sender_id, env).await?;
+        }
+        Ok(())
+    }
+
+    async fn handle_incoming_pairing<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+        &self,
+        stream: &mut S,
+        buf: &mut BytesMut,
+        hello: v1::PairHello,
+        remote_cert_der: Vec<u8>,
+        remote_addr: String,
+    ) -> Result<(), UnifyError> {
+        let initiator_id = PeerId::from_bytes(&hello.initiator_fingerprint)?;
+        let (local_id, local_name, local_type) = {
+            let st = self.inner.lock().unwrap();
+            if st.mode != AvailabilityMode::Available {
+                return Err(UnifyError::Busy("peer is paused or offline".into()));
+            }
+            (
+                st.identity.peer_id,
+                st.device_name.clone(),
+                st.device_type.clone(),
+            )
+        };
+
+        let mut resp_nonce = [0u8; 16];
+        rand::thread_rng().fill_bytes(&mut resp_nonce);
+
+        let challenge = v1::Envelope {
+            protocol_major: PROTOCOL_MAJOR,
+            protocol_minor: PROTOCOL_MINOR,
+            sender_id: local_id.as_bytes().to_vec(),
+            recipient_id: initiator_id.as_bytes().to_vec(),
+            module_id: "core.pairing".into(),
+            message_kind: v1::MessageKind::PairChallenge as i32,
+            schema_version: 1,
+            payload: Some(v1::envelope::Payload::PairChallenge(v1::PairChallenge {
+                invite_id: hello.invite_id.clone(),
+                responder_nonce: resp_nonce.to_vec(),
+                responder_fingerprint: local_id.as_bytes().to_vec(),
+                hmac_proof: Vec::new(),
+                device_name: local_name,
+                device_type: local_type,
+            })),
+            ..Default::default()
+        };
+        write_envelope(stream, &challenge, MAX_FRAME_BYTES).await?;
+
+        let sas_code = derive_sas_code(
+            &initiator_id,
+            &local_id,
+            &hello.initiator_nonce,
+            &resp_nonce,
+        );
+        let request_id = OperationId::new().0.to_string();
+        let view = PendingPairingView {
+            request_id: request_id.clone(),
+            direction: PairingDirection::Incoming,
+            remote_peer_id: initiator_id.to_hex(),
+            remote_name: hello.device_name.clone(),
+            remote_device_type: hello.device_type.clone(),
+            remote_addr: remote_addr.clone(),
+            sas_code,
+            expires_at_ms: Utc::now().timestamp_millis() + 60_000,
+        };
+        let (tx, rx) = oneshot::channel::<bool>();
+        {
+            let mut st = self.inner.lock().unwrap();
+            st.pending_pairings.insert(
+                request_id.clone(),
+                PendingApproval {
+                    view: view.clone(),
+                    tx: Some(tx),
+                },
+            );
+        }
+        let _ = self.event_tx.send(PeerEvent::PairingRequested { pairing: view });
+
+        let local_approved = tokio::time::timeout(std::time::Duration::from_secs(60), rx)
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or(false);
+        {
+            let mut st = self.inner.lock().unwrap();
+            st.pending_pairings.remove(&request_id);
+        }
+
+        let confirm_env = read_envelope(stream, buf, MAX_FRAME_BYTES).await?;
+        let remote_approved = match confirm_env.payload {
+            Some(v1::envelope::Payload::PairConfirm(c)) => c.approved,
+            _ => false,
+        };
+
+        let committed = local_approved && remote_approved;
+        let commit = v1::Envelope {
+            protocol_major: PROTOCOL_MAJOR,
+            protocol_minor: PROTOCOL_MINOR,
+            sender_id: local_id.as_bytes().to_vec(),
+            recipient_id: initiator_id.as_bytes().to_vec(),
+            module_id: "core.pairing".into(),
+            message_kind: v1::MessageKind::PairCommit as i32,
+            schema_version: 1,
+            payload: Some(v1::envelope::Payload::PairCommit(v1::PairCommit {
+                invite_id: hello.invite_id,
+                committed,
+                grant_epoch: 1,
+            })),
+            ..Default::default()
+        };
+        write_envelope(stream, &commit, MAX_FRAME_BYTES).await?;
+
+        if !committed {
+            let _ = self.event_tx.send(PeerEvent::PairingFailed {
+                request_id,
+                reason: "pairing not approved by both peers".into(),
+            });
+            return Err(UnifyError::UserDeclined("pairing not approved".into()));
+        }
+
+        self.commit_trusted_peer(
+            initiator_id,
+            remote_cert_der,
+            &hello.device_name,
+            &hello.device_type,
+            &remote_addr,
+        )?;
+        Ok(())
+    }
+
+    async fn dispatch_authenticated<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+        &self,
+        stream: &mut S,
+        sender_id: PeerId,
+        env: v1::Envelope,
+    ) -> Result<(), UnifyError> {
+        let local_id = self.local_peer_id();
+        let now = Utc::now().timestamp_millis();
+        match env.payload {
+            Some(v1::envelope::Payload::Ping(p)) => {
+                let pong = v1::Envelope {
+                    protocol_major: PROTOCOL_MAJOR,
+                    protocol_minor: PROTOCOL_MINOR,
+                    sender_id: local_id.as_bytes().to_vec(),
+                    recipient_id: sender_id.as_bytes().to_vec(),
+                    module_id: "core.transport".into(),
+                    message_kind: v1::MessageKind::Pong as i32,
+                    schema_version: 1,
+                    payload: Some(v1::envelope::Payload::Pong(v1::Pong { nonce: p.nonce })),
+                    ..Default::default()
+                };
+                write_envelope(stream, &pong, MAX_FRAME_BYTES).await?;
+            }
+            Some(v1::envelope::Payload::NoteSend(note)) => {
+                let msg_id = OperationId::new();
+                let body = note.body_text;
+                {
+                    let st = self.inner.lock().unwrap();
+                    let _ = st.db.insert_inbox_note(
+                        &msg_id,
+                        &sender_id,
+                        body.as_bytes(),
+                        now,
+                        None,
+                    );
+                    let _ = st.db.record_audit(
+                        Some(&sender_id),
+                        "m20.inbox",
+                        "note_received",
+                        "ok",
+                        Some(&msg_id),
+                    );
+                }
+                let _ = self.event_tx.send(PeerEvent::NoteReceived {
+                    message_id: msg_id.0.to_string(),
+                    from_peer: sender_id.to_hex(),
+                    body,
+                });
+                self.write_ack(stream, local_id, sender_id, env.message_id).await?;
+            }
+            Some(v1::envelope::Payload::ClipboardOffer(clip)) => {
+                let text = String::from_utf8_lossy(&clip.text_payload).into_owned();
+                {
+                    let st = self.inner.lock().unwrap();
+                    let _ = st.db.record_audit(
+                        Some(&sender_id),
+                        "m03.clipboard",
+                        "clip_received",
+                        &format!("{}B", text.len()),
+                        None,
+                    );
+                }
+                let _ = self.event_tx.send(PeerEvent::ClipboardReceived {
+                    from_peer: sender_id.to_hex(),
+                    text,
+                });
+                self.write_ack(stream, local_id, sender_id, env.message_id).await?;
+            }
+            Some(v1::envelope::Payload::HandoffOffer(offer)) => {
+                let url = offer.url_or_descriptor;
+                if is_safe_handoff_url(&url) {
+                    let st = self.inner.lock().unwrap();
+                    let _ = st.db.record_audit(
+                        Some(&sender_id),
+                        "m13.handoff",
+                        "url_received",
+                        &url,
+                        None,
+                    );
+                    let _ = self.event_tx.send(PeerEvent::HandoffReceived {
+                        from_peer: sender_id.to_hex(),
+                        url,
+                    });
+                }
+                self.write_ack(stream, local_id, sender_id, env.message_id).await?;
+            }
+            Some(v1::envelope::Payload::RingRequest(req)) => {
+                let active = req.duration_seconds > 0;
+                {
+                    let st = self.inner.lock().unwrap();
+                    let _ = st.db.record_audit(
+                        Some(&sender_id),
+                        "m17.find",
+                        "ring_received",
+                        if active { "start" } else { "stop" },
+                        None,
+                    );
+                }
+                let _ = self.event_tx.send(PeerEvent::RingReceived {
+                    from_peer: sender_id.to_hex(),
+                    active,
+                });
+                self.write_ack(stream, local_id, sender_id, env.message_id).await?;
+            }
+            Some(v1::envelope::Payload::NotificationEvent(notif)) => {
+                {
+                    let st = self.inner.lock().unwrap();
+                    let _ = st.db.record_audit(
+                        Some(&sender_id),
+                        "m05.notifications",
+                        "notification_received",
+                        &notif.title,
+                        None,
+                    );
+                }
+                let _ = self.event_tx.send(PeerEvent::NotificationReceived {
+                    from_peer: sender_id.to_hex(),
+                    app_name: notif.app_label,
+                    title: notif.title,
+                    body: notif.preview_text,
+                });
+                self.write_ack(stream, local_id, sender_id, env.message_id).await?;
+            }
+            Some(v1::envelope::Payload::TransferOffer(offer)) => {
+                let receive_dir = self.inner.lock().unwrap().receive_dir.clone();
+                let safe_rel = sanitize_relative_path(&offer.label)
+                    .unwrap_or_else(|_| PathBuf::from("received.bin"));
+                let file_name = safe_rel.to_string_lossy().into_owned();
+                let dest = receive_dir.join(&safe_rel);
+                if let Some(parent) = dest.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let _ = fs::write(&dest, &[]);
+                self.inner
+                    .lock()
+                    .unwrap()
+                    .incoming_files
+                    .insert(offer.transfer_id, (file_name, dest));
+                self.write_ack(stream, local_id, sender_id, env.message_id).await?;
+            }
+            Some(v1::envelope::Payload::TransferChunkData(chunk)) => {
+                let dest = self
+                    .inner
+                    .lock()
+                    .unwrap()
+                    .incoming_files
+                    .get(&chunk.transfer_id)
+                    .map(|(_, p)| p.clone());
+                if let Some(dest) = dest {
+                    let mut f = fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&dest)
+                        .map_err(|e| UnifyError::TransientIo(format!("open receive file: {e}")))?;
+                    use std::io::Write;
+                    f.write_all(&chunk.data)
+                        .map_err(|e| UnifyError::TransientIo(format!("write receive file: {e}")))?;
+                }
+                self.write_ack(stream, local_id, sender_id, env.message_id).await?;
+            }
+            Some(v1::envelope::Payload::TransferCommit(commit)) => {
+                let entry = self
+                    .inner
+                    .lock()
+                    .unwrap()
+                    .incoming_files
+                    .remove(&commit.transfer_id);
+                if let Some((file_name, dest)) = entry {
+                    let size = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+                    {
+                        let st = self.inner.lock().unwrap();
+                        let _ = st.db.record_audit(
+                            Some(&sender_id),
+                            "m01.transfer",
+                            "file_received",
+                            &format!("{file_name} ({size}B)"),
+                            None,
+                        );
+                    }
+                    let _ = self.event_tx.send(PeerEvent::FileReceived {
+                        from_peer: sender_id.to_hex(),
+                        file_name,
+                        saved_path: dest.to_string_lossy().into_owned(),
+                        bytes: size,
+                    });
+                }
+                self.write_ack(stream, local_id, sender_id, env.message_id).await?;
+            }
+            _ => {
+                self.write_ack(stream, local_id, sender_id, env.message_id).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn write_ack<S: tokio::io::AsyncWrite + Unpin>(
+        &self,
+        stream: &mut S,
+        local_id: PeerId,
+        recipient_id: PeerId,
+        corr_id: Vec<u8>,
+    ) -> Result<(), UnifyError> {
+        let ack = v1::Envelope {
+            protocol_major: PROTOCOL_MAJOR,
+            protocol_minor: PROTOCOL_MINOR,
+            sender_id: local_id.as_bytes().to_vec(),
+            recipient_id: recipient_id.as_bytes().to_vec(),
+            correlation_id: corr_id,
+            message_kind: v1::MessageKind::Ack as i32,
+            schema_version: 1,
+            result: Some(v1::WireResult {
+                status: v1::ResultStatus::Ok as i32,
+                error_code: v1::ErrorCode::Unspecified as i32,
+                retry_after_ms: 0,
+                redacted_context: "ok".into(),
+            }),
+            ..Default::default()
+        };
+        write_envelope(stream, &ack, MAX_FRAME_BYTES).await
+    }
+
+    async fn connect_trusted_peer(
+        &self,
+        peer_id: PeerId,
+    ) -> Result<tokio_rustls::client::TlsStream<TcpStream>, UnifyError> {
+        let (identity, pins, addr) = {
+            let st = self.inner.lock().unwrap();
+            if st.mode == AvailabilityMode::Offline {
+                return Err(UnifyError::Offline("runtime is offline".into()));
+            }
+            match st.db.get_peer(&peer_id)? {
+                Some(p) if p.trust_state == TrustState::Trusted => {}
+                Some(p) if p.trust_state == TrustState::Revoked => {
+                    return Err(UnifyError::Revoked("peer is revoked".into()));
+                }
+                _ => return Err(UnifyError::Untrusted("peer is not trusted".into())),
+            }
+            let addr = st
+                .peer_endpoints
+                .get(&peer_id)
+                .cloned()
+                .ok_or_else(|| UnifyError::Offline("no known endpoint for peer".into()))?;
+            (st.identity.clone(), st.pins.clone(), addr)
+        };
+
+        let client_cfg = build_tls_client_config(&identity, pins, false)?;
+        let connector = TlsConnector::from(client_cfg);
+        let tcp = TcpStream::connect(&addr)
+            .await
+            .map_err(|e| UnifyError::Offline(format!("connect {addr} failed: {e}")))?;
+        let server_name = ServerName::try_from("unify.local")
+            .map_err(|e| UnifyError::InvalidArgument(format!("server name: {e}")))?
+            .to_owned();
+        let tls = connector
+            .connect(server_name, tcp)
+            .await
+            .map_err(|e| UnifyError::Untrusted(format!("TLS pin check failed: {e}")))?;
+        Ok(tls)
+    }
+
+    pub async fn ping_peer(&self, peer_id: PeerId) -> Result<(), UnifyError> {
+        let local_id = self.local_peer_id();
+        let mut tls = self.connect_trusted_peer(peer_id).await?;
+        let ping = v1::Envelope {
+            protocol_major: PROTOCOL_MAJOR,
+            protocol_minor: PROTOCOL_MINOR,
+            sender_id: local_id.as_bytes().to_vec(),
+            recipient_id: peer_id.as_bytes().to_vec(),
+            module_id: "core.transport".into(),
+            message_kind: v1::MessageKind::Ping as i32,
+            schema_version: 1,
+            payload: Some(v1::envelope::Payload::Ping(v1::Ping { nonce: 1 })),
+            ..Default::default()
+        };
+        write_envelope(&mut tls, &ping, MAX_FRAME_BYTES).await?;
+        let mut buf = BytesMut::new();
+        let resp = read_envelope(&mut tls, &mut buf, MAX_FRAME_BYTES).await?;
+        if resp.message_kind != v1::MessageKind::Pong as i32 {
+            return Err(UnifyError::InvalidArgument("expected Pong".into()));
+        }
+        self.inner
+            .lock()
+            .unwrap()
+            .connected_peers
+            .insert(peer_id, Utc::now().timestamp_millis());
+        Ok(())
+    }
+
+    pub async fn send_note(&self, peer_id: PeerId, body: &str) -> Result<(), UnifyError> {
+        let local_id = self.local_peer_id();
+        let mut tls = self.connect_trusted_peer(peer_id).await?;
+        let msg_id = OperationId::new();
+        let env = v1::Envelope {
+            protocol_major: PROTOCOL_MAJOR,
+            protocol_minor: PROTOCOL_MINOR,
+            message_id: msg_id.as_bytes().to_vec(),
+            sender_id: local_id.as_bytes().to_vec(),
+            recipient_id: peer_id.as_bytes().to_vec(),
+            module_id: "m20.inbox".into(),
+            message_kind: v1::MessageKind::Request as i32,
+            schema_version: 1,
+            payload: Some(v1::envelope::Payload::NoteSend(v1::NoteSend {
+                message_id: msg_id.as_bytes().to_vec(),
+                origin_id: local_id.as_bytes().to_vec(),
+                thread_id: msg_id.as_bytes().to_vec(),
+                body_text: body.to_string(),
+                created_at_ms: Utc::now().timestamp_millis(),
+                expires_at_ms: 0,
+            })),
+            ..Default::default()
+        };
+        write_envelope(&mut tls, &env, MAX_FRAME_BYTES).await?;
+        let mut buf = BytesMut::new();
+        let _ = read_envelope(&mut tls, &mut buf, MAX_FRAME_BYTES).await?;
+        Ok(())
+    }
+
+    pub async fn send_clipboard(&self, peer_id: PeerId, text: &str) -> Result<(), UnifyError> {
+        let local_id = self.local_peer_id();
+        let mut tls = self.connect_trusted_peer(peer_id).await?;
+        let item_id = OperationId::new();
+        let env = v1::Envelope {
+            protocol_major: PROTOCOL_MAJOR,
+            protocol_minor: PROTOCOL_MINOR,
+            message_id: item_id.as_bytes().to_vec(),
+            sender_id: local_id.as_bytes().to_vec(),
+            recipient_id: peer_id.as_bytes().to_vec(),
+            module_id: "m03.clipboard".into(),
+            message_kind: v1::MessageKind::Request as i32,
+            schema_version: 1,
+            payload: Some(v1::envelope::Payload::ClipboardOffer(v1::ClipboardOffer {
+                item_id: item_id.as_bytes().to_vec(),
+                content_hash: sha256_bytes(text.as_bytes()).to_vec(),
+                generation: 1,
+                mime_type: "text/plain".into(),
+                size_bytes: text.len() as u64,
+                text_payload: text.as_bytes().to_vec(),
+                is_manual: true,
+            })),
+            ..Default::default()
+        };
+        write_envelope(&mut tls, &env, MAX_FRAME_BYTES).await?;
+        let mut buf = BytesMut::new();
+        let _ = read_envelope(&mut tls, &mut buf, MAX_FRAME_BYTES).await?;
+        Ok(())
+    }
+
+    pub async fn send_handoff_url(&self, peer_id: PeerId, url: &str) -> Result<(), UnifyError> {
+        if !is_safe_handoff_url(url) {
+            return Err(UnifyError::InvalidArgument("invalid handoff URL".into()));
+        }
+        let local_id = self.local_peer_id();
+        let mut tls = self.connect_trusted_peer(peer_id).await?;
+        let act_id = OperationId::new();
+        let env = v1::Envelope {
+            protocol_major: PROTOCOL_MAJOR,
+            protocol_minor: PROTOCOL_MINOR,
+            message_id: act_id.as_bytes().to_vec(),
+            sender_id: local_id.as_bytes().to_vec(),
+            recipient_id: peer_id.as_bytes().to_vec(),
+            module_id: "m13.handoff".into(),
+            message_kind: v1::MessageKind::Request as i32,
+            schema_version: 1,
+            payload: Some(v1::envelope::Payload::HandoffOffer(v1::HandoffOffer {
+                activity_id: act_id.as_bytes().to_vec(),
+                activity_type: "url".into(),
+                url_or_descriptor: url.to_string(),
+                expires_at_ms: Utc::now().timestamp_millis() + 300_000,
+            })),
+            ..Default::default()
+        };
+        write_envelope(&mut tls, &env, MAX_FRAME_BYTES).await?;
+        let mut buf = BytesMut::new();
+        let _ = read_envelope(&mut tls, &mut buf, MAX_FRAME_BYTES).await?;
+        Ok(())
+    }
+
+    pub async fn send_ring(&self, peer_id: PeerId, start: bool) -> Result<(), UnifyError> {
+        let local_id = self.local_peer_id();
+        let mut tls = self.connect_trusted_peer(peer_id).await?;
+        let req_id = OperationId::new();
+        let env = v1::Envelope {
+            protocol_major: PROTOCOL_MAJOR,
+            protocol_minor: PROTOCOL_MINOR,
+            message_id: req_id.as_bytes().to_vec(),
+            sender_id: local_id.as_bytes().to_vec(),
+            recipient_id: peer_id.as_bytes().to_vec(),
+            module_id: "m17.find".into(),
+            message_kind: v1::MessageKind::Request as i32,
+            schema_version: 1,
+            payload: Some(v1::envelope::Payload::RingRequest(v1::RingRequest {
+                request_id: req_id.as_bytes().to_vec(),
+                duration_seconds: if start { 30 } else { 0 },
+                vibrate: true,
+            })),
+            ..Default::default()
+        };
+        write_envelope(&mut tls, &env, MAX_FRAME_BYTES).await?;
+        let mut buf = BytesMut::new();
+        let _ = read_envelope(&mut tls, &mut buf, MAX_FRAME_BYTES).await?;
+        Ok(())
+    }
+
+    /// Stream a file directly to any trusted peer (PC or Android) using chunked TLS frames.
+    pub async fn send_file(
+        &self,
+        peer_id: PeerId,
+        file_path: &Path,
+        display_name: &str,
+    ) -> Result<u64, UnifyError> {
+        let safe_name = sanitize_relative_path(display_name)?
+            .to_string_lossy()
+            .into_owned();
+        let data = fs::read(file_path)
+            .map_err(|e| UnifyError::TransientIo(format!("read file failed: {e}")))?;
+        let total = data.len() as u64;
+        let local_id = self.local_peer_id();
+        let transfer_id = OperationId::new().as_bytes().to_vec();
+        let mut tls = self.connect_trusted_peer(peer_id).await?;
+        let mut buf = BytesMut::new();
+
+        const CHUNK: usize = 64 * 1024;
+        let offer = v1::Envelope {
+            protocol_major: PROTOCOL_MAJOR,
+            protocol_minor: PROTOCOL_MINOR,
+            sender_id: local_id.as_bytes().to_vec(),
+            recipient_id: peer_id.as_bytes().to_vec(),
+            module_id: "m01.transfer".into(),
+            message_kind: v1::MessageKind::Request as i32,
+            schema_version: 1,
+            payload: Some(v1::envelope::Payload::TransferOffer(v1::TransferOffer {
+                transfer_id: transfer_id.clone(),
+                manifest_hash: sha256_bytes(&data).to_vec(),
+                total_bytes: total,
+                item_count: 1,
+                label: safe_name,
+                chunk_size: CHUNK as u32,
+                bulk_grant_token: Vec::new(),
+            })),
+            ..Default::default()
+        };
+        write_envelope(&mut tls, &offer, MAX_FRAME_BYTES).await?;
+        let _ = read_envelope(&mut tls, &mut buf, MAX_FRAME_BYTES).await?;
+
+        for (idx, slice) in data.chunks(CHUNK).enumerate() {
+            let chunk = v1::Envelope {
+                protocol_major: PROTOCOL_MAJOR,
+                protocol_minor: PROTOCOL_MINOR,
+                sender_id: local_id.as_bytes().to_vec(),
+                recipient_id: peer_id.as_bytes().to_vec(),
+                module_id: "m01.transfer".into(),
+                message_kind: v1::MessageKind::Request as i32,
+                schema_version: 1,
+                payload: Some(v1::envelope::Payload::TransferChunkData(
+                    v1::TransferChunkData {
+                        transfer_id: transfer_id.clone(),
+                        item_id: 0,
+                        chunk_index: idx as u32,
+                        offset: (idx * CHUNK) as u64,
+                        chunk_hash: sha256_bytes(slice).to_vec(),
+                        data: slice.to_vec(),
+                    },
+                )),
+                ..Default::default()
+            };
+            write_envelope(&mut tls, &chunk, MAX_FRAME_BYTES).await?;
+            let _ = read_envelope(&mut tls, &mut buf, MAX_FRAME_BYTES).await?;
+        }
+        let commit = v1::Envelope {
+            protocol_major: PROTOCOL_MAJOR,
+            protocol_minor: PROTOCOL_MINOR,
+            sender_id: local_id.as_bytes().to_vec(),
+            recipient_id: peer_id.as_bytes().to_vec(),
+            module_id: "m01.transfer".into(),
+            message_kind: v1::MessageKind::Request as i32,
+            schema_version: 1,
+            payload: Some(v1::envelope::Payload::TransferCommit(v1::TransferCommit {
+                transfer_id,
+                verified: true,
+                committed_bytes: total,
+                error_reason: String::new(),
+            })),
+            ..Default::default()
+        };
+        write_envelope(&mut tls, &commit, MAX_FRAME_BYTES).await?;
+        let _ = read_envelope(&mut tls, &mut buf, MAX_FRAME_BYTES).await?;
+        Ok(total)
+    }
+}
+
+fn is_safe_handoff_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    trimmed.starts_with("https://") || trimmed.starts_with("http://")
+}

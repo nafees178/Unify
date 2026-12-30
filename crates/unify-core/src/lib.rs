@@ -6,6 +6,12 @@ use unify_features::default_capabilities;
 use unify_identity::LocalIdentity;
 use unify_types::{Capability, CoreEvent, UnifyError};
 
+pub mod peer_runtime;
+pub use peer_runtime::{
+    AuditEventView, AvailabilityMode, DiscoveredPeer, PairingDirection, PeerEvent, PeerRuntime,
+    PendingPairingView, ReceivedNoteView, RuntimeSnapshot, TrustedPeerView,
+};
+
 /// Central in-process orchestrator owning identity, DB, and typed EventBus (§3.3).
 pub struct UnifyCore {
     pub identity: LocalIdentity,
