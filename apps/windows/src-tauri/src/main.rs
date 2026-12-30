@@ -180,6 +180,42 @@ fn run_one_way_sync(
 }
 
 #[tauri::command]
+fn get_local_health() -> serde_json::Value {
+    #[cfg(target_os = "windows")]
+    {
+        #[repr(C)]
+        struct SystemPowerStatus {
+            ac_line_status: u8,
+            battery_flag: u8,
+            battery_life_percent: u8,
+            system_status_flag: u8,
+            battery_life_time: u32,
+            battery_full_life_time: u32,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetSystemPowerStatus(lp_system_power_status: *mut SystemPowerStatus) -> i32;
+        }
+        let mut sps = SystemPowerStatus {
+            ac_line_status: 255,
+            battery_flag: 0,
+            battery_life_percent: 255,
+            system_status_flag: 0,
+            battery_life_time: 0,
+            battery_full_life_time: 0,
+        };
+        if unsafe { GetSystemPowerStatus(&mut sps) } != 0 && sps.battery_life_percent <= 100 {
+            return serde_json::json!({
+                "available": true,
+                "battery_percent": sps.battery_life_percent,
+                "charging": sps.ac_line_status == 1,
+            });
+        }
+    }
+    serde_json::json!({ "available": false })
+}
+
+#[tauri::command]
 fn get_host_status(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
     let mut guard = state
         .host_proc
@@ -304,6 +340,7 @@ fn main() {
             list_trusted_peers,
             list_audit_events,
             revoke_peer,
+            get_local_health,
             get_host_status,
             start_host_agent,
             stop_host_agent,

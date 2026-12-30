@@ -134,6 +134,16 @@ export function useUnifyAgent() {
     return invoke("run_one_way_sync", { srcDir, dstDir });
   };
 
+  const getLocalHealth = async (): Promise<{
+    available: boolean;
+    battery_percent?: number;
+    charging?: boolean;
+  } | null> => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    return invoke("get_local_health");
+  };
+
   return {
     isTauri,
     status,
@@ -149,5 +159,6 @@ export function useUnifyAgent() {
     stopHostAgent,
     listAuditEvents,
     runOneWaySync,
+    getLocalHealth,
   };
 }

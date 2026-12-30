@@ -45,6 +45,7 @@ export function App() {
   const [syncSrc, setSyncSrc] = useState("");
   const [syncDst, setSyncDst] = useState("");
   const [syncResult, setSyncResult] = useState<string | null>(null);
+  const [localBattery, setLocalBattery] = useState<string | null>(null);
   const [notes, setNotes] = useState<NoteEntry[]>(() => {
     try {
       const saved = localStorage.getItem(NOTES_STORAGE_KEY);
@@ -92,6 +93,10 @@ export function App() {
       }).catch(() => {});
       agent.listAuditEvents().then((evts) => {
         if (evts) setAuditEvents(evts);
+      }).catch(() => {});
+      agent.getLocalHealth().then((h) => {
+        if (!h || !h.available) return;
+        setLocalBattery(`${h.battery_percent}%${h.charging ? " (charging)" : ""}`);
       }).catch(() => {});
     };
     loadNotesAndHost();
@@ -298,6 +303,7 @@ export function App() {
               {agent.status && (
                 <span style={{ fontWeight: 400, fontSize: 12, color: "var(--ok)", marginLeft: 10 }}>
                   Live Tauri Core · Peer {agent.status.peer_id_short} · DB v{agent.status.schema_version}
+                  {localBattery ? ` · Battery ${localBattery}` : ""}
                 </span>
               )}
             </h2>
