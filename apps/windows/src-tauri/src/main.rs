@@ -126,6 +126,32 @@ fn main() {
         .manage(AppState {
             core: Mutex::new(core),
         })
+        .setup(|app| {
+            use tauri::menu::{Menu, MenuItem};
+            use tauri::tray::TrayIconBuilder;
+            use tauri::Manager;
+
+            let show_i = MenuItem::with_id(app, "show", "Show Unify", true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "quit", "Quit Unify", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_i, &quit_i])?;
+            let _tray = TrayIconBuilder::new()
+                .menu(&menu)
+                .tooltip("Unify — Local-first Ecosystem")
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                    "quit" => {
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .build(app)?;
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             get_agent_status,
             list_capabilities,
