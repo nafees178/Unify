@@ -165,6 +165,7 @@ class UnifyPeerService : Service() {
                         displayName = deviceName,
                         deviceType = deviceType,
                         port = port,
+                        shortId = JSONObject(startJson).getString("short_id"),
                         onError = { _lastError.value = it },
                     )
                     discovery.startDiscovery(
@@ -199,7 +200,9 @@ class UnifyPeerService : Service() {
                 }
                 pollJob?.cancel()
                 pollJob = serviceScope.launch {
+                    var cycles = 0
                     while (isActive) {
+                        if (cycles++ % 20 == 0) discovery.refreshKnownPeers()
                         refreshSnapshot()
                         delay(1500)
                     }
