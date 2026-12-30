@@ -12,7 +12,7 @@ Resume strictly from the actual repository state on `origin/main` (`https://gith
 3. **Git convention:**
    - Commit and push frequently to `origin main` strictly as `Nafees Ansari <70885999+nafees178@users.noreply.github.com>` — no AI co-author trailers.
 4. **Next actionable engineering tasks:**
-   - Run `cargo check` / `tauri build` for `apps/windows/src-tauri` (supply generated PNG/ICO app icons and wire `@tauri-apps/api` commands into `apps/windows/src/App.tsx`).
-   - Add live Windows native adapters (`AddClipboardFormatListener`, native toast, `SendInput`, GSMTC, `ReadDirectoryChangesW`).
-   - Add Android live `MediaStore` gallery enumeration (`M07`), `CameraX` scanner/camera (`M10`/`M19`), `AudioRecord` mic (`M11`), and `MediaSessionManager` (`M15`).
-   - Acquire/build pinned `libwebrtc` binary and integrate into `native/windows/media-broker/` and Android.
+   - Render `list_audit_events` in the Windows desktop UI (Notifications / Health / Activity feed) and add a one-click copy button for the generated invite JSON.
+   - Link/bridge `native/windows/win-adapters/` (`clipboard_win.cpp`, `SendInput`, `fs_watcher.cpp`) into `unify-win-agent` via FFI/C ABI so incoming `M03` clips, `M14` input, and `M18` lock trigger real Windows actions.
+   - Add Android QR scanner for pairing invites and live CameraX preview/capture for `M10`/`M19`.
+   - External/hardware items (track explicitly, never fake): WDK compilation & WHCP/HLK driver signing (`IddCx`/`SysVAD`/`VHF`), pinned `libwebrtc` binary acquisition & integration, physical multi-device LAN validation (`L6` per `docs/validation/PHYSICAL_DEVICE_TESTING.md`), and release signing keys.

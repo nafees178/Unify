@@ -108,6 +108,23 @@ fn list_trusted_peers(state: State<'_, AppState>) -> Result<Vec<serde_json::Valu
 }
 
 #[tauri::command]
+fn list_audit_events(state: State<'_, AppState>) -> Result<Vec<serde_json::Value>, String> {
+    let core = state.core.lock().map_err(|_| "state lock poisoned".to_string())?;
+    let rows = core.db.list_audit_events(100).map_err(|e| e.to_string())?;
+    Ok(rows
+        .into_iter()
+        .map(|(module_id, action_code, outcome, created_at_ms)| {
+            serde_json::json!({
+                "module_id": module_id,
+                "action_code": action_code,
+                "outcome": outcome,
+                "created_at_ms": created_at_ms,
+            })
+        })
+        .collect())
+}
+
+#[tauri::command]
 fn revoke_peer(state: State<'_, AppState>, peer_id_hex: String) -> Result<u64, String> {
     let bytes = hex::decode(peer_id_hex.trim()).map_err(|e| format!("invalid hex peer_id: {e}"))?;
     let peer_id = unify_types::PeerId::from_bytes(&bytes).map_err(|e| e.to_string())?;
@@ -261,6 +278,7 @@ fn main() {
             check_handoff_url,
             generate_pairing_invite,
             list_trusted_peers,
+            list_audit_events,
             revoke_peer,
             get_host_status,
             start_host_agent,

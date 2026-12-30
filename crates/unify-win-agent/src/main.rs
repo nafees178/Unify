@@ -257,8 +257,26 @@ async fn run_tls_host(
                         let text = String::from_utf8_lossy(&clip.text_payload);
                         if !clip.is_manual && looks_sensitive(&text) {
                             println!("[M03 CLIP] suppressed sensitive content");
+                            if let Ok(agent_core) = UnifyCore::init_at_path(&default_db_path(), "Unify Windows Host") {
+                                let _ = agent_core.db.record_audit(
+                                    Some(&outcome.remote_peer_id),
+                                    "m03.clipboard",
+                                    "clip_suppressed_sensitive",
+                                    "filtered",
+                                    None,
+                                );
+                            }
                         } else {
                             println!("[M03 CLIP] ({} bytes) {}", clip.size_bytes, text);
+                            if let Ok(agent_core) = UnifyCore::init_at_path(&default_db_path(), "Unify Windows Host") {
+                                let _ = agent_core.db.record_audit(
+                                    Some(&outcome.remote_peer_id),
+                                    "m03.clipboard",
+                                    "clip_received",
+                                    "ok",
+                                    None,
+                                );
+                            }
                         }
                     }
                     Some(v1::envelope::Payload::TransferOffer(offer)) => {
@@ -323,6 +341,24 @@ async fn run_tls_host(
                             println!("[M05 NOTIF REMOVED] {}", notif.app_label);
                         } else {
                             println!("[M05 NOTIF] {} — {}", notif.app_label, notif.title);
+                            if let Ok(agent_core) = UnifyCore::init_at_path(&default_db_path(), "Unify Windows Host") {
+                                let summary = format!("[M05 {}] {} — {}", notif.app_label, notif.title, notif.preview_text);
+                                let msg_id = unify_types::OperationId::new();
+                                let _ = agent_core.db.insert_inbox_note(
+                                    &msg_id,
+                                    &outcome.remote_peer_id,
+                                    summary.as_bytes(),
+                                    Utc::now().timestamp_millis(),
+                                    Some(Utc::now().timestamp_millis() + 24 * 3_600_000),
+                                );
+                                let _ = agent_core.db.record_audit(
+                                    Some(&outcome.remote_peer_id),
+                                    "m05.notifications",
+                                    "notification_received",
+                                    "ok",
+                                    None,
+                                );
+                            }
                         }
                     }
                     Some(v1::envelope::Payload::HealthSnapshot(health)) => {
@@ -332,17 +368,62 @@ async fn run_tls_host(
                             "unknown".into()
                         };
                         println!("[M16 HEALTH] online={} battery={bat} route={}", health.online, health.route_label);
+                        if let Ok(agent_core) = UnifyCore::init_at_path(&default_db_path(), "Unify Windows Host") {
+                            let _ = agent_core.db.record_audit(
+                                Some(&outcome.remote_peer_id),
+                                "m16.health",
+                                &format!("battery_{}", health.battery_percent),
+                                "ok",
+                                None,
+                            );
+                        }
                     }
                     Some(v1::envelope::Payload::HandoffOffer(handoff)) => {
                         if unify_features::is_safe_handoff_url(&handoff.url_or_descriptor) {
                             println!("[M13 HANDOFF] safe {} offer: {}", handoff.activity_type, handoff.url_or_descriptor);
+                            if let Ok(agent_core) = UnifyCore::init_at_path(&default_db_path(), "Unify Windows Host") {
+                                let summary = format!("[M13 Handoff] {}", handoff.url_or_descriptor);
+                                let msg_id = unify_types::OperationId::new();
+                                let _ = agent_core.db.insert_inbox_note(
+                                    &msg_id,
+                                    &outcome.remote_peer_id,
+                                    summary.as_bytes(),
+                                    Utc::now().timestamp_millis(),
+                                    Some(handoff.expires_at_ms),
+                                );
+                                let _ = agent_core.db.record_audit(
+                                    Some(&outcome.remote_peer_id),
+                                    "m13.handoff",
+                                    "handoff_received",
+                                    "ok",
+                                    None,
+                                );
+                            }
                         } else {
                             eprintln!("[M13 HANDOFF] rejected unsafe URL scheme");
+                            if let Ok(agent_core) = UnifyCore::init_at_path(&default_db_path(), "Unify Windows Host") {
+                                let _ = agent_core.db.record_audit(
+                                    Some(&outcome.remote_peer_id),
+                                    "m13.handoff",
+                                    "handoff_rejected_scheme",
+                                    "denied",
+                                    None,
+                                );
+                            }
                         }
                     }
                     Some(v1::envelope::Payload::RingRequest(ring)) => {
                         let secs = ring.duration_seconds.clamp(1, 60);
                         println!("[M17 RING] opt-in ring requested for {secs}s (vibrate={})", ring.vibrate);
+                        if let Ok(agent_core) = UnifyCore::init_at_path(&default_db_path(), "Unify Windows Host") {
+                            let _ = agent_core.db.record_audit(
+                                Some(&outcome.remote_peer_id),
+                                "m17.find",
+                                "ring_requested",
+                                "ok",
+                                None,
+                            );
+                        }
                     }
                     Some(v1::envelope::Payload::TransferCommit(commit)) => {
                         if let Some((writer, label, expected_hash)) = active_writer.take() {

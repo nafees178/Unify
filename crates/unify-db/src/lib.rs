@@ -376,6 +376,29 @@ impl Database {
         }
         Ok(out)
     }
+
+    pub fn list_audit_events(
+        &self,
+        limit: i64,
+    ) -> Result<Vec<(String, String, String, i64)>, UnifyError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT module_id, action_code, outcome, created_at
+                 FROM audit_events ORDER BY created_at DESC LIMIT ?1",
+            )
+            .map_err(|e| UnifyError::TransientIo(format!("list_audit_events prep failed: {e}")))?;
+        let rows = stmt
+            .query_map(params![limit.clamp(1, 500)], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .map_err(|e| UnifyError::TransientIo(format!("list_audit_events query failed: {e}")))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| UnifyError::TransientIo(format!("audit row failed: {e}")))?);
+        }
+        Ok(out)
+    }
 }
 
 #[cfg(test)]
