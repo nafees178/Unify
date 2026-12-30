@@ -507,13 +507,32 @@ private fun TransferTab(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val stateJson by UnifyPeerService.runtimeStateJson.collectAsState()
+    val trustedPeersList = remember(stateJson) {
+        val out = mutableListOf<Pair<String, String>>()
+        try {
+            val arr = JSONObject(stateJson).optJSONArray("trusted_peers") ?: JSONArray()
+            for (i in 0 until arr.length()) {
+                val p = arr.optJSONObject(i) ?: continue
+                val id = p.optString("peer_id")
+                val name = "${p.optString("name", "Peer")} (${p.optString("device_type", "device")})"
+                if (id.isNotBlank()) out.add(id to name)
+            }
+        } catch (_: Exception) {
+        }
+        out
+    }
+    var selectedPeerId by remember { mutableStateOf<String?>(null) }
+    val activePeerId = selectedPeerId?.takeIf { id -> trustedPeersList.any { it.first == id } }
+        ?: trustedPeersList.firstOrNull()?.first
+
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
-        if (inviteJson.isBlank()) {
-            onStatus("Paste the Pairing Invite JSON on Home first.")
+        if (activePeerId == null && inviteJson.isBlank()) {
+            onStatus("Pair a device on Home first.")
             return@rememberLauncherForActivityResult
         }
-        onStatus("Preparing SAF file for TLS 1.3 transfer...")
+        onStatus("Sending file over mutual TLS 1.3…")
         scope.launch {
             val res = withContext(Dispatchers.IO) {
                 try {
@@ -523,7 +542,11 @@ private fun TransferTab(
                         tempFile.outputStream().use { output -> input.copyTo(output) }
                     } ?: return@withContext "error:unable to open selected file"
                     try {
-                        UnifyCoreBridge.nativeSendFile(targetAddr, inviteJson, tempFile.absolutePath, displayName)
+                        if (activePeerId != null) {
+                            UnifyCoreBridge.nativeSendFileToPeer(activePeerId, tempFile.absolutePath, displayName)
+                        } else {
+                            UnifyCoreBridge.nativeSendFile(targetAddr, inviteJson, tempFile.absolutePath, displayName)
+                        }
                     } finally {
                         tempFile.delete()
                     }
@@ -537,10 +560,34 @@ private fun TransferTab(
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("M01 Resumable File Transfer", style = MaterialTheme.typography.titleMedium)
-            Text("Uses Android Storage Access Framework (SAF). No broad storage permission requested.")
-            Button(onClick = { picker.launch(arrayOf("*/*")) }) {
-                Text("Pick & Send File over TLS 1.3")
+            Text("Send File Directly", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Uses Android Storage Access Framework (SAF). Send directly to any paired phone, tablet, or PC.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (trustedPeersList.isNotEmpty()) {
+                Text("Recipient:", style = MaterialTheme.typography.labelLarge)
+                trustedPeersList.forEach { (id, label) ->
+                    val isSelected = id == activePeerId
+                    if (isSelected) {
+                        Button(onClick = { selectedPeerId = id }, modifier = Modifier.fillMaxWidth()) {
+                            Text("✓ $label")
+                        }
+                    } else {
+                        OutlinedButton(onClick = { selectedPeerId = id }, modifier = Modifier.fillMaxWidth()) {
+                            Text(label)
+                        }
+                    }
+                }
+            } else {
+                Text("No paired devices yet — pair one on Home.", style = MaterialTheme.typography.bodySmall)
+            }
+            Button(
+                onClick = { picker.launch(arrayOf("*/*")) },
+                enabled = activePeerId != null || inviteJson.isNotBlank(),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Pick & Send File")
             }
         }
     }

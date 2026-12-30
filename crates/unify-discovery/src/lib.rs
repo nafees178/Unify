@@ -2,6 +2,12 @@ use serde::{Deserialize, Serialize};
 use unify_identity::PairingInvite;
 use unify_types::UnifyError;
 
+pub mod mdns;
+pub use mdns::{
+    build_announcement_packet, build_query_packet, detect_local_ipv4, parse_announcement_packet,
+    spawn_mdns_loop, MdnsPeer, MDNS_ADDR, MDNS_PORT,
+};
+
 /// DNS-SD service type advertised over LAN (§5.1).
 pub const SERVICE_TYPE: &str = "_unify._tcp.local.";
 

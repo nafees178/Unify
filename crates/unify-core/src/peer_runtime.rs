@@ -327,6 +327,54 @@ impl PeerRuntime {
             mode: AvailabilityMode::Available,
             port,
         });
+
+        // Start native RFC 6762 mDNS advertisement & discovery on non-loopback binds
+        // so Windows and Android peers discover each other automatically with zero manual IP entry.
+        if !bind_addr.starts_with("127.") {
+            let (dev_name, dev_type, short_id) = {
+                let st = self.inner.lock().unwrap();
+                (
+                    st.device_name.clone(),
+                    st.device_type.clone(),
+                    st.identity.peer_id.short_hex(),
+                )
+            };
+            let inst_label = format!("Unify-{dev_name}-{short_id}");
+            let platform = if cfg!(target_os = "windows") {
+                "windows"
+            } else if cfg!(target_os = "android") {
+                "android"
+            } else {
+                "other"
+            };
+            let rt_mdns = self.clone();
+            let shut_rx_mdns = self
+                .shutdown_tx
+                .lock()
+                .unwrap()
+                .as_ref()
+                .expect("shutdown channel set")
+                .subscribe();
+            unify_discovery::spawn_mdns_loop(
+                inst_label,
+                dev_name,
+                dev_type,
+                platform.to_string(),
+                port,
+                Arc::new(move |peer| {
+                    rt_mdns.register_discovered(DiscoveredPeer {
+                        temp_id: peer.instance_name,
+                        display_name: peer.display_name,
+                        device_type: peer.device_type,
+                        host: peer.host.to_string(),
+                        port: peer.port,
+                        last_seen_ms: Utc::now().timestamp_millis(),
+                        protocol_major: PROTOCOL_MAJOR,
+                    });
+                }),
+                shut_rx_mdns,
+            );
+        }
         Ok(port)
     }
 

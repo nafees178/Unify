@@ -314,6 +314,51 @@ export function App() {
             {directActionStatus && <p style={{ color: "var(--ok)", fontSize: 13 }}>{directActionStatus}</p>}
             {pairError && <p style={{ color: "var(--warn)", fontSize: 13 }}>{pairError}</p>}
 
+            <h3 style={{ fontSize: 15, marginTop: 14 }}>
+              Nearby Devices ({agent.runtimeState?.discovered_peers.length ?? 0})
+            </h3>
+            {(!agent.runtimeState || agent.runtimeState.discovered_peers.length === 0) ? (
+              <p style={{ color: "var(--text-muted)", fontSize: 13, marginBottom: 12 }}>
+                Searching automatically via mDNS (_unify._tcp.local.) for nearby Unify phones, tablets, and PCs…
+              </p>
+            ) : (
+              <div style={{ display: "grid", gap: 8, marginBottom: 12 }}>
+                {agent.runtimeState.discovered_peers.map((d) => (
+                  <div
+                    key={d.temp_id}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      padding: 10,
+                      borderRadius: 8,
+                      border: "1px solid var(--border)",
+                      background: "var(--bg)",
+                    }}
+                  >
+                    <div>
+                      <strong>{d.display_name}</strong> · {d.device_type} · {d.host}:{d.port}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setPairError(null);
+                        try {
+                          const res = await agent.requestPairing(d.host, d.port);
+                          if (res) setDirectActionStatus(`Pairing request sent to ${d.display_name} — verify code ${res.sas_code}.`);
+                        } catch (e) {
+                          setPairError(e instanceof Error ? e.message : String(e));
+                        }
+                      }}
+                      style={{ padding: "4px 12px", borderRadius: 6, cursor: "pointer" }}
+                    >
+                      Pair
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
             <h3 style={{ fontSize: 15, marginTop: 14 }}>Trusted Devices ({agent.peers.length})</h3>
             {agent.peers.length === 0 ? (
               <p style={{ color: "var(--text-muted)", marginBottom: 12 }}>
