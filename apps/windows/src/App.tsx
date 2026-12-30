@@ -781,6 +781,73 @@ export function App() {
           </section>
         )}
 
+        {current.id === "gallery" && (
+          <section className="card" aria-live="polite">
+            <h2 style={{ marginTop: 0, fontSize: 16 }}>Gallery &amp; Folder Backup (M07 / M09)</h2>
+            <p style={{ fontSize: 13, color: "var(--text-muted)", marginTop: 0 }}>
+              Run incremental, non-destructive SHA-256 backups between local folders (never deletes destination files).
+            </p>
+            <div style={{ display: "grid", gap: 8, marginBottom: 12 }}>
+              <input
+                type="text"
+                value={syncSrc}
+                onChange={(e) => setSyncSrc(e.target.value)}
+                placeholder="Source folder path (e.g. C:\Users\You\Pictures)"
+                style={{
+                  padding: "8px 12px",
+                  borderRadius: 8,
+                  border: "1px solid var(--border)",
+                  background: "var(--bg)",
+                  color: "var(--text)",
+                }}
+              />
+              <input
+                type="text"
+                value={syncDst}
+                onChange={(e) => setSyncDst(e.target.value)}
+                placeholder="Destination backup folder path"
+                style={{
+                  padding: "8px 12px",
+                  borderRadius: 8,
+                  border: "1px solid var(--border)",
+                  background: "var(--bg)",
+                  color: "var(--text)",
+                }}
+              />
+              <div style={{ display: "flex", gap: 8 }}>
+                <button
+                  type="button"
+                  disabled={!syncSrc.trim() || !syncDst.trim()}
+                  onClick={async () => {
+                    setSyncResult("Running SHA-256 incremental sync...");
+                    try {
+                      const rep = await agent.runOneWaySync(syncSrc.trim(), syncDst.trim());
+                      setSyncResult(
+                        rep
+                          ? `Done: copied ${rep.copied_files} file(s) (${rep.copied_bytes} bytes), skipped ${rep.skipped_unchanged} unchanged.`
+                          : "Open inside unify-desktop.exe to run local filesystem sync."
+                      );
+                    } catch (e) {
+                      setSyncResult(e instanceof Error ? e.message : String(e));
+                    }
+                  }}
+                  style={{ padding: "8px 14px", borderRadius: 8, cursor: "pointer" }}
+                >
+                  Run One-Way Backup
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void agent.openReceivedFolder()}
+                  style={{ padding: "8px 14px", borderRadius: 8, cursor: "pointer" }}
+                >
+                  Open Received Folder
+                </button>
+              </div>
+              {syncResult && <div style={{ fontSize: 13, color: "var(--ok)" }}>{syncResult}</div>}
+            </div>
+          </section>
+        )}
+
         {current.id !== "dashboard" &&
           current.id !== "pair" &&
           current.id !== "clipboard" &&
@@ -789,7 +856,8 @@ export function App() {
           current.id !== "notifications" &&
           current.id !== "settings" &&
           current.id !== "transfers" &&
-          current.id !== "media" && (
+          current.id !== "media" &&
+          current.id !== "gallery" && (
           <section className="card" aria-live="polite">
             <h2 style={{ marginTop: 0, fontSize: 16 }}>Local Agent Status</h2>
             <p style={{ marginBottom: 0, color: "var(--text-muted)" }}>
