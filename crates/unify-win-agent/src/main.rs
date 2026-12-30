@@ -141,6 +141,23 @@ async fn run_tls_host(
                 match env.payload {
                     Some(v1::envelope::Payload::NoteSend(note)) => {
                         println!("[M20 NOTE] {}", note.body_text);
+                        if let Ok(agent_core) = UnifyCore::init_at_path(&default_db_path(), "Unify Windows Host") {
+                            let msg_id = unify_types::OperationId::new();
+                            let _ = agent_core.db.insert_inbox_note(
+                                &msg_id,
+                                &outcome.remote_peer_id,
+                                note.body_text.as_bytes(),
+                                note.created_at_ms,
+                                Some(note.expires_at_ms),
+                            );
+                            let _ = agent_core.db.record_audit(
+                                Some(&outcome.remote_peer_id),
+                                "m20.inbox",
+                                "note_received",
+                                "ok",
+                                None,
+                            );
+                        }
                         let ack = v1::Envelope {
                             protocol_major: PROTOCOL_MAJOR,
                             protocol_minor: PROTOCOL_MINOR,
