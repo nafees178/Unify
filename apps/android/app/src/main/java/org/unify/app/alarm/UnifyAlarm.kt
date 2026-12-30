@@ -22,10 +22,18 @@ object UnifyAlarm {
             ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
             ?: return false
         val ringtone = RingtoneManager.getRingtone(context, uri) ?: return false
-        activeRingtone = ringtone
-        ringtone.play()
+        try {
+            ringtone.play()
+            activeRingtone = ringtone
+        } catch (_: Exception) {
+            return false
+        }
         if (vibrate) {
-            triggerVibration(context)
+            try {
+                triggerVibration(context)
+            } catch (_: Exception) {
+                // Audio can still ring when vibration is unavailable.
+            }
         }
         return true
     }
@@ -37,11 +45,16 @@ object UnifyAlarm {
             // Ignore stop errors if already released.
         }
         activeRingtone = null
-        getVibrator(context)?.cancel()
+        try {
+            getVibrator(context)?.cancel()
+        } catch (_: Exception) {
+            // Vibration may be unavailable or restricted.
+        }
     }
 
     private fun triggerVibration(context: Context) {
         val vibrator = getVibrator(context) ?: return
+        if (!vibrator.hasVibrator()) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 400, 200, 400), -1))
         } else {

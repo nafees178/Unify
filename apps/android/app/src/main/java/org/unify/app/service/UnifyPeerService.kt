@@ -111,6 +111,10 @@ class UnifyPeerService : Service() {
     }
 
     private fun startPeerEngine() {
+        if (_initState.value == "available" && pollJob?.isActive == true) {
+            updateNotification("Available - discoverable")
+            return
+        }
         if (!starting.compareAndSet(false, true)) return
         _initState.value = "initializing"
         serviceScope.launch {
@@ -186,6 +190,11 @@ class UnifyPeerService : Service() {
                         delay(1500)
                     }
                 }
+            } catch (e: Exception) {
+                Log.e(TAG, "Peer service initialization failed", e)
+                _lastError.value = e.message ?: e.javaClass.simpleName
+                _initState.value = "recoverable_error"
+                updateNotification("Runtime error - open Unify for details")
             } finally {
                 starting.set(false)
             }
@@ -290,7 +299,7 @@ class UnifyPeerService : Service() {
         private val _lastError = MutableStateFlow<String?>(null)
         val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
-        private val _initState = MutableStateFlow("initializing")
+        private val _initState = MutableStateFlow("not_initialized")
         val initState: StateFlow<String> = _initState.asStateFlow()
 
         fun start(context: Context) {

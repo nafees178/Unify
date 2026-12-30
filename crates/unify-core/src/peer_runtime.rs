@@ -401,7 +401,7 @@ impl PeerRuntime {
 
         // Start native RFC 6762 mDNS advertisement & discovery on non-loopback binds
         // so Windows and Android peers discover each other automatically with zero manual IP entry.
-        if !bind_addr.starts_with("127.") {
+        if !cfg!(target_os = "android") && !bind_addr.starts_with("127.") {
             let (dev_name, dev_type, short_id) = {
                 let st = self.inner.lock().unwrap();
                 (
@@ -520,7 +520,7 @@ impl PeerRuntime {
                     short_id: p.peer_id.short_hex(),
                     name: p.alias.unwrap_or(p.reported_name),
                     device_type: p.device_type,
-                    online: st.connected_peers.contains_key(&p.peer_id),
+                    online: st.connected_peers.get(&p.peer_id).is_some_and(|seen| Utc::now().timestamp_millis() - seen < 45_000),
                     last_endpoint: st.peer_endpoints.get(&p.peer_id).cloned(),
                     last_seen_ms: p.last_seen,
                     grant_epoch: p.grant_epoch.0,
@@ -533,7 +533,7 @@ impl PeerRuntime {
             .values()
             .map(|p| p.view.clone())
             .collect();
-        let connected_peer_ids = st.connected_peers.keys().map(|id| id.to_hex()).collect();
+        let connected_peer_ids = st.connected_peers.iter().filter(|(_, seen)| Utc::now().timestamp_millis() - **seen < 45_000).map(|(id, _)| id.to_hex()).collect();
         RuntimeSnapshot {
             running: st.local_port != 0 && st.mode != AvailabilityMode::Offline,
             mode: st.mode,
@@ -542,7 +542,10 @@ impl PeerRuntime {
             local_peer_id: st.identity.peer_id.to_hex(),
             local_short_id: st.identity.peer_id.short_hex(),
             local_port: st.local_port,
-            discovered_peers: st.discovered.values().cloned().collect(),
+            discovered_peers: st.discovered.values().filter(|peer| {
+                let addr = peer.host.parse::<std::net::IpAddr>().ok().map(|ip| std::net::SocketAddr::new(ip, peer.port).to_string());
+                Utc::now().timestamp_millis() - peer.last_seen_ms < 120_000 && !st.peer_endpoints.values().any(|endpoint| Some(endpoint) == addr.as_ref())
+            }).cloned().collect(),
             pending_pairings,
             trusted_peers,
             connected_peer_ids,
@@ -709,6 +712,7 @@ impl PeerRuntime {
                 protocol_minor: PROTOCOL_MINOR,
                 device_name: local_name,
                 device_type: local_type,
+                listening_port: u32::from(self.local_port()),
             })),
             ..Default::default()
         };
@@ -836,7 +840,9 @@ impl PeerRuntime {
                 paired_at: Some(now),
                 last_seen: Some(now),
             })?;
-            st.peer_endpoints.insert(remote_peer_id, addr.to_string());
+            if !addr.is_empty() {
+                st.peer_endpoints.insert(remote_peer_id, addr.to_string());
+            }
             st.connected_peers.insert(remote_peer_id, now);
             let _ = st.db.record_audit(
                 Some(&remote_peer_id),
@@ -1043,12 +1049,16 @@ impl PeerRuntime {
             return Err(UnifyError::UserDeclined("pairing not approved".into()));
         }
 
+        let advertised_endpoint = remote_addr.parse::<std::net::SocketAddr>().ok()
+            .zip(u16::try_from(hello.listening_port).ok().filter(|port| *port != 0))
+            .map(|(source, port)| std::net::SocketAddr::new(source.ip(), port).to_string())
+            .unwrap_or_default();
         self.commit_trusted_peer(
             initiator_id,
             remote_cert_der,
             &hello.device_name,
             &hello.device_type,
-            &remote_addr,
+            &advertised_endpoint,
         )?;
         Ok(())
     }
@@ -1060,6 +1070,15 @@ impl PeerRuntime {
         env: v1::Envelope,
     ) -> Result<(), UnifyError> {
         let local_id = self.local_peer_id();
+        if env.sender_id != sender_id.as_bytes() || env.recipient_id != local_id.as_bytes() {
+            return Err(UnifyError::Untrusted("message identity does not match authenticated session".into()));
+        }
+        {
+            let st = self.inner.lock().unwrap();
+            if st.mode != AvailabilityMode::Available || !st.db.get_peer(&sender_id)?.is_some_and(|p| p.trust_state == TrustState::Trusted) {
+                return Err(UnifyError::Untrusted("peer is unavailable or no longer authorized".into()));
+            }
+        }
         let now = Utc::now().timestamp_millis();
         match env.payload {
             Some(v1::envelope::Payload::Ping(p)) => {
@@ -1081,13 +1100,13 @@ impl PeerRuntime {
                 let body = note.body_text;
                 {
                     let st = self.inner.lock().unwrap();
-                    let _ = st.db.insert_inbox_note(
+                    st.db.insert_inbox_note(
                         &msg_id,
                         &sender_id,
                         body.as_bytes(),
                         now,
                         None,
-                    );
+                    )?;
                     let _ = st.db.record_audit(
                         Some(&sender_id),
                         "m20.inbox",
@@ -1278,39 +1297,59 @@ impl PeerRuntime {
         &self,
         peer_id: PeerId,
     ) -> Result<tokio_rustls::client::TlsStream<TcpStream>, UnifyError> {
-        let (identity, pins, addr) = {
+        let (identity, candidates, expected_cert) = {
             let st = self.inner.lock().unwrap();
             if st.mode == AvailabilityMode::Offline {
                 return Err(UnifyError::Offline("runtime is offline".into()));
             }
-            match st.db.get_peer(&peer_id)? {
-                Some(p) if p.trust_state == TrustState::Trusted => {}
+            let expected_cert = match st.db.get_peer(&peer_id)? {
+                Some(p) if p.trust_state == TrustState::Trusted => p.public_key,
                 Some(p) if p.trust_state == TrustState::Revoked => {
                     return Err(UnifyError::Revoked("peer is revoked".into()));
                 }
                 _ => return Err(UnifyError::Untrusted("peer is not trusted".into())),
+            };
+            let mut candidates = Vec::new();
+            if let Some(addr) = st.peer_endpoints.get(&peer_id) {
+                candidates.push(addr.clone());
             }
-            let addr = st
-                .peer_endpoints
-                .get(&peer_id)
-                .cloned()
-                .ok_or_else(|| UnifyError::Offline("no known endpoint for peer".into()))?;
-            (st.identity.clone(), st.pins.clone(), addr)
+            let now = Utc::now().timestamp_millis();
+            for peer in st.discovered.values() {
+                if peer.protocol_major != PROTOCOL_MAJOR || now - peer.last_seen_ms > 120_000 {
+                    continue;
+                }
+                if let Ok(ip) = peer.host.parse::<std::net::IpAddr>() {
+                    let addr = std::net::SocketAddr::new(ip, peer.port).to_string();
+                    if !candidates.contains(&addr) {
+                        candidates.push(addr);
+                    }
+                }
+            }
+            (st.identity.clone(), candidates, expected_cert)
         };
-
-        let client_cfg = build_tls_client_config(&identity, pins, false)?;
-        let connector = TlsConnector::from(client_cfg);
-        let tcp = TcpStream::connect(&addr)
-            .await
-            .map_err(|e| UnifyError::Offline(format!("connect {addr} failed: {e}")))?;
+        let pins = PinStore::new();
+        pins.allow_cert_der(&expected_cert);
+        let connector = TlsConnector::from(build_tls_client_config(&identity, pins, false)?);
         let server_name = ServerName::try_from("unify.local")
             .map_err(|e| UnifyError::InvalidArgument(format!("server name: {e}")))?
             .to_owned();
-        let tls = connector
-            .connect(server_name, tcp)
-            .await
-            .map_err(|e| UnifyError::Untrusted(format!("TLS pin check failed: {e}")))?;
-        Ok(tls)
+        for addr in candidates {
+            let connection = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                let tcp = TcpStream::connect(&addr).await?;
+                connector.connect(server_name.clone(), tcp).await
+            }).await;
+            if let Ok(Ok(tls)) = connection {
+                let mut st = self.inner.lock().unwrap();
+                if !st.db.get_peer(&peer_id)?.is_some_and(|p| p.trust_state == TrustState::Trusted && p.public_key == expected_cert) {
+                    return Err(UnifyError::Revoked("peer trust changed while connecting".into()));
+                }
+                st.peer_endpoints.insert(peer_id, addr);
+                st.connected_peers.insert(peer_id, Utc::now().timestamp_millis());
+                return Ok(tls);
+            }
+        }
+        self.inner.lock().unwrap().connected_peers.remove(&peer_id);
+        Err(UnifyError::Offline("no reachable endpoint authenticated as the requested peer".into()))
     }
 
     pub async fn ping_peer(&self, peer_id: PeerId) -> Result<(), UnifyError> {

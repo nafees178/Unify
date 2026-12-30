@@ -120,6 +120,7 @@ message PairHello {
   uint32 protocol_minor = 5;
   string device_name = 6;
   string device_type = 7;
+  uint32 listening_port = 8;
 }
 
 message PairChallenge {

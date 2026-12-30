@@ -1,6 +1,6 @@
 use std::fs;
 use std::time::Duration;
-use unify_core::{AvailabilityMode, PairingDirection, PeerEvent, PeerRuntime};
+use unify_core::{AvailabilityMode, DiscoveredPeer, PairingDirection, PeerEvent, PeerRuntime};
 
 async fn wait_for_incoming_pairing(rx: &mut tokio::sync::broadcast::Receiver<PeerEvent>) -> (String, String) {
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -82,10 +82,16 @@ async fn three_peer_symmetric_ecosystem_phone_tablet_without_pc() {
 
     assert_eq!(pc.snapshot().trusted_peers.len(), 2);
 
+    // A cached endpoint can point to another trusted peer after a network change.
+    phone.set_peer_endpoint(pc.local_peer_id(), format!("127.0.0.1:{tablet_port}"));
+    assert!(phone.send_note(pc.local_peer_id(), "wrong recipient").await.is_err());
+    assert_eq!(tablet.list_notes(10).unwrap().len(), 1);
+    phone.set_peer_endpoint(pc.local_peer_id(), format!("127.0.0.1:{pc_port}"));
+
     // 4. Stop Windows PC completely — confirm Phone <-> Tablet continues working!
     pc.stop().await;
     assert_eq!(pc.availability(), AvailabilityMode::Offline);
-    tablet.set_peer_endpoint(phone.local_peer_id(), format!("127.0.0.1:{phone_port}"));
+    assert_eq!(tablet.snapshot().trusted_peers.iter().find(|p| p.peer_id == phone.local_peer_id().to_hex()).unwrap().last_endpoint.as_deref(), Some(format!("127.0.0.1:{phone_port}").as_str()));
     tablet.send_note(phone.local_peer_id(), "tablet reply while pc offline").await.unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     let phone_notes = phone.list_notes(10).unwrap();
@@ -149,11 +155,20 @@ async fn persistent_peer_reconnects_after_restart_and_endpoint_change() {
     let tablet_port_2 = tablet2.start("127.0.0.1:0").await.unwrap();
     assert_ne!(tablet_port_1, tablet_port_2);
 
-    // Update endpoint by PeerId — NO re-pairing required!
-    phone2.set_peer_endpoint(tablet_id, format!("127.0.0.1:{tablet_port_2}"));
+    // A fresh untrusted discovery hint is authenticated against the stored certificate.
+    phone2.register_discovered(DiscoveredPeer {
+        temp_id: "restarted-tablet".into(),
+        display_name: "Tablet".into(),
+        device_type: "tablet".into(),
+        host: "127.0.0.1".into(),
+        port: tablet_port_2,
+        last_seen_ms: chrono::Utc::now().timestamp_millis(),
+        protocol_major: 1,
+    });
     phone2.send_note(tablet_id, "survived restart and port change").await.unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(tablet2.list_notes(10).unwrap()[0].body, "survived restart and port change");
+    assert!(phone2.snapshot().discovered_peers.is_empty());
 
     phone2.stop().await;
     tablet2.stop().await;

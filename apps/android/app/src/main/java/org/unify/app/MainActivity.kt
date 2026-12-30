@@ -116,7 +116,16 @@ private fun UnifyApp(initialSharedText: String?) {
     var inviteJson by remember {
         mutableStateOf(prefs.getString("invite_json", "") ?: "")
     }
-    var statusMessage by remember { mutableStateOf("Starting local peer-to-peer ecosystem…") }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    val initState by UnifyPeerService.initState.collectAsState()
+    val serviceError by UnifyPeerService.lastError.collectAsState()
+    val startupStatus = when (initState) {
+        "available" -> "Available for nearby devices"
+        "paused" -> "Peer connectivity paused"
+        "offline" -> "Offline"
+        "recoverable_error" -> serviceError ?: "Peer runtime could not start"
+        else -> "Starting local peer connectivity..."
+    }
     val notes = remember { mutableStateListOf<String>() }
     val trustedPeers = remember { mutableStateListOf<String>() }
     var privateClipboard by remember { mutableStateOf(false) }
@@ -142,7 +151,6 @@ private fun UnifyApp(initialSharedText: String?) {
         }
         // Single owner: UnifyPeerService initializes SQLite, identity, TLS listener, and mDNS.
         UnifyPeerService.start(context)
-        statusMessage = "Unify peer runtime starting…"
     }
 
     Scaffold(
@@ -173,7 +181,7 @@ private fun UnifyApp(initialSharedText: String?) {
             )
             Card(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = statusMessage,
+                    text = statusMessage ?: startupStatus,
                     modifier = Modifier.padding(12.dp),
                     style = MaterialTheme.typography.bodySmall,
                 )

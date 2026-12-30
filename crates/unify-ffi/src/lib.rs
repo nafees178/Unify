@@ -22,6 +22,7 @@ static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 static IDENTITY: OnceLock<LocalIdentity> = OnceLock::new();
 static CORE: OnceLock<Mutex<UnifyCore>> = OnceLock::new();
 static PEER_RUNTIME: OnceLock<Mutex<Option<PeerRuntime>>> = OnceLock::new();
+static PEER_LIFECYCLE: Mutex<()> = Mutex::new(());
 
 fn peer_rt_slot() -> &'static Mutex<Option<PeerRuntime>> {
     PEER_RUNTIME.get_or_init(|| Mutex::new(None))
@@ -664,6 +665,17 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeStartPeerRuntime(
         let dtype = jstr(&mut env, device_type)?;
         let rx_dir = jstr(&mut env, receive_dir)?;
         let port = bind_port.max(0) as u16;
+        let _lifecycle = PEER_LIFECYCLE.lock().map_err(|_| "peer lifecycle lock poisoned".to_string())?;
+        if let Ok(rt) = active_peer_rt() {
+            if rt.local_port() != 0 {
+                rt.set_availability(AvailabilityMode::Available);
+                let snap = rt.snapshot();
+                return Ok(serde_json::json!({
+                    "ok": true, "port": snap.local_port,
+                    "peer_id": snap.local_peer_id, "short_id": snap.local_short_id,
+                }).to_string());
+            }
+        }
         let rt = PeerRuntime::open(
             std::path::Path::new(&db),
             name,
@@ -695,6 +707,7 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeStopPeerRuntime(
     _env: JNIEnv,
     _class: JClass,
 ) {
+    let Ok(_lifecycle) = PEER_LIFECYCLE.lock() else { return };
     let existing = peer_rt_slot().lock().ok().and_then(|mut s| s.take());
     if let Some(rt) = existing {
         runtime().block_on(rt.stop());

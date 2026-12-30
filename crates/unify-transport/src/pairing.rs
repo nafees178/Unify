@@ -45,6 +45,7 @@ pub async fn run_pairing_initiator<S: AsyncRead + AsyncWrite + Unpin>(
             protocol_minor: PROTOCOL_MINOR,
             device_name: device_name.into(),
             device_type: device_type.into(),
+            listening_port: 0,
         })),
         ..Default::default()
     };
