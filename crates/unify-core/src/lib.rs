@@ -27,7 +27,7 @@ impl UnifyCore {
         })
     }
 
-    /// Initialize with a persistent SQLite database file on disk (WAL + FK enforced).
+    /// Initialize with a persistent SQLite database file and persistent identity on disk.
     pub fn init_at_path(db_path: &Path, device_name: &str) -> Result<Self, UnifyError> {
         if let Some(parent) = db_path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -35,7 +35,11 @@ impl UnifyCore {
                     .map_err(|e| UnifyError::TransientIo(format!("create db dir failed: {e}")))?;
             }
         }
-        let identity = LocalIdentity::generate(device_name)?;
+        let identity_path = db_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("identity.json");
+        let identity = LocalIdentity::load_or_generate(&identity_path, device_name)?;
         let db = Database::open(db_path)?;
         let (event_tx, _) = broadcast::channel(256);
         Ok(Self {

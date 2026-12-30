@@ -10,6 +10,7 @@ type HmacSha256 = Hmac<Sha256>;
 
 /// Local installation identity backed by a self-signed certificate and keypair.
 /// The canonical peer ID is the SHA-256 hash of the DER-encoded public key/SPKI.
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LocalIdentity {
     pub peer_id: PeerId,
     pub cert_der: Vec<u8>,
@@ -42,6 +43,29 @@ impl LocalIdentity {
             public_key_der,
         })
     }
+
+    /// Load an existing identity from `path`, or generate and persist a new one.
+    pub fn load_or_generate(path: &std::path::Path, common_name: &str) -> Result<Self, UnifyError> {
+        if path.exists() {
+            let bytes = std::fs::read(path)
+                .map_err(|e| UnifyError::TransientIo(format!("read identity failed: {e}")))?;
+            let id: Self = serde_json::from_slice(&bytes)
+                .map_err(|e| UnifyError::InvalidArgument(format!("corrupt identity file: {e}")))?;
+            return Ok(id);
+        }
+        let id = Self::generate(common_name)?;
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| UnifyError::TransientIo(format!("create identity dir failed: {e}")))?;
+            }
+        }
+        let bytes = serde_json::to_vec(&id)
+            .map_err(|e| UnifyError::InvalidArgument(format!("serialize identity failed: {e}")))?;
+        std::fs::write(path, bytes)
+            .map_err(|e| UnifyError::TransientIo(format!("write identity failed: {e}")))?;
+        Ok(id)
+    }
 }
 
 /// Ephemeral single-use pairing invitation encoded into a QR code (§5.1).
@@ -73,6 +97,25 @@ impl PairingInvite {
 
     pub fn is_expired(&self, now_ms: i64) -> bool {
         now_ms >= self.expires_at_ms
+    }
+}
+
+/// Tracks single-use, expiring pairing invitations so consumed or expired invites
+/// cannot be replayed (§5.1).
+#[derive(Default)]
+pub struct InviteRegistry {
+    consumed: std::collections::HashSet<[u8; 16]>,
+}
+
+impl InviteRegistry {
+    pub fn consume(&mut self, invite: &PairingInvite, now_ms: i64) -> Result<(), UnifyError> {
+        if invite.is_expired(now_ms) {
+            return Err(UnifyError::Expired("pairing invite expired".into()));
+        }
+        if !self.consumed.insert(invite.invite_id) {
+            return Err(UnifyError::Revoked("pairing invite already consumed".into()));
+        }
+        Ok(())
     }
 }
 
@@ -158,5 +201,23 @@ mod tests {
         let sas2 = derive_sas_code(&a.peer_id, &b.peer_id, &na, &nb);
         assert_eq!(sas1.len(), 6);
         assert_eq!(sas1, sas2);
+    }
+
+    #[test]
+    fn identity_persists_and_single_use_invite_rejects_replay_and_expiry() {
+        let dir = std::env::temp_dir().join(format!("unify_id_persist_{}", std::process::id()));
+        let path = dir.join("identity.json");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let id1 = LocalIdentity::load_or_generate(&path, "pc").unwrap();
+        let id2 = LocalIdentity::load_or_generate(&path, "pc").unwrap();
+        assert_eq!(id1.peer_id, id2.peer_id);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mut reg = InviteRegistry::default();
+        let inv = PairingInvite::new(id1.peer_id, "127.0.0.1:42420".into(), 1000);
+        assert!(reg.consume(&inv, 1000).is_err()); // expired
+        assert!(reg.consume(&inv, 500).is_ok());   // first valid use
+        assert!(reg.consume(&inv, 600).is_err());  // replay rejected
     }
 }
