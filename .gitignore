@@ -19,6 +19,7 @@ apps/windows/src-tauri/gen/schemas/
 .gradle/
 **/build/
 !tools/build/
+!tools/release/
 local.properties
 *.apk
 *.aab
