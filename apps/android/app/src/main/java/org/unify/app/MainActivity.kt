@@ -16,7 +16,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -48,6 +52,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
@@ -709,6 +715,48 @@ private fun ToolsTab(
                         }
                     },
                 ) { Text("→") }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(120.dp)
+                    .background(Color(0xFF171A21))
+                    .pointerInput(targetAddr, inviteJson) {
+                        detectTapGestures {
+                            if (inviteJson.isNotBlank()) {
+                                scope.launch(Dispatchers.IO) {
+                                    UnifyCoreBridge.nativeSendInputCommand(targetAddr, inviteJson, "left_click", 0, 0)
+                                }
+                            }
+                        }
+                    }
+                    .pointerInput(targetAddr, inviteJson) {
+                        var accumX = 0f
+                        var accumY = 0f
+                        detectDragGestures(
+                            onDragEnd = {
+                                val dx = accumX.toInt().coerceIn(-120, 120)
+                                val dy = accumY.toInt().coerceIn(-120, 120)
+                                accumX = 0f
+                                accumY = 0f
+                                if (inviteJson.isNotBlank() && (dx != 0 || dy != 0)) {
+                                    scope.launch(Dispatchers.IO) {
+                                        UnifyCoreBridge.nativeSendInputCommand(targetAddr, inviteJson, "move", dx, dy)
+                                    }
+                                }
+                            },
+                        ) { _, dragAmount ->
+                            accumX += dragAmount.x * 1.5f
+                            accumY += dragAmount.y * 1.5f
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    "Drag to move PC cursor · Tap to left-click",
+                    color = Color(0xFF8B94A6),
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
         }
     }
