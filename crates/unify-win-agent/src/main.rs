@@ -1,3 +1,5 @@
+mod win_native;
+
 use bytes::BytesMut;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -267,12 +269,13 @@ async fn run_tls_host(
                                 );
                             }
                         } else {
-                            println!("[M03 CLIP] ({} bytes) {}", clip.size_bytes, text);
+                            let applied = win_native::write_clipboard_text(&text);
+                            println!("[M03 CLIP] ({} bytes, win32_applied={applied}) {}", clip.size_bytes, text);
                             if let Ok(agent_core) = UnifyCore::init_at_path(&default_db_path(), "Unify Windows Host") {
                                 let _ = agent_core.db.record_audit(
                                     Some(&outcome.remote_peer_id),
                                     "m03.clipboard",
-                                    "clip_received",
+                                    if applied { "clip_applied_win32" } else { "clip_received" },
                                     "ok",
                                     None,
                                 );
@@ -414,7 +417,8 @@ async fn run_tls_host(
                     }
                     Some(v1::envelope::Payload::RingRequest(ring)) => {
                         let secs = ring.duration_seconds.clamp(1, 60);
-                        println!("[M17 RING] opt-in ring requested for {secs}s (vibrate={})", ring.vibrate);
+                        let chimed = win_native::play_alert_chime();
+                        println!("[M17 RING] opt-in ring requested for {secs}s (vibrate={}, chime={chimed})", ring.vibrate);
                         if let Ok(agent_core) = UnifyCore::init_at_path(&default_db_path(), "Unify Windows Host") {
                             let _ = agent_core.db.record_audit(
                                 Some(&outcome.remote_peer_id),
