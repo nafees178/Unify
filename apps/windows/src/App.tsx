@@ -38,6 +38,8 @@ export function App() {
   const [bindAddr, setBindAddr] = useState("0.0.0.0:42420");
   const [inviteJson, setInviteJson] = useState<string | null>(null);
   const [pairError, setPairError] = useState<string | null>(null);
+  const [hostRunning, setHostRunning] = useState(false);
+  const [hostInviteFile, setHostInviteFile] = useState<string | null>(null);
   const [notes, setNotes] = useState<NoteEntry[]>(() => {
     try {
       const saved = localStorage.getItem(NOTES_STORAGE_KEY);
@@ -64,17 +66,49 @@ export function App() {
 
   useEffect(() => {
     if (!agent.isTauri) return;
-    agent.listNotes().then((rows) => {
-      if (!rows || rows.length === 0) return;
-      setNotes(
-        rows.map((r, i) => ({
-          id: `db-${r.created_at_ms}-${i}`,
-          text: r.text,
-          createdAt: new Date(r.created_at_ms).toLocaleTimeString(),
-        }))
-      );
-    }).catch(() => {});
+    const loadNotesAndHost = () => {
+      agent.listNotes().then((rows) => {
+        if (!rows || rows.length === 0) return;
+        setNotes(
+          rows.map((r, i) => ({
+            id: `db-${r.created_at_ms}-${i}`,
+            text: r.text,
+            createdAt: new Date(r.created_at_ms).toLocaleTimeString(),
+          }))
+        );
+      }).catch(() => {});
+      agent.getHostStatus().then((st) => {
+        if (!st) return;
+        setHostRunning(st.running);
+        setHostInviteFile(st.invite_file);
+        if (st.running && st.invite_json) {
+          setInviteJson(st.invite_json);
+        }
+      }).catch(() => {});
+    };
+    loadNotesAndHost();
+    const timer = window.setInterval(loadNotesAndHost, 4000);
+    return () => window.clearInterval(timer);
   }, [agent.isTauri]);
+
+  const handleToggleHost = async () => {
+    setPairError(null);
+    if (hostRunning) {
+      await agent.stopHostAgent();
+      setHostRunning(false);
+      return;
+    }
+    try {
+      const res = await agent.startHostAgent(bindAddr.trim());
+      if (!res) {
+        setPairError("Open inside unify-desktop.exe to launch the LAN TLS host.");
+        return;
+      }
+      setHostRunning(true);
+    } catch (e) {
+      setPairError(e instanceof Error ? e.message : String(e));
+    }
+  };
 
   const handleGenerateInvite = async () => {
     setPairError(null);
@@ -165,7 +199,19 @@ export function App() {
               >
                 Generate Invite
               </button>
+              <button
+                type="button"
+                onClick={() => void handleToggleHost()}
+                style={{ padding: "8px 14px", borderRadius: 8, cursor: "pointer" }}
+              >
+                {hostRunning ? "Stop LAN Host" : "Start LAN Host"}
+              </button>
             </div>
+            {hostInviteFile && (
+              <p style={{ color: hostRunning ? "var(--ok)" : "var(--text-muted)", fontSize: 12, marginTop: 0 }}>
+                LAN Host: {hostRunning ? "LISTENING" : "stopped"} · Invite file: <code>{hostInviteFile}</code>
+              </p>
+            )}
             {pairError && <p style={{ color: "var(--warn)", fontSize: 13 }}>{pairError}</p>}
             {inviteJson && (
               <textarea
