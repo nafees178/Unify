@@ -153,16 +153,27 @@ export function App() {
     }
   };
 
-  const handleQueueClipboard = () => {
+  const handleQueueClipboard = async () => {
     const trimmed = clipboardDraft.trim();
     if (!trimmed) return;
     const isOtp = /^\d{6,8}$/.test(trimmed);
-    setClipboardStatus(
-      isOtp
-        ? "Warning: looks like a one-time code. Auto-send would suppress this."
-        : `Queued ${trimmed.length} chars for explicit send.`
-    );
-    setClipboardDraft("");
+    if (isOtp) {
+      setClipboardStatus("Warning: looks like a one-time code. Auto-send suppressed.");
+      return;
+    }
+    try {
+      const ok = await agent.applyClipboardText(trimmed);
+      setClipboardStatus(
+        ok === true
+          ? `Copied ${trimmed.length} chars directly to Windows clipboard.`
+          : ok === false
+            ? "Windows clipboard write returned false."
+            : `Queued ${trimmed.length} chars (open inside unify-desktop.exe for Win32 write).`
+      );
+      setClipboardDraft("");
+    } catch (e) {
+      setClipboardStatus(e instanceof Error ? e.message : String(e));
+    }
   };
 
   return (

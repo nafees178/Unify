@@ -151,6 +151,12 @@ export function useUnifyAgent() {
     return invoke("get_local_health");
   };
 
+  const applyClipboardText = async (text: string): Promise<boolean | null> => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    return invoke<boolean>("apply_clipboard_text", { text });
+  };
+
   return {
     isTauri,
     status,
@@ -168,5 +174,6 @@ export function useUnifyAgent() {
     listAuditEvents,
     runOneWaySync,
     getLocalHealth,
+    applyClipboardText,
   };
 }

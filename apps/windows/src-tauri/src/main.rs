@@ -187,6 +187,59 @@ fn run_one_way_sync(
 }
 
 #[tauri::command]
+fn apply_clipboard_text(text: String) -> Result<bool, String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::c_void;
+        use std::ptr;
+        const CF_UNICODETEXT: u32 = 13;
+        const GMEM_MOVEABLE: u32 = 0x0002;
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn OpenClipboard(h_wnd_new_owner: *mut c_void) -> i32;
+            fn CloseClipboard() -> i32;
+            fn EmptyClipboard() -> i32;
+            fn SetClipboardData(u_format: u32, h_mem: *mut c_void) -> *mut c_void;
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GlobalAlloc(u_flags: u32, dw_bytes: usize) -> *mut c_void;
+            fn GlobalLock(h_mem: *mut c_void) -> *mut c_void;
+            fn GlobalUnlock(h_mem: *mut c_void) -> i32;
+        }
+        let mut utf16: Vec<u16> = text.encode_utf16().collect();
+        utf16.push(0);
+        let byte_len = utf16.len() * std::mem::size_of::<u16>();
+        unsafe {
+            if OpenClipboard(ptr::null_mut()) == 0 {
+                return Err("unable to open Windows clipboard".into());
+            }
+            let _ = EmptyClipboard();
+            let h_mem = GlobalAlloc(GMEM_MOVEABLE, byte_len);
+            if h_mem.is_null() {
+                let _ = CloseClipboard();
+                return Err("GlobalAlloc failed".into());
+            }
+            let dst = GlobalLock(h_mem) as *mut u16;
+            if dst.is_null() {
+                let _ = CloseClipboard();
+                return Err("GlobalLock failed".into());
+            }
+            ptr::copy_nonoverlapping(utf16.as_ptr(), dst, utf16.len());
+            let _ = GlobalUnlock(h_mem);
+            let placed = SetClipboardData(CF_UNICODETEXT, h_mem);
+            let _ = CloseClipboard();
+            return Ok(!placed.is_null());
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = text;
+        Ok(false)
+    }
+}
+
+#[tauri::command]
 fn get_local_health() -> serde_json::Value {
     #[cfg(target_os = "windows")]
     {
@@ -348,6 +401,7 @@ fn main() {
             list_trusted_peers,
             list_audit_events,
             revoke_peer,
+            apply_clipboard_text,
             get_local_health,
             get_host_status,
             start_host_agent,
