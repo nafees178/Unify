@@ -17,4 +17,5 @@ tauri = { version = "2", features = ["tray-icon"] }
 unify-core = { path = "../../../crates/unify-core" }
 unify-features = { path = "../../../crates/unify-features" }
 unify-identity = { path = "../../../crates/unify-identity" }
+unify-sync = { path = "../../../crates/unify-sync" }
 unify-types = { path = "../../../crates/unify-types" }

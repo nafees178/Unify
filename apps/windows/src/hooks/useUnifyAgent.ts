@@ -125,6 +125,15 @@ export function useUnifyAgent() {
     return invoke<AuditEvent[]>("list_audit_events");
   };
 
+  const runOneWaySync = async (
+    srcDir: string,
+    dstDir: string
+  ): Promise<{ copied_files: number; skipped_unchanged: number; copied_bytes: number } | null> => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    return invoke("run_one_way_sync", { srcDir, dstDir });
+  };
+
   return {
     isTauri,
     status,
@@ -139,5 +148,6 @@ export function useUnifyAgent() {
     startHostAgent,
     stopHostAgent,
     listAuditEvents,
+    runOneWaySync,
   };
 }

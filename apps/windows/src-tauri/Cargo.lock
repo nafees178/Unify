@@ -3830,6 +3830,7 @@ dependencies = [
  "unify-core",
  "unify-features",
  "unify-identity",
+ "unify-sync",
  "unify-types",
 ]
 
@@ -3876,6 +3877,15 @@ dependencies = [
  "prost",
  "prost-build",
  "protoc-bin-vendored",
+ "unify-types",
+]
+
+[[package]]
+name = "unify-sync"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "sha2 0.10.9",
  "unify-types",
 ]
 

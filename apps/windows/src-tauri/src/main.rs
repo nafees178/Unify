@@ -156,6 +156,30 @@ fn find_agent_binary() -> PathBuf {
 }
 
 #[tauri::command]
+fn run_one_way_sync(
+    state: State<'_, AppState>,
+    src_dir: String,
+    dst_dir: String,
+) -> Result<serde_json::Value, String> {
+    let src = PathBuf::from(src_dir.trim());
+    let dst = PathBuf::from(dst_dir.trim());
+    if !src.is_dir() {
+        return Err(format!("source directory does not exist: {}", src.display()));
+    }
+    let report = unify_sync::execute_one_way_sync(&src, &dst).map_err(|e| e.to_string())?;
+    if let Ok(core) = state.core.lock() {
+        let _ = core.db.record_audit(
+            None,
+            "m09.sync",
+            &format!("copied_{}_skipped_{}", report.copied_files, report.skipped_unchanged),
+            "ok",
+            None,
+        );
+    }
+    serde_json::to_value(&report).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn get_host_status(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
     let mut guard = state
         .host_proc
@@ -283,6 +307,7 @@ fn main() {
             get_host_status,
             start_host_agent,
             stop_host_agent,
+            run_one_way_sync,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Unify desktop application");

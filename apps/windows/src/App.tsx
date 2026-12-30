@@ -42,6 +42,9 @@ export function App() {
   const [hostInviteFile, setHostInviteFile] = useState<string | null>(null);
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
+  const [syncSrc, setSyncSrc] = useState("");
+  const [syncDst, setSyncDst] = useState("");
+  const [syncResult, setSyncResult] = useState<string | null>(null);
   const [notes, setNotes] = useState<NoteEntry[]>(() => {
     try {
       const saved = localStorage.getItem(NOTES_STORAGE_KEY);
@@ -454,7 +457,59 @@ export function App() {
 
         {current.id === "automations" && (
           <section className="card">
-            <h2 style={{ marginTop: 0, fontSize: 16 }}>Built-In Templates (M24 · Dry-Run Only)</h2>
+            <h2 style={{ marginTop: 0, fontSize: 16 }}>M09 One-Way Folder Sync (Local SHA-256)</h2>
+            <div style={{ display: "grid", gap: 8, marginBottom: 14 }}>
+              <input
+                type="text"
+                value={syncSrc}
+                onChange={(e) => setSyncSrc(e.target.value)}
+                placeholder="Source folder path (e.g. C:\Users\You\Pictures)"
+                style={{
+                  padding: "8px 12px",
+                  borderRadius: 8,
+                  border: "1px solid var(--border)",
+                  background: "var(--bg)",
+                  color: "var(--text)",
+                }}
+              />
+              <input
+                type="text"
+                value={syncDst}
+                onChange={(e) => setSyncDst(e.target.value)}
+                placeholder="Destination backup folder path"
+                style={{
+                  padding: "8px 12px",
+                  borderRadius: 8,
+                  border: "1px solid var(--border)",
+                  background: "var(--bg)",
+                  color: "var(--text)",
+                }}
+              />
+              <div>
+                <button
+                  type="button"
+                  disabled={!syncSrc.trim() || !syncDst.trim()}
+                  onClick={async () => {
+                    setSyncResult("Running SHA-256 incremental sync...");
+                    try {
+                      const rep = await agent.runOneWaySync(syncSrc.trim(), syncDst.trim());
+                      setSyncResult(
+                        rep
+                          ? `Done: copied ${rep.copied_files} file(s) (${rep.copied_bytes} bytes), skipped ${rep.skipped_unchanged} unchanged.`
+                          : "Open inside unify-desktop.exe to run local filesystem sync."
+                      );
+                    } catch (e) {
+                      setSyncResult(e instanceof Error ? e.message : String(e));
+                    }
+                  }}
+                  style={{ padding: "8px 14px", borderRadius: 8, cursor: "pointer" }}
+                >
+                  Run Non-Destructive Sync
+                </button>
+              </div>
+              {syncResult && <div style={{ fontSize: 13, color: "var(--ok)" }}>{syncResult}</div>}
+            </div>
+            <h2 style={{ marginTop: 18, fontSize: 16 }}>Built-In Templates (M24 · Dry-Run Only)</h2>
             <div style={{ display: "grid", gap: 8 }}>
               {[
                 { id: "tpl.study_mode", name: "Study Mode", steps: "offer_display (consent) → request_dnd" },
