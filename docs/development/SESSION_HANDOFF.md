@@ -1,5 +1,17 @@
 # Unify — Session Handoff
 
+## Functional repair checkpoint (b2890a1)
+
+- Clean starting checkout: `main` at `7a82631`. Previous QR work renders a QR image; no camera pairing scanner was found.
+- PairHello now supplies the initiator listener port; incoming pairing no longer caches the ephemeral TCP source port. Note routing tests exercise both directions without manual endpoint assignment.
+- Reconnection can authenticate fresh discovery endpoints against the specific peer certificate after both peers restart. Wrong-target trusted certificates are rejected. Trusted endpoint discoveries are omitted from nearby cards; discovery and reachability views expire.
+- Android NSD is the discovery provider on Android. JNI runtime start/stop is serialized and repeated start reuses the listener. The startup banner tracks the service state. Alarm vibration permission and exception handling were added.
+- Verified: `cargo test -p unify-core --test p2p_ecosystem` (2 passed), `cargo check -p unify-ffi`, Android FFI build for arm64 and x86_64, `assembleDebug` (success after the checkpoint).
+- Physical device Logcat and bidirectional LAN testing are still pending. Initial emulator launch selected the wrong SDK root; retry using `ANDROID_HOME` and `ANDROID_SDK_ROOT` set to `D:\AndroidStudio`.
+- Remaining repair priorities: native receiving dispatcher and correlated execution results; authenticated endpoint persistence and heartbeat; NSD resolution lifecycle; QR scanning; transfer staging and integrity; notification forwarding; remote clipboard/media; module-specific UI and full 24-module acceptance audit. None of these remaining items are considered complete.
+
+## Earlier session evidence
+
 - **Last Verified Branch/Repo:** `main` (`e0832b0`, `https://github.com/nafees178/Unify.git`)
 - **Commit Author Policy:** `Nafees Ansari <70885999+nafees178@users.noreply.github.com>` (zero AI attribution)
 - **Artifacts:**
