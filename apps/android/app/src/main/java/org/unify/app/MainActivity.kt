@@ -1,8 +1,16 @@
 package org.unify.app
 
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.BatteryManager
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,11 +19,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -26,11 +37,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.unify.bridge.UnifyCoreBridge
+import java.io.File
 
 private enum class UnifyTab(val label: String) {
     Home("Home"),
@@ -43,10 +60,15 @@ private enum class UnifyTab(val label: String) {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val sharedText = if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            intent.getStringExtra(Intent.EXTRA_TEXT)
+        } else {
+            null
+        }
         setContent {
             MaterialTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    UnifyApp()
+                    UnifyApp(initialSharedText = sharedText)
                 }
             }
         }
@@ -54,9 +76,14 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun UnifyApp() {
-    var selectedTab by remember { mutableStateOf(UnifyTab.Home) }
-    val notes = remember { mutableStateListOf("Welcome to Unify local inbox (no cloud required).") }
+private fun UnifyApp(initialSharedText: String?) {
+    var selectedTab by remember {
+        mutableStateOf(if (initialSharedText != null) UnifyTab.Clipboard else UnifyTab.Home)
+    }
+    var targetAddr by remember { mutableStateOf("192.168.1.100:42420") }
+    var inviteJson by remember { mutableStateOf("") }
+    var statusMessage by remember { mutableStateOf("Ready. Enter PC IP:port and invite JSON on Home.") }
+    val notes = remember { mutableStateListOf<String>() }
     var privateClipboard by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -77,21 +104,48 @@ private fun UnifyApp() {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(20.dp),
+                .padding(16.dp)
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
                 text = "Unify · ${selectedTab.label}",
                 style = MaterialTheme.typography.headlineSmall,
             )
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = statusMessage,
+                    modifier = Modifier.padding(12.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
             when (selectedTab) {
-                UnifyTab.Home -> HomeTab()
-                UnifyTab.Transfer -> TransferTab()
+                UnifyTab.Home -> HomeTab(
+                    targetAddr = targetAddr,
+                    onTargetAddrChange = { targetAddr = it },
+                    inviteJson = inviteJson,
+                    onInviteJsonChange = { inviteJson = it },
+                )
+                UnifyTab.Transfer -> TransferTab(
+                    targetAddr = targetAddr,
+                    inviteJson = inviteJson,
+                    onStatus = { statusMessage = it },
+                )
                 UnifyTab.Clipboard -> ClipboardTab(
+                    initialText = initialSharedText ?: "",
+                    targetAddr = targetAddr,
+                    inviteJson = inviteJson,
                     privateMode = privateClipboard,
                     onPrivateModeChange = { privateClipboard = it },
+                    onStatus = { statusMessage = it },
                 )
-                UnifyTab.Inbox -> InboxTab(notes = notes, onAddNote = { notes.add(0, it) })
+                UnifyTab.Inbox -> InboxTab(
+                    targetAddr = targetAddr,
+                    inviteJson = inviteJson,
+                    notes = notes,
+                    onAddNote = { notes.add(0, it) },
+                    onStatus = { statusMessage = it },
+                )
                 UnifyTab.Permissions -> PermissionsTab()
             }
         }
@@ -99,38 +153,108 @@ private fun UnifyApp() {
 }
 
 @Composable
-private fun HomeTab() {
-    val nativeVersionText = remember {
+private fun HomeTab(
+    targetAddr: String,
+    onTargetAddrChange: (String) -> Unit,
+    inviteJson: String,
+    onInviteJsonChange: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val batteryPct = remember {
+        val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+        bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+    }
+    val nativeInfo = remember {
         try {
             val packed = UnifyCoreBridge.nativeProtocolVersion()
-            "Native Rust core loaded · protocol v${packed ushr 16}.${packed and 0xFFFF}"
+            val peerId = UnifyCoreBridge.nativeLocalPeerId()
+            "Rust core v${packed ushr 16}.${packed and 0xFFFF} · Peer $peerId"
         } catch (_: UnsatisfiedLinkError) {
-            "Kotlin contract mode · protocol v${UnifyCoreBridge.PROTOCOL_MAJOR}.${UnifyCoreBridge.PROTOCOL_MINOR}"
+            "Kotlin contract mode · v${UnifyCoreBridge.PROTOCOL_MAJOR}.${UnifyCoreBridge.PROTOCOL_MINOR}"
         }
     }
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(nativeVersionText, style = MaterialTheme.typography.titleMedium)
-            Text("Trusted Peers: 0 paired (scan QR or enter manual LAN address)")
-            Text("Status: Offline-first · mTLS 1.3 pin enforcement enabled")
+            Text(nativeInfo, style = MaterialTheme.typography.titleMedium)
+            Text("Battery (M16): ${batteryPct?.let { "$it%" } ?: "unknown"}")
+            Text("Transport: Mutual TLS 1.3 · offline-first LAN")
         }
     }
+    OutlinedTextField(
+        value = targetAddr,
+        onValueChange = onTargetAddrChange,
+        label = { Text("Host PC address (IP:port)") },
+        modifier = Modifier.fillMaxWidth(),
+    )
+    OutlinedTextField(
+        value = inviteJson,
+        onValueChange = onInviteJsonChange,
+        label = { Text("Pairing Invite JSON (from unify-win-agent / CLI)") },
+        modifier = Modifier.fillMaxWidth(),
+        minLines = 3,
+    )
 }
 
 @Composable
-private fun TransferTab() {
+private fun TransferTab(
+    targetAddr: String,
+    inviteJson: String,
+    onStatus: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        if (inviteJson.isBlank()) {
+            onStatus("Paste the Pairing Invite JSON on Home first.")
+            return@rememberLauncherForActivityResult
+        }
+        onStatus("Preparing SAF file for TLS 1.3 transfer...")
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                try {
+                    val displayName = resolveDisplayName(context, uri)
+                    val tempFile = File(context.cacheDir, "unify_send_${System.currentTimeMillis()}.bin")
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        tempFile.outputStream().use { output -> input.copyTo(output) }
+                    } ?: return@withContext "error:unable to open selected file"
+                    try {
+                        UnifyCoreBridge.nativeSendFile(targetAddr, inviteJson, tempFile.absolutePath, displayName)
+                    } finally {
+                        tempFile.delete()
+                    }
+                } catch (e: Exception) {
+                    "error:${e.message}"
+                }
+            }
+            onStatus(res)
+        }
+    }
+
     Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("M01 Resumable File Transfer", style = MaterialTheme.typography.titleMedium)
-            Text("Select files via Android Storage Access Framework (SAF). No broad storage permission is requested.")
-            Text("Queue: Empty")
+            Text("Uses Android Storage Access Framework (SAF). No broad storage permission requested.")
+            Button(onClick = { picker.launch(arrayOf("*/*")) }) {
+                Text("Pick & Send File over TLS 1.3")
+            }
         }
     }
 }
 
 @Composable
-private fun ClipboardTab(privateMode: Boolean, onPrivateModeChange: (Boolean) -> Unit) {
-    var draft by remember { mutableStateOf("") }
+private fun ClipboardTab(
+    initialText: String,
+    targetAddr: String,
+    inviteJson: String,
+    privateMode: Boolean,
+    onPrivateModeChange: (Boolean) -> Unit,
+    onStatus: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var draft by remember { mutableStateOf(initialText) }
+
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
@@ -141,7 +265,21 @@ private fun ClipboardTab(privateMode: Boolean, onPrivateModeChange: (Boolean) ->
                 Text("Private Pause Mode", style = MaterialTheme.typography.titleMedium)
                 Switch(checked = privateMode, onCheckedChange = onPrivateModeChange)
             }
-            Text("Android 10+ restricts background clipboard reads. Use explicit send/copy below.")
+            Text("Android 10+ restricts background clipboard reads. Use explicit paste/send below.")
+            OutlinedButton(
+                onClick = {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    val clip = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                    if (!clip.isNullOrBlank()) {
+                        draft = clip
+                        onStatus("Loaded ${clip.length} chars from foreground clipboard.")
+                    } else {
+                        onStatus("Clipboard is empty or restricted.")
+                    }
+                },
+            ) {
+                Text("Paste from Clipboard")
+            }
             OutlinedTextField(
                 value = draft,
                 onValueChange = { draft = it },
@@ -150,31 +288,60 @@ private fun ClipboardTab(privateMode: Boolean, onPrivateModeChange: (Boolean) ->
             )
             Button(
                 enabled = !privateMode && draft.isNotBlank(),
-                onClick = { draft = "" },
+                onClick = {
+                    val payload = draft
+                    onStatus("Sending clipboard over TLS 1.3...")
+                    scope.launch {
+                        val res = withContext(Dispatchers.IO) {
+                            UnifyCoreBridge.nativeSendClip(targetAddr, inviteJson, payload)
+                        }
+                        onStatus(res)
+                        if (res.startsWith("ok:")) draft = ""
+                    }
+                },
             ) {
-                Text("Queue Manual Send")
+                Text("Send Clipboard Now")
             }
         }
     }
 }
 
 @Composable
-private fun InboxTab(notes: List<String>, onAddNote: (String) -> Unit) {
+private fun InboxTab(
+    targetAddr: String,
+    inviteJson: String,
+    notes: List<String>,
+    onAddNote: (String) -> Unit,
+    onStatus: (String) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
     var draft by remember { mutableStateOf("") }
     OutlinedTextField(
         value = draft,
         onValueChange = { draft = it },
-        label = { Text("New personal note") },
+        label = { Text("New personal note (M20)") },
         modifier = Modifier.fillMaxWidth(),
     )
     Button(
         enabled = draft.isNotBlank(),
         onClick = {
-            onAddNote(draft.trim())
+            val text = draft.trim()
+            onAddNote(text)
             draft = ""
+            if (inviteJson.isNotBlank()) {
+                onStatus("Sending note over TLS 1.3...")
+                scope.launch {
+                    val res = withContext(Dispatchers.IO) {
+                        UnifyCoreBridge.nativeSendNote(targetAddr, inviteJson, text)
+                    }
+                    onStatus(res)
+                }
+            } else {
+                onStatus("Saved locally (paste invite JSON on Home to send to PC).")
+            }
         },
     ) {
-        Text("Save to Local Inbox")
+        Text("Save & Send Note")
     }
     Spacer(modifier = Modifier.height(4.dp))
     notes.forEach { note ->
@@ -189,10 +356,23 @@ private fun PermissionsTab() {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Explicit Permission Gates", style = MaterialTheme.typography.titleMedium)
+            Text("• Files: SAF picker only (no all-files access)")
+            Text("• Clipboard: Foreground/explicit paste only")
             Text("• Notifications (NLS): Disabled until opted in")
             Text("• Camera / Mic: Fresh session consent required")
             Text("• SMS / Call Log: Not requested (policy-gated)")
             Text("• Root / ADB: Never required")
         }
     }
+}
+
+private fun resolveDisplayName(context: Context, uri: Uri): String {
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+        ?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) return cursor.getString(idx) ?: "shared_file.bin"
+            }
+        }
+    return "shared_file.bin"
 }

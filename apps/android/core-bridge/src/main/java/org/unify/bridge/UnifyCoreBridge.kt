@@ -1,7 +1,7 @@
 package org.unify.bridge
 
 /**
- * Bridge contract between Kotlin Android services and the shared Rust core (unify-ffi).
+ * Real JNI bridge between Kotlin Android services and the shared Rust core (`unify-ffi`).
  */
 object UnifyCoreBridge {
     const val PROTOCOL_MAJOR: Int = 1
@@ -16,4 +16,13 @@ object UnifyCoreBridge {
     }
 
     external fun nativeProtocolVersion(): Int
+    external fun nativeLocalPeerId(): String
+    external fun nativeSendNote(targetAddr: String, inviteJson: String, bodyText: String): String
+    external fun nativeSendClip(targetAddr: String, inviteJson: String, clipText: String): String
+    external fun nativeSendFile(
+        targetAddr: String,
+        inviteJson: String,
+        filePath: String,
+        displayName: String,
+    ): String
 }

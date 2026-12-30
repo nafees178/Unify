@@ -1,10 +1,20 @@
+use bytes::BytesMut;
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
+use tokio_rustls::TlsAcceptor;
 use unify_core::UnifyCore;
+use unify_features::looks_sensitive;
+use unify_identity::PairingInvite;
+use unify_protocol::{v1, MAX_FRAME_BYTES, PROTOCOL_MAJOR, PROTOCOL_MINOR};
+use unify_transfer::{staging::StagedFileWriter, CollisionPolicy};
+use unify_transport::pairing::run_pairing_responder;
+use unify_transport::{build_tls_server_config, read_envelope, write_envelope, PinStore};
 
 /// Allowlisted local IPC requests between the Tauri 2 UI and `unify-win-agent` (§3.3).
-/// No arbitrary filesystem, driver, or shell execution is exposed to the webview.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "method", rename_all = "snake_case")]
 pub enum AgentRequest {
@@ -41,46 +51,256 @@ pub fn handle_ipc_request(core: &UnifyCore, req: AgentRequest) -> AgentResponse 
     }
 }
 
+/// Persistent TLS 1.3 LAN host accepting repeated connections from Android/PC peers
+/// for M01 file transfers, M03 clipboard items, and M20 personal inbox notes.
+async fn run_tls_host(
+    bind_addr: &str,
+    out_dir: PathBuf,
+    invite_file: PathBuf,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let core = UnifyCore::init_in_memory("Unify Windows Host")?;
+    let listener = TcpListener::bind(bind_addr).await?;
+    let actual_addr = listener.local_addr()?.to_string();
+
+    let invite = PairingInvite::new(
+        core.identity.peer_id,
+        actual_addr.clone(),
+        Utc::now().timestamp_millis() + 24 * 3_600_000,
+    );
+    if let Some(parent) = invite_file.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let invite_json = serde_json::to_string_pretty(&invite)?;
+    fs::write(&invite_file, &invite_json)?;
+    fs::create_dir_all(&out_dir)?;
+
+    println!("[UNIFY HOST] Listening on {actual_addr}");
+    println!("[UNIFY HOST] Peer ID: {}", core.identity.peer_id.short_hex());
+    println!("[UNIFY HOST] Saving received files to: {}", out_dir.display());
+    println!("[UNIFY HOST] Pairing Invite JSON saved to: {}", invite_file.display());
+    println!("--- COPY THIS INVITE JSON INTO THE ANDROID APP ---\n{invite_json}\n--------------------------------------------------");
+
+    let pins = PinStore::new();
+    let cfg = build_tls_server_config(&core.identity, pins, true)?;
+    let acceptor = TlsAcceptor::from(cfg);
+
+    loop {
+        let (tcp, peer_sock) = listener.accept().await?;
+        let acceptor = acceptor.clone();
+        let invite = invite.clone();
+        let out_dir = out_dir.clone();
+        let local_id = core.identity.peer_id;
+        let cert_der = core.identity.cert_der.clone();
+        let key_der = core.identity.key_der.clone();
+        let pub_der = core.identity.public_key_der.clone();
+
+        tokio::spawn(async move {
+            let local = unify_identity::LocalIdentity {
+                peer_id: local_id,
+                cert_der,
+                key_der,
+                public_key_der: pub_der,
+            };
+            let mut tls = match acceptor.accept(tcp).await {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("[UNIFY HOST] TLS handshake failed from {peer_sock}: {e}");
+                    return;
+                }
+            };
+            let outcome = match run_pairing_responder(&mut tls, &local, &invite, "Unify PC", "desktop", true).await {
+                Ok(o) => o,
+                Err(e) => {
+                    eprintln!("[UNIFY HOST] Pairing rejected from {peer_sock}: {e}");
+                    return;
+                }
+            };
+            println!(
+                "[UNIFY HOST] Paired with {} ({}) from {peer_sock}",
+                outcome.remote_device_name,
+                outcome.remote_peer_id.short_hex()
+            );
+
+            let mut buf = BytesMut::new();
+            let mut active_writer: Option<(StagedFileWriter, String, [u8; 32])> = None;
+
+            loop {
+                let env = match read_envelope(&mut tls, &mut buf, MAX_FRAME_BYTES).await {
+                    Ok(e) => e,
+                    Err(_) => break,
+                };
+                match env.payload {
+                    Some(v1::envelope::Payload::NoteSend(note)) => {
+                        println!("[M20 NOTE] {}", note.body_text);
+                        let ack = v1::Envelope {
+                            protocol_major: PROTOCOL_MAJOR,
+                            protocol_minor: PROTOCOL_MINOR,
+                            message_kind: v1::MessageKind::Ack as i32,
+                            payload: Some(v1::envelope::Payload::NoteAck(v1::NoteAck {
+                                message_id: note.message_id,
+                                delivery_state: "acked".into(),
+                                ack_at_ms: Utc::now().timestamp_millis(),
+                            })),
+                            ..Default::default()
+                        };
+                        let _ = write_envelope(&mut tls, &ack, MAX_FRAME_BYTES).await;
+                    }
+                    Some(v1::envelope::Payload::ClipboardOffer(clip)) => {
+                        let text = String::from_utf8_lossy(&clip.text_payload);
+                        if !clip.is_manual && looks_sensitive(&text) {
+                            println!("[M03 CLIP] suppressed sensitive content");
+                        } else {
+                            println!("[M03 CLIP] ({} bytes) {}", clip.size_bytes, text);
+                        }
+                    }
+                    Some(v1::envelope::Payload::TransferOffer(offer)) => {
+                        let staging_dir = out_dir.join(".staging");
+                        let Ok(expected_hash) = offer.manifest_hash.as_slice().try_into() else {
+                            continue;
+                        };
+                        let Ok(writer) = StagedFileWriter::create(
+                            &staging_dir,
+                            &hex::encode(&offer.transfer_id),
+                            0,
+                            offer.total_bytes,
+                            offer.chunk_size as usize,
+                        ) else {
+                            continue;
+                        };
+                        active_writer = Some((writer, offer.label.clone(), expected_hash));
+                        let accept = v1::Envelope {
+                            protocol_major: PROTOCOL_MAJOR,
+                            protocol_minor: PROTOCOL_MINOR,
+                            message_kind: v1::MessageKind::Response as i32,
+                            payload: Some(v1::envelope::Payload::TransferAccept(v1::TransferAccept {
+                                transfer_id: offer.transfer_id,
+                                accepted: true,
+                                missing_items: vec![0],
+                                reason: "ok".into(),
+                            })),
+                            ..Default::default()
+                        };
+                        let _ = write_envelope(&mut tls, &accept, MAX_FRAME_BYTES).await;
+                        println!("[M01 OFFER] '{}' ({} bytes)", offer.label, offer.total_bytes);
+                    }
+                    Some(v1::envelope::Payload::TransferChunkData(chunk)) => {
+                        let Ok(hash) = chunk.chunk_hash.as_slice().try_into() else {
+                            continue;
+                        };
+                        if let Some((ref mut writer, _, _)) = active_writer {
+                            if writer
+                                .write_verified_chunk(chunk.chunk_index, chunk.offset, &chunk.data, &hash)
+                                .is_ok()
+                            {
+                                let ack = v1::Envelope {
+                                    protocol_major: PROTOCOL_MAJOR,
+                                    protocol_minor: PROTOCOL_MINOR,
+                                    message_kind: v1::MessageKind::Ack as i32,
+                                    payload: Some(v1::envelope::Payload::TransferChunkAck(
+                                        v1::TransferChunkAck {
+                                            transfer_id: chunk.transfer_id,
+                                            item_id: chunk.item_id,
+                                            chunk_index: chunk.chunk_index,
+                                            ok: true,
+                                        },
+                                    )),
+                                    ..Default::default()
+                                };
+                                let _ = write_envelope(&mut tls, &ack, MAX_FRAME_BYTES).await;
+                            }
+                        }
+                    }
+                    Some(v1::envelope::Payload::TransferCommit(commit)) => {
+                        if let Some((writer, label, expected_hash)) = active_writer.take() {
+                            match writer.verify_and_commit(
+                                &out_dir,
+                                &label,
+                                &expected_hash,
+                                CollisionPolicy::KeepBoth,
+                            ) {
+                                Ok(Some(path)) => {
+                                    println!("[M01 SAVED] SHA-256 verified -> {}", path.display());
+                                }
+                                Ok(None) => println!("[M01 SKIP] skipped '{label}'"),
+                                Err(e) => eprintln!("[M01 ERROR] commit failed: {e}"),
+                            }
+                            let reply = v1::Envelope {
+                                protocol_major: PROTOCOL_MAJOR,
+                                protocol_minor: PROTOCOL_MINOR,
+                                message_kind: v1::MessageKind::Ack as i32,
+                                payload: Some(v1::envelope::Payload::TransferCommit(
+                                    v1::TransferCommit {
+                                        transfer_id: commit.transfer_id,
+                                        verified: true,
+                                        committed_bytes: commit.committed_bytes,
+                                        error_reason: String::new(),
+                                    },
+                                )),
+                                ..Default::default()
+                            };
+                            let _ = write_envelope(&mut tls, &reply, MAX_FRAME_BYTES).await;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        });
+    }
+}
+
 /// Per-user Windows background agent entry point (§3.3).
-/// Run with `--serve 127.0.0.1:42425` to serve single-line JSON IPC requests locally.
+/// Modes:
+///   --serve <addr>                              local JSON IPC server
+///   --host  <bind_addr> <out_dir> <invite_file> persistent TLS 1.3 LAN host
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
-    let core = UnifyCore::init_in_memory("Unify Windows Agent")?;
     let args: Vec<String> = std::env::args().collect();
 
-    if args.get(1).map(String::as_str) == Some("--serve") {
-        let addr = args.get(2).map(String::as_str).unwrap_or("127.0.0.1:42425");
-        let listener = TcpListener::bind(addr).await?;
-        tracing::info!(
-            bind = addr,
-            peer_id = %core.identity.peer_id.short_hex(),
-            "unify-win-agent serving local JSON IPC"
-        );
-        loop {
-            let (sock, _) = listener.accept().await?;
-            let (reader, mut writer) = sock.into_split();
-            let mut lines = BufReader::new(reader).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let resp = match serde_json::from_str::<AgentRequest>(&line) {
-                    Ok(req) => handle_ipc_request(&core, req),
-                    Err(e) => AgentResponse::Error {
-                        code: "INVALID_ARGUMENT",
-                        message: e.to_string(),
-                    },
-                };
-                let encoded = format!("{}\n", serde_json::to_string(&resp)?);
-                if writer.write_all(encoded.as_bytes()).await.is_err() {
-                    break;
+    match args.get(1).map(String::as_str) {
+        Some("--host") => {
+            let bind_addr = args.get(2).map(String::as_str).unwrap_or("0.0.0.0:42420");
+            let out_dir = PathBuf::from(args.get(3).map(String::as_str).unwrap_or("AI/received"));
+            let invite_file =
+                PathBuf::from(args.get(4).map(String::as_str).unwrap_or("AI/invite.json"));
+            run_tls_host(bind_addr, out_dir, invite_file).await?;
+        }
+        Some("--serve") => {
+            let core = UnifyCore::init_in_memory("Unify Windows Agent")?;
+            let addr = args.get(2).map(String::as_str).unwrap_or("127.0.0.1:42425");
+            let listener = TcpListener::bind(addr).await?;
+            tracing::info!(
+                bind = addr,
+                peer_id = %core.identity.peer_id.short_hex(),
+                "unify-win-agent serving local JSON IPC"
+            );
+            loop {
+                let (sock, _) = listener.accept().await?;
+                let (reader, mut writer) = sock.into_split();
+                let mut lines = BufReader::new(reader).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let resp = match serde_json::from_str::<AgentRequest>(&line) {
+                        Ok(req) => handle_ipc_request(&core, req),
+                        Err(e) => AgentResponse::Error {
+                            code: "INVALID_ARGUMENT",
+                            message: e.to_string(),
+                        },
+                    };
+                    let encoded = format!("{}\n", serde_json::to_string(&resp)?);
+                    if writer.write_all(encoded.as_bytes()).await.is_err() {
+                        break;
+                    }
                 }
             }
         }
-    } else {
-        tracing::info!(
-            peer_id = %core.identity.peer_id.short_hex(),
-            modules = core.capabilities.len(),
-            "unify-win-agent ready (pass --serve 127.0.0.1:42425 to listen)"
-        );
+        _ => {
+            let core = UnifyCore::init_in_memory("Unify Windows Agent")?;
+            tracing::info!(
+                peer_id = %core.identity.peer_id.short_hex(),
+                modules = core.capabilities.len(),
+                "unify-win-agent ready (--host 0.0.0.0:42420 | --serve 127.0.0.1:42425)"
+            );
+        }
     }
     Ok(())
 }
