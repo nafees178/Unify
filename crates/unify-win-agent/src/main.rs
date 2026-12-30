@@ -3,16 +3,19 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 use unify_core::UnifyCore;
+use unify_db::PeerRecord;
 use unify_features::looks_sensitive;
-use unify_identity::PairingInvite;
+use unify_identity::{InviteRegistry, PairingInvite};
 use unify_protocol::{v1, MAX_FRAME_BYTES, PROTOCOL_MAJOR, PROTOCOL_MINOR};
 use unify_transfer::{staging::StagedFileWriter, CollisionPolicy};
 use unify_transport::pairing::run_pairing_responder;
 use unify_transport::{build_tls_server_config, read_envelope, write_envelope, PinStore};
+use unify_types::{GrantEpoch, PeerId, TrustState, UnifyError};
 
 /// Allowlisted local IPC requests between the Tauri 2 UI and `unify-win-agent` (§3.3).
 #[derive(Debug, Deserialize)]
@@ -59,6 +62,64 @@ fn default_db_path() -> PathBuf {
     }
 }
 
+/// Authorize a peer completing the pairing handshake against persistent SQLite trust state
+/// and a single-use, expiring `InviteRegistry`.
+/// - Revoked peers are always rejected.
+/// - Already-trusted peers are recognized without re-consuming the invite.
+/// - New peers must present an unexpired, unconsumed invite; on success they are persisted.
+pub fn authorize_paired_peer(
+    core: &UnifyCore,
+    registry: &mut InviteRegistry,
+    invite: &PairingInvite,
+    remote_peer_id: PeerId,
+    remote_name: &str,
+    remote_device_type: &str,
+    now_ms: i64,
+) -> Result<(), UnifyError> {
+    if let Some(existing) = core.db.get_peer(&remote_peer_id)? {
+        match existing.trust_state {
+            TrustState::Revoked => {
+                let _ = core.db.record_audit(
+                    Some(&remote_peer_id),
+                    "core.trust",
+                    "revoked_peer_rejected",
+                    "denied",
+                    None,
+                );
+                return Err(UnifyError::Revoked("peer is revoked".into()));
+            }
+            TrustState::Trusted => {
+                let mut updated = existing;
+                updated.last_seen = Some(now_ms);
+                core.db.upsert_peer(&updated)?;
+                return Ok(());
+            }
+            TrustState::Discovered | TrustState::PairingPending => {}
+        }
+    }
+
+    registry.consume(invite, now_ms)?;
+    core.db.upsert_peer(&PeerRecord {
+        peer_id: remote_peer_id,
+        public_key: remote_peer_id.as_bytes().to_vec(),
+        alias: None,
+        reported_name: remote_name.to_string(),
+        device_type: remote_device_type.to_string(),
+        trust_state: TrustState::Trusted,
+        grant_epoch: GrantEpoch(1),
+        paired_at: Some(now_ms),
+        last_seen: Some(now_ms),
+    })?;
+    let _ = core.db.record_audit(
+        Some(&remote_peer_id),
+        "core.trust",
+        "peer_paired",
+        "ok",
+        None,
+    );
+    Ok(())
+}
+
 /// Persistent TLS 1.3 LAN host accepting repeated connections from Android/PC peers
 /// for M01 file transfers, M03 clipboard items, and M20 personal inbox notes.
 async fn run_tls_host(
@@ -92,11 +153,13 @@ async fn run_tls_host(
     let pins = PinStore::new();
     let cfg = build_tls_server_config(&core.identity, pins, true)?;
     let acceptor = TlsAcceptor::from(cfg);
+    let invite_registry = Arc::new(Mutex::new(InviteRegistry::default()));
 
     loop {
         let (tcp, peer_sock) = listener.accept().await?;
         let acceptor = acceptor.clone();
         let invite = invite.clone();
+        let invite_registry = Arc::clone(&invite_registry);
         let out_dir = out_dir.clone();
         let local_id = core.identity.peer_id;
         let cert_der = core.identity.cert_der.clone();
@@ -124,8 +187,27 @@ async fn run_tls_host(
                     return;
                 }
             };
+            let auth_res = (|| -> Result<(), UnifyError> {
+                let agent_core = UnifyCore::init_at_path(&default_db_path(), "Unify Windows Host")?;
+                let mut reg = invite_registry
+                    .lock()
+                    .map_err(|_| UnifyError::TransientIo("invite registry poisoned".into()))?;
+                authorize_paired_peer(
+                    &agent_core,
+                    &mut reg,
+                    &invite,
+                    outcome.remote_peer_id,
+                    &outcome.remote_device_name,
+                    &outcome.remote_device_type,
+                    Utc::now().timestamp_millis(),
+                )
+            })();
+            if let Err(e) = auth_res {
+                eprintln!("[UNIFY HOST] Trust check rejected {peer_sock}: {e}");
+                return;
+            }
             println!(
-                "[UNIFY HOST] Paired with {} ({}) from {peer_sock}",
+                "[UNIFY HOST] Authorized {} ({}) from {peer_sock}",
                 outcome.remote_device_name,
                 outcome.remote_peer_id.short_hex()
             );
@@ -379,5 +461,27 @@ mod tests {
     fn ipc_rejects_unknown_method() {
         let parsed = serde_json::from_str::<AgentRequest>(r#"{"method":"run_shell"}"#);
         assert!(parsed.is_err());
+    }
+
+    #[test]
+    fn invite_registry_enforces_single_use_expiry_and_revocation() {
+        let core = UnifyCore::init_in_memory("test-host").unwrap();
+        let mut reg = InviteRegistry::default();
+        let inv = PairingInvite::new(core.identity.peer_id, "127.0.0.1:42420".into(), 10_000);
+        let peer_a = PeerId([1u8; 32]);
+        let peer_b = PeerId([2u8; 32]);
+
+        // Expired invite rejected
+        assert!(authorize_paired_peer(&core, &mut reg, &inv, peer_a, "Phone A", "phone", 10_000).is_err());
+        // First valid peer accepted & persisted
+        assert!(authorize_paired_peer(&core, &mut reg, &inv, peer_a, "Phone A", "phone", 1_000).is_ok());
+        assert_eq!(core.db.get_peer(&peer_a).unwrap().unwrap().trust_state, TrustState::Trusted);
+        // Same trusted peer reconnecting allowed
+        assert!(authorize_paired_peer(&core, &mut reg, &inv, peer_a, "Phone A", "phone", 2_000).is_ok());
+        // Different unknown peer replaying consumed invite rejected
+        assert!(authorize_paired_peer(&core, &mut reg, &inv, peer_b, "Phone B", "phone", 2_000).is_err());
+        // Revoked peer rejected even with valid invite
+        core.db.revoke_peer(&peer_a).unwrap();
+        assert!(authorize_paired_peer(&core, &mut reg, &inv, peer_a, "Phone A", "phone", 3_000).is_err());
     }
 }
