@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useUnifyAgent } from "./hooks/useUnifyAgent";
+import { useUnifyAgent, type AuditEvent } from "./hooks/useUnifyAgent";
 import { WINDOWS_ROUTES, type CapabilityStatus } from "./routes/routes";
 
 interface NoteEntry {
@@ -40,6 +40,8 @@ export function App() {
   const [pairError, setPairError] = useState<string | null>(null);
   const [hostRunning, setHostRunning] = useState(false);
   const [hostInviteFile, setHostInviteFile] = useState<string | null>(null);
+  const [copiedInvite, setCopiedInvite] = useState(false);
+  const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
   const [notes, setNotes] = useState<NoteEntry[]>(() => {
     try {
       const saved = localStorage.getItem(NOTES_STORAGE_KEY);
@@ -84,6 +86,9 @@ export function App() {
         if (st.running && st.invite_json) {
           setInviteJson(st.invite_json);
         }
+      }).catch(() => {});
+      agent.listAuditEvents().then((evts) => {
+        if (evts) setAuditEvents(evts);
       }).catch(() => {});
     };
     loadNotesAndHost();
@@ -214,21 +219,37 @@ export function App() {
             )}
             {pairError && <p style={{ color: "var(--warn)", fontSize: 13 }}>{pairError}</p>}
             {inviteJson && (
-              <textarea
-                readOnly
-                rows={7}
-                value={inviteJson}
-                style={{
-                  width: "100%",
-                  padding: 10,
-                  borderRadius: 8,
-                  border: "1px solid var(--border)",
-                  background: "var(--bg)",
-                  color: "var(--text)",
-                  fontFamily: "monospace",
-                  fontSize: 12,
-                }}
-              />
+              <div>
+                <textarea
+                  readOnly
+                  rows={7}
+                  value={inviteJson}
+                  style={{
+                    width: "100%",
+                    padding: 10,
+                    borderRadius: 8,
+                    border: "1px solid var(--border)",
+                    background: "var(--bg)",
+                    color: "var(--text)",
+                    fontFamily: "monospace",
+                    fontSize: 12,
+                  }}
+                />
+                <div style={{ marginTop: 8 }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(inviteJson).then(() => {
+                        setCopiedInvite(true);
+                        window.setTimeout(() => setCopiedInvite(false), 2000);
+                      }).catch(() => {});
+                    }}
+                    style={{ padding: "6px 12px", borderRadius: 6, cursor: "pointer" }}
+                  >
+                    {copiedInvite ? "Copied!" : "Copy Invite JSON"}
+                  </button>
+                </div>
+              </div>
             )}
             <h3 style={{ fontSize: 15, marginTop: 18 }}>Trusted Peers ({agent.peers.length})</h3>
             {agent.peers.length === 0 ? (
@@ -300,6 +321,34 @@ export function App() {
                 </div>
               ))}
             </div>
+            {auditEvents.length > 0 && (
+              <div style={{ marginTop: 18 }}>
+                <h3 style={{ fontSize: 15, marginBottom: 8 }}>Live Activity Feed (SQLite)</h3>
+                <div style={{ display: "grid", gap: 6 }}>
+                  {auditEvents.slice(0, 12).map((ev, idx) => (
+                    <div
+                      key={`${ev.created_at_ms}-${ev.module_id}-${idx}`}
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        fontSize: 12,
+                        padding: "6px 10px",
+                        borderRadius: 6,
+                        border: "1px solid var(--border)",
+                        background: "var(--bg)",
+                      }}
+                    >
+                      <span>
+                        <strong>{ev.module_id}</strong> · {ev.action_code} ({ev.outcome})
+                      </span>
+                      <span style={{ color: "var(--text-muted)" }}>
+                        {new Date(ev.created_at_ms).toLocaleTimeString()}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </section>
         )}
 

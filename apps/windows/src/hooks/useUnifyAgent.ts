@@ -19,6 +19,13 @@ export interface TrustedPeer {
   grant_epoch: number;
 }
 
+export interface AuditEvent {
+  module_id: string;
+  action_code: string;
+  outcome: string;
+  created_at_ms: number;
+}
+
 interface TauriCoreApi {
   invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;
 }
@@ -112,6 +119,12 @@ export function useUnifyAgent() {
     return invoke<string>("stop_host_agent");
   };
 
+  const listAuditEvents = async (): Promise<AuditEvent[] | null> => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    return invoke<AuditEvent[]>("list_audit_events");
+  };
+
   return {
     isTauri,
     status,
@@ -125,5 +138,6 @@ export function useUnifyAgent() {
     getHostStatus,
     startHostAgent,
     stopHostAgent,
+    listAuditEvents,
   };
 }
