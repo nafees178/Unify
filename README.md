@@ -19,4 +19,4 @@ Early R0 foundation — repository scaffold initialized. No modules are released
 
 ## License
 
-GNU General Public License v3.0 or later (`GPL-3.0-or-later`; see [LICENSE](LICENSE) and [NOTICE](NOTICE)). Anyone who modifies or builds upon Unify and distributes it must also share their complete corresponding source code under the same license. Third-party components retain their respective licenses.
+GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`; see [LICENSE](LICENSE) and [NOTICE](NOTICE)). Anyone who modifies, builds upon, or runs a modified version of Unify over a network must share their complete corresponding source code under the same license. Third-party components retain their respective licenses.
