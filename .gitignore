@@ -1,0 +1,99 @@
+# Local AI / custom debugging and helper tooling (never commit)
+AI/
+
+# Rust / Cargo
+target/
+**/*.rs.bk
+*.rlib
+
+# Node / pnpm / Vite / Tauri
+node_modules/
+dist/
+dist-ssr/
+.vite/
+*.local
+apps/windows/src-tauri/target/
+apps/windows/src-tauri/gen/schemas/
+
+# Android / Gradle / Kotlin
+.gradle/
+**/build/
+local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+*.jks
+*.keystore
+*.hprof
+captures/
+.externalNativeBuild/
+.cxx/
+*.iml
+apps/android/core-bridge/src/main/jniLibs/
+
+# Native Windows / C++ / WDK
+*.obj
+*.o
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.ilk
+*.pch
+*.idb
+*.tlog
+*.lastbuildstate
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+ARM64/
+*.pfx
+*.cer
+*.pvk
+*.snk
+*.cat
+*.sys
+
+# Protobuf / generated artifacts (keep checked-in generated sources if tracked explicitly)
+# None ignored globally so CI drift checks work
+
+# Databases, runtime data, and logs
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.log
+*.tmp
+*.temp
+
+# Secrets and local environment overrides
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# IDE and OS files
+.vscode/
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Python caches (for tools/ scripts)
+__pycache__/
+*.py[cod]
+.venv/
+venv/

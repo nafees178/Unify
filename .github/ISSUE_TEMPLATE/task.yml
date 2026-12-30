@@ -1,0 +1,34 @@
+name: Task / Module Work Package
+description: Track an implementation task or spike from the master plan.
+labels: ["task"]
+body:
+  - type: input
+    id: task_id
+    attributes:
+      label: Task / Spike ID
+      placeholder: "e.g., F06, SP01, M01-T03"
+    validations:
+      required: true
+  - type: input
+    id: req_ids
+    attributes:
+      label: Requirement IDs (Appendix A)
+      placeholder: "e.g., M01-R08, M01-R09"
+  - type: textarea
+    id: approach
+    attributes:
+      label: Technical Approach
+  - type: textarea
+    id: permissions
+    attributes:
+      label: Platform / Permission / Consent Impact
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance Tests & Error States
+    validations:
+      required: true
+  - type: textarea
+    id: security
+    attributes:
+      label: Security / Retention Notes
