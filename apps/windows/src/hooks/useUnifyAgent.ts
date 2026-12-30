@@ -90,6 +90,28 @@ export function useUnifyAgent() {
     return epoch;
   };
 
+  const getHostStatus = async (): Promise<{
+    running: boolean;
+    invite_file: string;
+    invite_json: string | null;
+  } | null> => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    return invoke("get_host_status");
+  };
+
+  const startHostAgent = async (bindAddr = "0.0.0.0:42420"): Promise<string | null> => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    return invoke<string>("start_host_agent", { bindAddr });
+  };
+
+  const stopHostAgent = async (): Promise<string | null> => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    return invoke<string>("stop_host_agent");
+  };
+
   return {
     isTauri,
     status,
@@ -100,5 +122,8 @@ export function useUnifyAgent() {
     checkHandoffUrl,
     generatePairingInvite,
     revokePeer,
+    getHostStatus,
+    startHostAgent,
+    stopHostAgent,
   };
 }

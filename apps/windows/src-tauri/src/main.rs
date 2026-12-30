@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use tauri::State;
 use unify_core::UnifyCore;
@@ -8,6 +9,7 @@ use unify_types::{Capability, OperationId};
 
 struct AppState {
     core: Mutex<UnifyCore>,
+    host_proc: Mutex<Option<Child>>,
 }
 
 fn default_db_path() -> PathBuf {
@@ -117,6 +119,96 @@ fn revoke_peer(state: State<'_, AppState>, peer_id_hex: String) -> Result<u64, S
     Ok(new_epoch.0)
 }
 
+fn default_data_dir() -> PathBuf {
+    default_db_path()
+        .parent()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn find_agent_binary() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join("unify-win-agent.exe");
+            if sibling.exists() {
+                return sibling;
+            }
+        }
+    }
+    PathBuf::from("unify-win-agent.exe")
+}
+
+#[tauri::command]
+fn get_host_status(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let mut guard = state
+        .host_proc
+        .lock()
+        .map_err(|_| "host lock poisoned".to_string())?;
+    let running = if let Some(child) = guard.as_mut() {
+        match child.try_wait() {
+            Ok(None) => true,
+            _ => {
+                *guard = None;
+                false
+            }
+        }
+    } else {
+        false
+    };
+    let invite_file = default_data_dir().join("invite.json");
+    let invite_json = std::fs::read_to_string(&invite_file).ok();
+    Ok(serde_json::json!({
+        "running": running,
+        "invite_file": invite_file.display().to_string(),
+        "invite_json": invite_json,
+    }))
+}
+
+#[tauri::command]
+fn start_host_agent(state: State<'_, AppState>, bind_addr: String) -> Result<String, String> {
+    let mut guard = state
+        .host_proc
+        .lock()
+        .map_err(|_| "host lock poisoned".to_string())?;
+    if let Some(child) = guard.as_mut() {
+        if matches!(child.try_wait(), Ok(None)) {
+            return Ok("already_running".into());
+        }
+    }
+    let data_dir = default_data_dir();
+    let received_dir = data_dir.join("received");
+    let invite_file = data_dir.join("invite.json");
+    let agent_bin = find_agent_binary();
+    let child = Command::new(&agent_bin)
+        .args([
+            "--host",
+            bind_addr.trim(),
+            &received_dir.to_string_lossy(),
+            &invite_file.to_string_lossy(),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("failed to launch {}: {e}", agent_bin.display()))?;
+    *guard = Some(child);
+    Ok("started".into())
+}
+
+#[tauri::command]
+fn stop_host_agent(state: State<'_, AppState>) -> Result<String, String> {
+    let mut guard = state
+        .host_proc
+        .lock()
+        .map_err(|_| "host lock poisoned".to_string())?;
+    if let Some(mut child) = guard.take() {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Ok("stopped".into());
+    }
+    Ok("not_running".into())
+}
+
 fn main() {
     let db_path = default_db_path();
     let core = UnifyCore::init_at_path(&db_path, "Unify Desktop")
@@ -125,6 +217,7 @@ fn main() {
     tauri::Builder::default()
         .manage(AppState {
             core: Mutex::new(core),
+            host_proc: Mutex::new(None),
         })
         .setup(|app| {
             use tauri::menu::{Menu, MenuItem};
@@ -145,6 +238,14 @@ fn main() {
                         }
                     }
                     "quit" => {
+                        if let Some(state) = app.try_state::<AppState>() {
+                            if let Ok(mut guard) = state.host_proc.lock() {
+                                if let Some(mut child) = guard.take() {
+                                    let _ = child.kill();
+                                    let _ = child.wait();
+                                }
+                            }
+                        }
                         app.exit(0);
                     }
                     _ => {}
@@ -161,6 +262,9 @@ fn main() {
             generate_pairing_invite,
             list_trusted_peers,
             revoke_peer,
+            get_host_status,
+            start_host_agent,
+            stop_host_agent,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Unify desktop application");
