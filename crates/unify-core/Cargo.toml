@@ -16,3 +16,8 @@ unify-protocol.workspace = true
 unify-transfer.workspace = true
 unify-transport.workspace = true
 unify-types.workspace = true
+
+[dev-dependencies]
+unify-automation.workspace = true
+unify-plugin-host.workspace = true
+unify-sync.workspace = true
