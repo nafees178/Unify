@@ -1,8 +1,11 @@
 package org.unify.app.notifications
 
 import android.app.Notification
+import android.content.Context
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import org.unify.bridge.UnifyCoreBridge
+import java.util.concurrent.Executors
 
 /**
  * Opt-in NotificationListenerService for M05 Unified Notification Center (§8 M05-T01).
@@ -13,28 +16,45 @@ import android.service.notification.StatusBarNotification
  * - Never retains message history or logs private notification payloads.
  */
 class UnifyNotificationListener : NotificationListenerService() {
+    private val executor = Executors.newSingleThreadExecutor()
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val notification = sbn?.notification ?: return
-        // Skip ongoing/foreground service indicators and group summaries.
         if ((notification.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
         if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
-        // Respect lock-screen secret visibility.
         if (notification.visibility == Notification.VISIBILITY_SECRET) return
 
         val extras = notification.extras ?: return
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
-        if (looksLikeOtp(text)) return
+        if (looksLikeOtp(title) || looksLikeOtp(text)) return
 
-        // Forwarding requires an active paired peer with explicit M05 grant + app allowlist.
         val pkg = sbn.packageName ?: return
-        if (!allowedPackages.contains(pkg)) return
+        val prefs = getSharedPreferences("unify_prefs", Context.MODE_PRIVATE)
+        val forwardEnabled = prefs.getBoolean("m05_forward_enabled", false)
+        if (!forwardEnabled) return
+
+        val addr = prefs.getString("target_addr", "").orEmpty()
+        val invite = prefs.getString("invite_json", "").orEmpty()
+        if (addr.isBlank() || invite.isBlank()) return
+
+        if (allowedPackages.isNotEmpty() && !allowedPackages.contains(pkg)) return
+
+        val preview = text.take(160)
+        executor.execute {
+            UnifyCoreBridge.nativeSendNotification(addr, invite, pkg, title.take(120), preview)
+        }
         onAllowedNotification?.invoke(pkg, sbn.key, System.currentTimeMillis())
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         val key = sbn?.key ?: return
         onNotificationRemoved?.invoke(key)
+    }
+
+    override fun onDestroy() {
+        executor.shutdownNow()
+        super.onDestroy()
     }
 
     companion object {

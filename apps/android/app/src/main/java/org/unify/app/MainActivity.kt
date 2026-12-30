@@ -473,6 +473,9 @@ private fun ToolsTab(
 @Composable
 private fun PermissionsTab() {
     val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("unify_prefs", Context.MODE_PRIVATE) }
+    var m05Enabled by remember { mutableStateOf(prefs.getBoolean("m05_forward_enabled", false)) }
+
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Explicit Permission Gates", style = MaterialTheme.typography.titleMedium)
@@ -482,6 +485,20 @@ private fun PermissionsTab() {
             Text("• Camera / Mic: Fresh session consent required")
             Text("• SMS / Call Log: Not requested (policy-gated)")
             Text("• Root / ADB: Never required")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Forward Allowed Notifications (M05)")
+                Switch(
+                    checked = m05Enabled,
+                    onCheckedChange = {
+                        m05Enabled = it
+                        prefs.edit().putBoolean("m05_forward_enabled", it).apply()
+                    },
+                )
+            }
             OutlinedButton(
                 onClick = {
                     context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
