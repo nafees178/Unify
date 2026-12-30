@@ -179,4 +179,68 @@ mod tests {
 
         let _ = fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn multi_megabyte_streamed_staging_resume_and_keep_both() {
+        let base = std::env::temp_dir().join(format!("unify_xfer_16m_{}", std::process::id()));
+        let staging = base.join("stage");
+        let dest = base.join("dest");
+        let _ = fs::remove_dir_all(&base);
+
+        const CHUNK: usize = 256 * 1024;
+        const COUNT: usize = 64; // 16 MiB
+        let total_bytes = (CHUNK * COUNT) as u64;
+
+        let mut hasher = Sha256::new();
+        let chunks: Vec<Vec<u8>> = (0..COUNT)
+            .map(|i| {
+                let b = vec![(i as u8).wrapping_mul(37).wrapping_add(13); CHUNK];
+                hasher.update(&b);
+                b
+            })
+            .collect();
+        let expected_whole: [u8; 32] = hasher.finalize().into();
+
+        let mut writer =
+            StagedFileWriter::create(&staging, "tx16m", 0, total_bytes, CHUNK).unwrap();
+
+        // Write even chunks first, verify odd chunks reported missing
+        for i in (0..COUNT).step_by(2) {
+            writer
+                .write_verified_chunk(i as u32, (i * CHUNK) as u64, &chunks[i], &sha256_bytes(&chunks[i]))
+                .unwrap();
+        }
+        assert_eq!(writer.missing_chunks().len(), COUNT / 2);
+
+        // Resume odd chunks
+        for i in (1..COUNT).step_by(2) {
+            writer
+                .write_verified_chunk(i as u32, (i * CHUNK) as u64, &chunks[i], &sha256_bytes(&chunks[i]))
+                .unwrap();
+        }
+        assert!(writer.missing_chunks().is_empty());
+
+        let first = writer
+            .verify_and_commit(&dest, "large.bin", &expected_whole, CollisionPolicy::KeepBoth)
+            .unwrap()
+            .unwrap();
+        assert_eq!(fs::metadata(&first).unwrap().len(), total_bytes);
+
+        // Second commit to same path must use KeepBoth and not overwrite first
+        let mut writer2 =
+            StagedFileWriter::create(&staging, "tx16m_dup", 0, total_bytes, CHUNK).unwrap();
+        for (i, c) in chunks.iter().enumerate() {
+            writer2
+                .write_verified_chunk(i as u32, (i * CHUNK) as u64, c, &sha256_bytes(c))
+                .unwrap();
+        }
+        let second = writer2
+            .verify_and_commit(&dest, "large.bin", &expected_whole, CollisionPolicy::KeepBoth)
+            .unwrap()
+            .unwrap();
+        assert_ne!(first, second);
+        assert!(first.exists() && second.exists());
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }
