@@ -1,24 +1,30 @@
 # Unify — Session Handoff
 
-- **Last Verified Branch/Repo:** `main` (`https://github.com/nafees178/Unify.git`)
+- **Last Verified Branch/Repo:** `main` (`e0832b0`, `https://github.com/nafees178/Unify.git`)
 - **Commit Author Policy:** `Nafees Ansari <70885999+nafees178@users.noreply.github.com>` (zero AI attribution)
-- **Local Gitignored Artifacts:** `AI/unify-windows-x64-portable.zip` (SHA-256 `C4BAE46A36CE4071A7D3F75167C0F8975407571DE356B3676583261DD3004267`), `AI/Unify-Master-Implementation-Plan.md`
+- **Artifacts:**
+  - Android debug APK: `apps/android/app/build/outputs/apk/debug/app-debug.apk` (`38,827,410` bytes, SHA-256 `15F051248797E001D420A1F16CD27A9250F598BD2E921C98464F488373D84F2A`) — **VERIFIED on Android 17 (API 37.0) emulator (`emulator-5554`)**
+  - Windows portable ZIP (gitignored): `AI/unify-windows-x64-portable.zip` (SHA-256 `68DD3713CBDFB127A5C2635245771215AAA13D1A0E535F1811552DF6A0E6C1F6`) — **VERIFIED via `tools/test/smoke-windows-desktop.ps1`**
 
-## Completed This Session
-- `bb2f4a7` — Added symmetric multi-peer `PeerRuntime` (`crates/unify-core/src/peer_runtime.rs`) + 3-peer ecosystem integration test (`crates/unify-core/tests/p2p_ecosystem.rs`).
-- `9c43eec` — Wired symmetric `PeerRuntime` JNI APIs (`unify-ffi`, `UnifyCoreBridge.kt`), bidirectional Android `NsdManager` (`UnifyDiscovery.kt`), `UnifyPeerService` foreground service, Android `Home` redesign, Windows auto-start `PeerRuntime`, `App.tsx` P2P redesign, and `ADR-0003`.
-- `8402123` — Added pure-Rust RFC 6762/6763 mDNS (`crates/unify-discovery/src/mdns.rs`), Windows **Nearby Devices** one-click **Pair**, and Android direct multi-peer `Files` tab.
-- Current commit — Added `QrBootstrapPayload` validation (`unify-discovery`), upgraded Android `Clip` and `Inbox` tabs for direct multi-peer sending + live received notes, and updated `CURRENT_STATE.md` / `SESSION_HANDOFF.md`.
+## Recent Commits
+- `e0832b0` — `fix(android): resolve Android 14+ connectedDevice FGS crash, DB init race, and add FFI panic guard` (+ `tools/test/smoke-android-app.ps1`).
+- `7a91785` — `feat(android): wire Tools tab URL handoff and Find Device directly to paired PeerRuntime peers`.
+- `0716947` — `chore(lock): sync Cargo.lock for unify-discovery tokio dependency`.
+- `b847e34` — `feat(p2p): add actionable error classification and QR bootstrap IPC/JNI`.
+- `1a6680b` — `feat(core): add per-pair capability matrix and restart/endpoint-change reconnect test`.
+- `37e56c6` — `feat(p2p): add QR bootstrap validation, direct Android Clip/Inbox send, and sync handoff docs`.
+- `8402123` — `feat(discovery): add pure-Rust RFC 6762 mDNS advertisement/discovery and direct multi-peer file send`.
+- `9c43eec` — `feat(p2p): wire symmetric PeerRuntime, bidirectional Android NSD/PeerService, SAS pairing, and auto-start Windows UI`.
+- `bb2f4a7` — `feat(core): add symmetric multi-peer PeerRuntime with SAS pairing and direct Android-to-Android tests`.
 
-## Exact Build & Test Commands
-- Core + mDNS tests: `cargo test -p unify-discovery -p unify-core`
-- Android native FFI: `powershell -ExecutionPolicy Bypass -File tools\build\build-android-ffi.ps1`
+## Exact Verification Commands
+- Core & mDNS tests: `cargo test -p unify-core -p unify-discovery` (`8/8` passed)
+- Android FFI: `powershell -ExecutionPolicy Bypass -File tools\build\build-android-ffi.ps1`
 - Android APK: `$env:JAVA_HOME='C:\Users\Nafees\.jdks\jbr-17.0.14'; $env:ANDROID_HOME='D:\AndroidStudio'; cd apps\android; .\gradlew.bat assembleDebug --no-daemon`
-- Windows frontend: `pnpm --dir apps/windows build`
-- Windows standalone release: `cargo build --release --manifest-path apps/windows/src-tauri/Cargo.toml`
-- Windows smoke test: `powershell -ExecutionPolicy Bypass -File tools\test\smoke-windows-desktop.ps1 -ExePath apps\windows\src-tauri\target\release\unify-desktop.exe`
+- Android runtime smoke test: `powershell -ExecutionPolicy Bypass -File tools\test\smoke-android-app.ps1` (**PASSED** on `emulator-5554` / API 37.0)
+- Windows smoke test: `powershell -ExecutionPolicy Bypass -File tools\test\smoke-windows-desktop.ps1 -ExePath apps\windows\src-tauri\target\release\unify-desktop.exe` (**PASSED**)
 
 ## Exact Next Task
-1. Render `QrBootstrapPayload` QR codes on Windows & Android and wire Android CameraX QR scanning to `decode_qr_bootstrap` → `nativeRequestPairing`.
-2. Add ecosystem grouping metadata + per-peer capability matrix display in Windows & Android UI.
-3. Execute physical multi-device LAN validation across PC, Android phone, and Android tablet (`L6`).
+1. Confirm the fixed APK runs cleanly on the user's physical Android phone & tablet and test real multi-device LAN discovery/pairing/transfer (`L6`).
+2. Add visual QR code rendering + Android CameraX QR scanner wired to `get_qr_bootstrap` / `nativeGetQrBootstrap` → `request_pairing`.
+3. Continue remaining external/hardware-dependent module work (`M02`/`M11` WDK/WHCP driver signing, `libwebrtc` native binaries, release signing keys).
