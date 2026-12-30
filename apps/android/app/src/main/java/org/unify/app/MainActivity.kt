@@ -72,6 +72,7 @@ import org.unify.app.network.UnifyHotspot
 import org.unify.app.scanner.UnifyScanner
 import org.unify.app.service.UnifyPeerService
 import org.unify.app.stylus.UnifyStylusPad
+import org.unify.app.ui.QrCodePanel
 import org.unify.bridge.UnifyCoreBridge
 import java.io.File
 
@@ -254,6 +255,7 @@ private fun HomeTab(
     var quickNote by remember { mutableStateOf("") }
     var manualHost by remember { mutableStateOf(targetAddr) }
     var showDiagnostics by remember { mutableStateOf(false) }
+    var showQr by remember { mutableStateOf(false) }
 
     val batteryPct = remember {
         val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
@@ -428,6 +430,15 @@ private fun HomeTab(
     }
 
     // Advanced Network Diagnostics (collapsed by default — keeps normal UX clean)
+    OutlinedButton(
+        onClick = { showQr = !showQr },
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(if (showQr) "Hide My Pairing QR" else "Show My Pairing QR")
+    }
+    if (showQr) {
+        QrCodePanel()
+    }
     OutlinedButton(
         onClick = { showDiagnostics = !showDiagnostics },
         modifier = Modifier.fillMaxWidth(),
