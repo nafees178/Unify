@@ -350,7 +350,9 @@ async fn run_tls_host(
                         if notif.removed {
                             println!("[M05 NOTIF REMOVED] {}", notif.app_label);
                         } else {
-                            println!("[M05 NOTIF] {} — {}", notif.app_label, notif.title);
+                            let toast_title = format!("{} — {}", notif.app_label, notif.title);
+                            let toasted = win_native::show_toast_notification(&toast_title, &notif.preview_text);
+                            println!("[M05 NOTIF] {} (toast={toasted})", toast_title);
                             if let Ok(agent_core) = UnifyCore::init_at_path(&default_db_path(), "Unify Windows Host") {
                                 let summary = format!("[M05 {}] {} — {}", notif.app_label, notif.title, notif.preview_text);
                                 let msg_id = unify_types::OperationId::new();
@@ -364,7 +366,7 @@ async fn run_tls_host(
                                 let _ = agent_core.db.record_audit(
                                     Some(&outcome.remote_peer_id),
                                     "m05.notifications",
-                                    "notification_received",
+                                    if toasted { "notification_toast_shown" } else { "notification_received" },
                                     "ok",
                                     None,
                                 );

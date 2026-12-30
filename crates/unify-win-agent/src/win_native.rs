@@ -68,6 +68,7 @@ mod imp {
         fn OpenClipboard(h_wnd_new_owner: *mut c_void) -> i32;
         fn CloseClipboard() -> i32;
         fn EmptyClipboard() -> i32;
+        fn GetClipboardData(u_format: u32) -> *mut c_void;
         fn SetClipboardData(u_format: u32, h_mem: *mut c_void) -> *mut c_void;
         fn MessageBeep(u_type: u32) -> i32;
         fn SendInput(c_inputs: u32, p_inputs: *const Input, cb_size: i32) -> u32;
@@ -81,6 +82,56 @@ mod imp {
         fn GlobalLock(h_mem: *mut c_void) -> *mut c_void;
         fn GlobalUnlock(h_mem: *mut c_void) -> i32;
         fn GetSystemPowerStatus(lp_system_power_status: *mut SystemPowerStatus) -> i32;
+    }
+
+    #[allow(dead_code)]
+    pub fn read_clipboard_text() -> Option<String> {
+        unsafe {
+            if OpenClipboard(ptr::null_mut()) == 0 {
+                return None;
+            }
+            let h_mem = GetClipboardData(CF_UNICODETEXT);
+            if h_mem.is_null() {
+                let _ = CloseClipboard();
+                return None;
+            }
+            let ptr = GlobalLock(h_mem) as *const u16;
+            if ptr.is_null() {
+                let _ = CloseClipboard();
+                return None;
+            }
+            let mut len = 0usize;
+            while *ptr.add(len) != 0 && len < 262_144 {
+                len += 1;
+            }
+            let slice = std::slice::from_raw_parts(ptr, len);
+            let out = String::from_utf16_lossy(slice);
+            let _ = GlobalUnlock(h_mem);
+            let _ = CloseClipboard();
+            Some(out)
+        }
+    }
+
+    pub fn show_toast_notification(title: &str, body: &str) -> bool {
+        let safe_title = super::escape_xml(title);
+        let safe_body = super::escape_xml(body);
+        // Fixed WinRT script reading only environment variables to prevent shell injection.
+        const SCRIPT: &str = "\
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; \
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; \
+$xml = New-Object Windows.Data.Xml.Dom.XmlDocument; \
+$xml.LoadXml('<toast><visual><binding template=\"ToastGeneric\"><text>' + $env:UNIFY_TOAST_TITLE + '</text><text>' + $env:UNIFY_TOAST_BODY + '</text></binding></visual></toast>'); \
+$toast = New-Object Windows.UI.Notifications.ToastNotification $xml; \
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Unify').Show($toast)";
+        std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", SCRIPT])
+            .env("UNIFY_TOAST_TITLE", safe_title)
+            .env("UNIFY_TOAST_BODY", safe_body)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .is_ok()
     }
 
     pub fn write_clipboard_text(text: &str) -> bool {
@@ -199,6 +250,9 @@ mod imp {
 #[cfg(not(target_os = "windows"))]
 mod imp {
     pub fn write_clipboard_text(_text: &str) -> bool { false }
+    #[allow(dead_code)]
+    pub fn read_clipboard_text() -> Option<String> { None }
+    pub fn show_toast_notification(_title: &str, _body: &str) -> bool { false }
     pub fn play_alert_chime() -> bool { false }
     pub fn lock_workstation() -> bool { false }
     pub fn query_battery_status() -> Option<(u8, bool)> { None }
@@ -207,8 +261,33 @@ mod imp {
     pub fn send_virtual_key(_vk: u16) -> bool { false }
 }
 
+pub fn escape_xml(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars().take(512) {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c if c.is_control() => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 pub fn write_clipboard_text(text: &str) -> bool {
     imp::write_clipboard_text(text)
+}
+
+#[allow(dead_code)]
+pub fn read_clipboard_text() -> Option<String> {
+    imp::read_clipboard_text()
+}
+
+pub fn show_toast_notification(title: &str, body: &str) -> bool {
+    imp::show_toast_notification(title, body)
 }
 
 pub fn play_alert_chime() -> bool {
@@ -244,5 +323,16 @@ mod tests {
         if let Some((pct, _charging)) = query_battery_status() {
             assert!(pct <= 100);
         }
+    }
+
+    #[test]
+    fn escape_xml_neutralizes_tags_and_quotes() {
+        let escaped = escape_xml("<script>\"a\" & 'b'</script>");
+        assert!(!escaped.contains('<'));
+        assert!(!escaped.contains('>'));
+        assert!(escaped.contains("&lt;script&gt;"));
+        assert!(escaped.contains("&amp;"));
+        assert!(escaped.contains("&quot;a&quot;"));
+        assert!(escaped.contains("&apos;b&apos;"));
     }
 }
