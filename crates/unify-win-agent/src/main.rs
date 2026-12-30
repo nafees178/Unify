@@ -94,7 +94,18 @@ mod tests {
         let core = UnifyCore::init_in_memory("test-agent").unwrap();
         let resp = handle_ipc_request(&core, AgentRequest::GetStatus);
         assert!(matches!(resp, AgentResponse::Ok { .. }));
+        let caps = handle_ipc_request(&core, AgentRequest::ListCapabilities);
+        match caps {
+            AgentResponse::Ok { data } => assert_eq!(data.as_array().unwrap().len(), 24),
+            _ => panic!("expected Ok response with 24 capabilities"),
+        }
         let stop = handle_ipc_request(&core, AgentRequest::EmergencyStopAll);
         assert!(matches!(stop, AgentResponse::Ok { .. }));
+    }
+
+    #[test]
+    fn ipc_rejects_unknown_method() {
+        let parsed = serde_json::from_str::<AgentRequest>(r#"{"method":"run_shell"}"#);
+        assert!(parsed.is_err());
     }
 }

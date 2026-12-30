@@ -100,9 +100,17 @@ private fun UnifyApp() {
 
 @Composable
 private fun HomeTab() {
+    val nativeVersionText = remember {
+        try {
+            val packed = UnifyCoreBridge.nativeProtocolVersion()
+            "Native Rust core loaded · protocol v${packed ushr 16}.${packed and 0xFFFF}"
+        } catch (_: UnsatisfiedLinkError) {
+            "Kotlin contract mode · protocol v${UnifyCoreBridge.PROTOCOL_MAJOR}.${UnifyCoreBridge.PROTOCOL_MINOR}"
+        }
+    }
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Protocol v${UnifyCoreBridge.PROTOCOL_MAJOR}.${UnifyCoreBridge.PROTOCOL_MINOR}", style = MaterialTheme.typography.titleMedium)
+            Text(nativeVersionText, style = MaterialTheme.typography.titleMedium)
             Text("Trusted Peers: 0 paired (scan QR or enter manual LAN address)")
             Text("Status: Offline-first · mTLS 1.3 pin enforcement enabled")
         }

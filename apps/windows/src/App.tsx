@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { WINDOWS_ROUTES } from "./routes/routes";
+import { useEffect, useState } from "react";
+import { WINDOWS_ROUTES, type CapabilityStatus } from "./routes/routes";
 
 interface NoteEntry {
   id: string;
@@ -7,18 +7,54 @@ interface NoteEntry {
   createdAt: string;
 }
 
+const NOTES_STORAGE_KEY = "unify.local.inbox.v1";
+
+const MODULE_SUMMARY: Array<{ id: string; name: string; status: CapabilityStatus; note: string }> = [
+  { id: "M01", name: "File Transfer", status: "available", note: "Chunked staging, SHA-256 commit, live CLI verified" },
+  { id: "M02", name: "Extended Display", status: "experimental", note: "Requires signed IddCx driver (SP01)" },
+  { id: "M03", name: "Universal Clipboard", status: "available", note: "Manual send/copy, dedup, private pause, OTP filter" },
+  { id: "M05", name: "Notifications", status: "permission_required", note: "Requires explicit Android NLS opt-in" },
+  { id: "M06", name: "Calls & Messages", status: "conditional", note: "Native dialer/compose first; HFP/SMS gated" },
+  { id: "M07", name: "Gallery Backup", status: "conditional", note: "Hash-dedup one-way planner ready (R3)" },
+  { id: "M09", name: "Folder Sync", status: "conditional", note: "Non-destructive one-way diff & revision vectors ready" },
+  { id: "M13", name: "Handoff", status: "available", note: "Safe-scheme URL validator ready" },
+  { id: "M16", name: "Device Health", status: "available", note: "Staleness & low-battery alert rules ready" },
+  { id: "M17", name: "Find My Device", status: "conditional", note: "Rate-limited ring limiter (15s cooldown) ready" },
+  { id: "M18", name: "Proximity Lock", status: "conditional", note: "Warning → debounce → lock-only rule ready" },
+  { id: "M20", name: "Personal Inbox", status: "available", note: "Idempotent offline notes with expiry" },
+  { id: "M23", name: "Plugin Host", status: "disabled", note: "Least-privilege subset verifier ready" },
+  { id: "M24", name: "Automation", status: "disabled", note: "DAG cycle validator & 4 built-in templates ready" },
+];
+
 export function App() {
   const [activeId, setActiveId] = useState("dashboard");
   const [privateClipboard, setPrivateClipboard] = useState(false);
   const [clipboardDraft, setClipboardDraft] = useState("");
+  const [clipboardStatus, setClipboardStatus] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
-  const [notes, setNotes] = useState<NoteEntry[]>([
-    {
-      id: "welcome",
-      text: "Welcome to Unify personal inbox. Notes are queued locally with no cloud account.",
-      createdAt: "Local baseline",
-    },
-  ]);
+  const [notes, setNotes] = useState<NoteEntry[]>(() => {
+    try {
+      const saved = localStorage.getItem(NOTES_STORAGE_KEY);
+      if (saved) return JSON.parse(saved) as NoteEntry[];
+    } catch {
+      // Ignore corrupt local storage entries.
+    }
+    return [
+      {
+        id: "welcome",
+        text: "Welcome to Unify personal inbox. Notes persist locally with no cloud account.",
+        createdAt: "Local baseline",
+      },
+    ];
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(NOTES_STORAGE_KEY, JSON.stringify(notes));
+    } catch {
+      // Ignore quota errors in restricted webviews.
+    }
+  }, [notes]);
 
   const current = WINDOWS_ROUTES.find((r) => r.id === activeId) ?? WINDOWS_ROUTES[0];
 
@@ -30,6 +66,22 @@ export function App() {
       ...prev,
     ]);
     setNoteDraft("");
+  };
+
+  const handleDeleteNote = (id: string) => {
+    setNotes((prev) => prev.filter((n) => n.id !== id));
+  };
+
+  const handleQueueClipboard = () => {
+    const trimmed = clipboardDraft.trim();
+    if (!trimmed) return;
+    const isOtp = /^\d{6,8}$/.test(trimmed);
+    setClipboardStatus(
+      isOtp
+        ? "Warning: looks like a one-time code. Auto-send would suppress this."
+        : `Queued ${trimmed.length} chars for explicit send.`
+    );
+    setClipboardDraft("");
   };
 
   return (
@@ -57,6 +109,35 @@ export function App() {
           <p style={{ margin: 0, color: "var(--text-muted)" }}>{current.description}</p>
         </header>
 
+        {current.id === "dashboard" && (
+          <section className="card" aria-live="polite">
+            <h2 style={{ marginTop: 0, fontSize: 16 }}>Capability Matrix (R0–R6)</h2>
+            <div style={{ display: "grid", gap: 8 }}>
+              {MODULE_SUMMARY.map((m) => (
+                <div
+                  key={m.id}
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    padding: "10px 12px",
+                    borderRadius: 8,
+                    border: "1px solid var(--border)",
+                    background: "var(--bg)",
+                    gap: 12,
+                  }}
+                >
+                  <div>
+                    <strong>{m.id} · {m.name}</strong>
+                    <div style={{ fontSize: 12, color: "var(--text-muted)" }}>{m.note}</div>
+                  </div>
+                  <span className={`badge ${m.status}`}>{m.status.replace("_", " ")}</span>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
         {current.id === "clipboard" && (
           <section className="card">
             <label style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}>
@@ -81,14 +162,19 @@ export function App() {
                 color: "var(--text)",
               }}
             />
-            <button
-              type="button"
-              disabled={privateClipboard || !clipboardDraft.trim()}
-              onClick={() => setClipboardDraft("")}
-              style={{ marginTop: 10, padding: "8px 14px", borderRadius: 8, cursor: "pointer" }}
-            >
-              Queue Manual Send
-            </button>
+            <div style={{ display: "flex", alignItems: "center", gap: 12, marginTop: 10 }}>
+              <button
+                type="button"
+                disabled={privateClipboard || !clipboardDraft.trim()}
+                onClick={handleQueueClipboard}
+                style={{ padding: "8px 14px", borderRadius: 8, cursor: "pointer" }}
+              >
+                Queue Manual Send
+              </button>
+              {clipboardStatus && (
+                <span style={{ fontSize: 13, color: "var(--text-muted)" }}>{clipboardStatus}</span>
+              )}
+            </div>
           </section>
         )}
 
@@ -124,27 +210,42 @@ export function App() {
                 <li
                   key={n.id}
                   style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
                     padding: 12,
                     borderRadius: 8,
                     border: "1px solid var(--border)",
                     background: "var(--bg)",
+                    gap: 12,
                   }}
                 >
-                  <div>{n.text}</div>
-                  <small style={{ color: "var(--text-muted)" }}>{n.createdAt}</small>
+                  <div>
+                    <div>{n.text}</div>
+                    <small style={{ color: "var(--text-muted)" }}>{n.createdAt}</small>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteNote(n.id)}
+                    aria-label="Delete note"
+                    style={{ padding: "4px 10px", borderRadius: 6, cursor: "pointer" }}
+                  >
+                    Delete
+                  </button>
                 </li>
               ))}
             </ul>
           </section>
         )}
 
-        {current.id !== "clipboard" && current.id !== "inbox" && (
+        {current.id !== "dashboard" && current.id !== "clipboard" && current.id !== "inbox" && (
           <section className="card" aria-live="polite">
             <h2 style={{ marginTop: 0, fontSize: 16 }}>Local Agent Status</h2>
             <p style={{ marginBottom: 0, color: "var(--text-muted)" }}>
-              Running in R2 preview mode. Wire protocol v1.0, mutual TLS 1.3 pin store (resumption
-              disabled), pairing handshake, and resumable chunk staging are implemented and tested
-              in Rust. No internet connection or cloud account is required.
+              Start the per-user agent with{" "}
+              <code>cargo run -p unify-win-agent -- --serve 127.0.0.1:42425</code>. All core wire
+              protocol v1.0, mutual TLS 1.3 pin enforcement, pairing handshake, and resumable chunk
+              transfer tests are passing. No internet connection or cloud account is required.
             </p>
           </section>
         )}

@@ -78,6 +78,7 @@ struct PinnedCertVerifier {
 
 impl PinnedCertVerifier {
     fn new(pins: PinStore, allow_unpinned_for_pairing: bool) -> Self {
+        #[allow(deprecated)]
         let provider = rustls::crypto::ring::default_provider();
         Self {
             pins,
@@ -208,6 +209,7 @@ pub fn build_tls_server_config(
     pins: PinStore,
     allow_unpinned_for_pairing: bool,
 ) -> Result<Arc<ServerConfig>, UnifyError> {
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let verifier = Arc::new(PinnedCertVerifier::new(pins, allow_unpinned_for_pairing));
     let certs = vec![CertificateDer::from(identity.cert_der.clone())];
@@ -232,6 +234,7 @@ pub fn build_tls_client_config(
     allow_unpinned_for_pairing: bool,
 ) -> Result<Arc<ClientConfig>, UnifyError> {
     let _ = RootCertStore::empty();
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let verifier = Arc::new(PinnedCertVerifier::new(pins, allow_unpinned_for_pairing));
     let certs = vec![CertificateDer::from(identity.cert_der.clone())];
