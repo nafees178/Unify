@@ -562,6 +562,74 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeListTrustedPeers(
     return_jstring(&mut env, result.unwrap_or_else(|_| "[]".into()))
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendInputCommand(
+    mut env: JNIEnv,
+    _class: JClass,
+    target_addr: JString,
+    invite_json: JString,
+    action: JString,
+    dx: jint,
+    dy: jint,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let addr = jstr(&mut env, target_addr)?;
+        let inv = jstr(&mut env, invite_json)?;
+        let act = jstr(&mut env, action)?;
+        runtime().block_on(async move {
+            let (mut tls, _local) = connect_and_pair(&addr, &inv, "Unify Android").await?;
+            let frame = v1::Envelope {
+                protocol_major: PROTOCOL_MAJOR,
+                protocol_minor: PROTOCOL_MINOR,
+                message_kind: v1::MessageKind::Event as i32,
+                payload: Some(v1::envelope::Payload::InputCommand(v1::InputCommand {
+                    action: act.clone(),
+                    dx,
+                    dy,
+                })),
+                ..Default::default()
+            };
+            write_envelope(&mut tls, &frame, MAX_FRAME_BYTES)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(format!("ok:input_{act}"))
+        })
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendMediaCommand(
+    mut env: JNIEnv,
+    _class: JClass,
+    target_addr: JString,
+    invite_json: JString,
+    command: JString,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let addr = jstr(&mut env, target_addr)?;
+        let inv = jstr(&mut env, invite_json)?;
+        let cmd = jstr(&mut env, command)?;
+        runtime().block_on(async move {
+            let (mut tls, _local) = connect_and_pair(&addr, &inv, "Unify Android").await?;
+            let frame = v1::Envelope {
+                protocol_major: PROTOCOL_MAJOR,
+                protocol_minor: PROTOCOL_MINOR,
+                message_kind: v1::MessageKind::Event as i32,
+                payload: Some(v1::envelope::Payload::MediaCommand(v1::MediaCommand {
+                    command: cmd.clone(),
+                })),
+                ..Default::default()
+            };
+            write_envelope(&mut tls, &frame, MAX_FRAME_BYTES)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(format!("ok:media_{cmd}"))
+        })
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -561,6 +561,71 @@ private fun ToolsTab(
                 Button(onClick = { UnifyMediaControl.playPause(context) }) { Text("Play / Pause") }
                 OutlinedButton(onClick = { UnifyMediaControl.next(context) }) { Text("Next") }
             }
+            Text("Remote PC Media & Controller (M14 / M15 over TLS 1.3)", style = MaterialTheme.typography.bodySmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(
+                    enabled = inviteJson.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            onStatus(withContext(Dispatchers.IO) {
+                                UnifyCoreBridge.nativeSendMediaCommand(targetAddr, inviteJson, "prev")
+                            })
+                        }
+                    },
+                ) { Text("PC Prev") }
+                Button(
+                    enabled = inviteJson.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            onStatus(withContext(Dispatchers.IO) {
+                                UnifyCoreBridge.nativeSendMediaCommand(targetAddr, inviteJson, "play_pause")
+                            })
+                        }
+                    },
+                ) { Text("PC Play") }
+                OutlinedButton(
+                    enabled = inviteJson.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            onStatus(withContext(Dispatchers.IO) {
+                                UnifyCoreBridge.nativeSendMediaCommand(targetAddr, inviteJson, "next")
+                            })
+                        }
+                    },
+                ) { Text("PC Next") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(
+                    enabled = inviteJson.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            onStatus(withContext(Dispatchers.IO) {
+                                UnifyCoreBridge.nativeSendInputCommand(targetAddr, inviteJson, "left_click", 0, 0)
+                            })
+                        }
+                    },
+                ) { Text("L-Click") }
+                OutlinedButton(
+                    enabled = inviteJson.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            onStatus(withContext(Dispatchers.IO) {
+                                UnifyCoreBridge.nativeSendInputCommand(targetAddr, inviteJson, "right_click", 0, 0)
+                            })
+                        }
+                    },
+                ) { Text("R-Click") }
+                OutlinedButton(
+                    enabled = inviteJson.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            onStatus(withContext(Dispatchers.IO) {
+                                UnifyCoreBridge.nativeSendInputCommand(targetAddr, inviteJson, "next_slide", 0, 0)
+                            })
+                        }
+                    },
+                ) { Text("Slide →") }
+            }
         }
     }
 

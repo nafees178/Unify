@@ -429,6 +429,48 @@ async fn run_tls_host(
                             );
                         }
                     }
+                    Some(v1::envelope::Payload::InputCommand(cmd)) => {
+                        let ok = match cmd.action.as_str() {
+                            "move" => win_native::send_mouse_move(cmd.dx, cmd.dy),
+                            "left_click" => win_native::send_mouse_click(false),
+                            "right_click" => win_native::send_mouse_click(true),
+                            "next_slide" => win_native::send_virtual_key(0x27), // VK_RIGHT
+                            "prev_slide" => win_native::send_virtual_key(0x25), // VK_LEFT
+                            _ => false,
+                        };
+                        println!("[M14 INPUT] {} (dx={}, dy={}) ok={ok}", cmd.action, cmd.dx, cmd.dy);
+                        if let Ok(agent_core) = UnifyCore::init_at_path(&default_db_path(), "Unify Windows Host") {
+                            let _ = agent_core.db.record_audit(
+                                Some(&outcome.remote_peer_id),
+                                "m14.controller",
+                                &cmd.action,
+                                if ok { "ok" } else { "unsupported" },
+                                None,
+                            );
+                        }
+                    }
+                    Some(v1::envelope::Payload::MediaCommand(media)) => {
+                        let vk = match media.command.as_str() {
+                            "play_pause" => Some(0xB3u16), // VK_MEDIA_PLAY_PAUSE
+                            "next" => Some(0xB0u16),       // VK_MEDIA_NEXT_TRACK
+                            "prev" => Some(0xB1u16),       // VK_MEDIA_PREV_TRACK
+                            "vol_up" => Some(0xAFu16),     // VK_VOLUME_UP
+                            "vol_down" => Some(0xAEu16),   // VK_VOLUME_DOWN
+                            "mute" => Some(0xADu16),       // VK_VOLUME_MUTE
+                            _ => None,
+                        };
+                        let ok = vk.map(win_native::send_virtual_key).unwrap_or(false);
+                        println!("[M15 MEDIA] {} ok={ok}", media.command);
+                        if let Ok(agent_core) = UnifyCore::init_at_path(&default_db_path(), "Unify Windows Host") {
+                            let _ = agent_core.db.record_audit(
+                                Some(&outcome.remote_peer_id),
+                                "m15.media",
+                                &media.command,
+                                if ok { "ok" } else { "unsupported" },
+                                None,
+                            );
+                        }
+                    }
                     Some(v1::envelope::Payload::TransferCommit(commit)) => {
                         if let Some((writer, label, expected_hash)) = active_writer.take() {
                             match writer.verify_and_commit(

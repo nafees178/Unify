@@ -44,4 +44,16 @@ object UnifyCoreBridge {
     external fun nativeSaveInboxNote(bodyText: String): String
     external fun nativeListInboxNotes(limit: Int): String
     external fun nativeListTrustedPeers(): String
+    external fun nativeSendInputCommand(
+        targetAddr: String,
+        inviteJson: String,
+        action: String,
+        dx: Int,
+        dy: Int,
+    ): String
+    external fun nativeSendMediaCommand(
+        targetAddr: String,
+        inviteJson: String,
+        command: String,
+    ): String
 }

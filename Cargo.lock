@@ -1379,6 +1379,7 @@ name = "unify-sync"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "sha2",
  "unify-types",
 ]
 

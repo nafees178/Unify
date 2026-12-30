@@ -9,6 +9,49 @@ mod imp {
     const CF_UNICODETEXT: u32 = 13;
     const GMEM_MOVEABLE: u32 = 0x0002;
     const MB_ICONASTERISK: u32 = 0x0000_0040;
+    const INPUT_MOUSE: u32 = 0;
+    const INPUT_KEYBOARD: u32 = 1;
+    const MOUSEEVENTF_MOVE: u32 = 0x0001;
+    const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002;
+    const MOUSEEVENTF_LEFTUP: u32 = 0x0004;
+    const MOUSEEVENTF_RIGHTDOWN: u32 = 0x0008;
+    const MOUSEEVENTF_RIGHTUP: u32 = 0x0010;
+    const KEYEVENTF_KEYUP: u32 = 0x0002;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct MouseInput {
+        dx: i32,
+        dy: i32,
+        mouse_data: u32,
+        dw_flags: u32,
+        time: u32,
+        dw_extra_info: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct KeybdInput {
+        w_vk: u16,
+        w_scan: u16,
+        dw_flags: u32,
+        time: u32,
+        dw_extra_info: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    union InputUnion {
+        mi: MouseInput,
+        ki: KeybdInput,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Input {
+        input_type: u32,
+        data: InputUnion,
+    }
 
     #[repr(C)]
     struct SystemPowerStatus {
@@ -27,6 +70,7 @@ mod imp {
         fn EmptyClipboard() -> i32;
         fn SetClipboardData(u_format: u32, h_mem: *mut c_void) -> *mut c_void;
         fn MessageBeep(u_type: u32) -> i32;
+        fn SendInput(c_inputs: u32, p_inputs: *const Input, cb_size: i32) -> u32;
         #[allow(dead_code)]
         fn LockWorkStation() -> i32;
     }
@@ -92,25 +136,75 @@ mod imp {
             None
         }
     }
+
+    pub fn send_mouse_move(dx: i32, dy: i32) -> bool {
+        let input = Input {
+            input_type: INPUT_MOUSE,
+            data: InputUnion {
+                mi: MouseInput {
+                    dx: dx.clamp(-200, 200),
+                    dy: dy.clamp(-200, 200),
+                    mouse_data: 0,
+                    dw_flags: MOUSEEVENTF_MOVE,
+                    time: 0,
+                    dw_extra_info: 0,
+                },
+            },
+        };
+        unsafe { SendInput(1, &input, std::mem::size_of::<Input>() as i32) == 1 }
+    }
+
+    pub fn send_mouse_click(right: bool) -> bool {
+        let (down, up) = if right {
+            (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)
+        } else {
+            (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)
+        };
+        let inputs = [
+            Input {
+                input_type: INPUT_MOUSE,
+                data: InputUnion {
+                    mi: MouseInput { dx: 0, dy: 0, mouse_data: 0, dw_flags: down, time: 0, dw_extra_info: 0 },
+                },
+            },
+            Input {
+                input_type: INPUT_MOUSE,
+                data: InputUnion {
+                    mi: MouseInput { dx: 0, dy: 0, mouse_data: 0, dw_flags: up, time: 0, dw_extra_info: 0 },
+                },
+            },
+        ];
+        unsafe { SendInput(2, inputs.as_ptr(), std::mem::size_of::<Input>() as i32) == 2 }
+    }
+
+    pub fn send_virtual_key(vk: u16) -> bool {
+        let inputs = [
+            Input {
+                input_type: INPUT_KEYBOARD,
+                data: InputUnion {
+                    ki: KeybdInput { w_vk: vk, w_scan: 0, dw_flags: 0, time: 0, dw_extra_info: 0 },
+                },
+            },
+            Input {
+                input_type: INPUT_KEYBOARD,
+                data: InputUnion {
+                    ki: KeybdInput { w_vk: vk, w_scan: 0, dw_flags: KEYEVENTF_KEYUP, time: 0, dw_extra_info: 0 },
+                },
+            },
+        ];
+        unsafe { SendInput(2, inputs.as_ptr(), std::mem::size_of::<Input>() as i32) == 2 }
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
 mod imp {
-    pub fn write_clipboard_text(_text: &str) -> bool {
-        false
-    }
-
-    pub fn play_alert_chime() -> bool {
-        false
-    }
-
-    pub fn lock_workstation() -> bool {
-        false
-    }
-
-    pub fn query_battery_status() -> Option<(u8, bool)> {
-        None
-    }
+    pub fn write_clipboard_text(_text: &str) -> bool { false }
+    pub fn play_alert_chime() -> bool { false }
+    pub fn lock_workstation() -> bool { false }
+    pub fn query_battery_status() -> Option<(u8, bool)> { None }
+    pub fn send_mouse_move(_dx: i32, _dy: i32) -> bool { false }
+    pub fn send_mouse_click(_right: bool) -> bool { false }
+    pub fn send_virtual_key(_vk: u16) -> bool { false }
 }
 
 pub fn write_clipboard_text(text: &str) -> bool {
@@ -127,6 +221,18 @@ pub fn lock_workstation() -> bool {
 
 pub fn query_battery_status() -> Option<(u8, bool)> {
     imp::query_battery_status()
+}
+
+pub fn send_mouse_move(dx: i32, dy: i32) -> bool {
+    imp::send_mouse_move(dx, dy)
+}
+
+pub fn send_mouse_click(right: bool) -> bool {
+    imp::send_mouse_click(right)
+}
+
+pub fn send_virtual_key(vk: u16) -> bool {
+    imp::send_virtual_key(vk)
 }
 
 #[cfg(test)]

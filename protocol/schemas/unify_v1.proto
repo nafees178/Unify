@@ -272,6 +272,18 @@ message RingRequest {
   bool vibrate = 3;
 }
 
+// M14 Remote Controller (authorized relative mouse move / click / slide keys)
+message InputCommand {
+  string action = 1; // "move", "left_click", "right_click", "next_slide", "prev_slide"
+  int32 dx = 2;
+  int32 dy = 3;
+}
+
+// M15 Remote Media Control
+message MediaCommand {
+  string command = 1; // "play_pause", "next", "prev", "vol_up", "vol_down", "mute"
+}
+
 // Top-level Envelope per §5.1
 message Envelope {
   uint32 protocol_major = 1;
@@ -313,5 +325,7 @@ message Envelope {
     NoteAck note_ack = 39;
     HandoffOffer handoff_offer = 40;
     RingRequest ring_request = 41;
+    InputCommand input_command = 42;
+    MediaCommand media_command = 43;
   }
 }
