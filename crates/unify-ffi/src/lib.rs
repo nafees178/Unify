@@ -658,7 +658,7 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeStartPeerRuntime(
     bind_port: jint,
     receive_dir: JString,
 ) -> jstring {
-    let result = (|| -> Result<String, String> {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String, String> {
         let db = jstr(&mut env, db_path)?;
         let name = jstr(&mut env, device_name)?;
         let dtype = jstr(&mut env, device_type)?;
@@ -685,7 +685,8 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeStartPeerRuntime(
             "short_id": snap.local_short_id,
         })
         .to_string())
-    })();
+    }))
+    .unwrap_or_else(|_| Err("native panic caught in PeerRuntime startup".to_string()));
     return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
 }
 

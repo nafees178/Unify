@@ -120,49 +120,28 @@ private fun UnifyApp(initialSharedText: String?) {
     val trustedPeers = remember { mutableStateListOf<String>() }
     var privateClipboard by remember { mutableStateOf(false) }
 
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { _ ->
+        // Whether granted or denied, peer connectivity still runs cleanly.
+    }
+
     LaunchedEffect(Unit) {
-        try {
-            UnifyPeerService.start(context)
-        } catch (e: Exception) {
-            statusMessage = "Service start: ${e.message}"
-        }
-        val (initMsg, loadedNotes, loadedPeers) = withContext(Dispatchers.IO) {
-            try {
-                val dbFile = File(context.filesDir, "unify.db")
-                val init = UnifyCoreBridge.nativeInitStorage(dbFile.absolutePath, "Unify Android")
-                val notesJson = UnifyCoreBridge.nativeListInboxNotes(100)
-                val peersJson = UnifyCoreBridge.nativeListTrustedPeers()
-                val noteList = mutableListOf<String>()
-                val arr = JSONArray(notesJson)
-                for (i in 0 until arr.length()) {
-                    noteList.add(arr.getJSONObject(i).optString("text", ""))
+        if (Build.VERSION.SDK_INT >= 33) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                try {
+                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } catch (_: Throwable) {
                 }
-                val peerList = mutableListOf<String>()
-                val pArr = JSONArray(peersJson)
-                for (i in 0 until pArr.length()) {
-                    val obj = pArr.getJSONObject(i)
-                    peerList.add("${obj.optString("name", "Peer")} (${obj.optString("peer_id_short", "")})")
-                }
-                Triple<String, List<String>, List<String>>(init, noteList, peerList)
-            } catch (_: UnsatisfiedLinkError) {
-                Triple<String, List<String>, List<String>>(
-                    "Kotlin contract mode (native lib unavailable)",
-                    emptyList(),
-                    emptyList(),
-                )
-            } catch (e: Exception) {
-                Triple<String, List<String>, List<String>>(
-                    "Storage init: ${e.message}",
-                    emptyList(),
-                    emptyList(),
-                )
             }
         }
-        statusMessage = initMsg
-        notes.clear()
-        notes.addAll(loadedNotes.filter { it.isNotBlank() })
-        trustedPeers.clear()
-        trustedPeers.addAll(loadedPeers)
+        // Single owner: UnifyPeerService initializes SQLite, identity, TLS listener, and mDNS.
+        UnifyPeerService.start(context)
+        statusMessage = "Unify peer runtime starting…"
     }
 
     Scaffold(

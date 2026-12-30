@@ -7,8 +7,10 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -24,18 +26,25 @@ import org.unify.app.MainActivity
 import org.unify.app.discovery.UnifyDiscovery
 import org.unify.bridge.UnifyCoreBridge
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Connected-device foreground service that owns the shared Rust `PeerRuntime`
  * and bidirectional mDNS/DNS-SD discovery independent of `MainActivity`.
  *
- * Allows Android phones and tablets to act as full independent peers
- * (listening, advertising, discovering, pairing, and exchanging files/notes directly).
+ * Hardened for Android 14–17 (API 34–37):
+ * - Declares and passes `ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE`.
+ * - Enters foreground on both `ACTION_START` and `ACTION_RESUME` so
+ *   `startForegroundService` never hits `ForegroundServiceDidNotStartInTimeException`.
+ * - Guards foreground elevation so OS restrictions produce a recoverable UI status
+ *   instead of terminating the application process.
+ * - Guards `PeerRuntime` startup with `AtomicBoolean` to prevent concurrent DB races.
  */
 class UnifyPeerService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var discovery: UnifyDiscovery
     private var pollJob: Job? = null
+    private val starting = AtomicBoolean(false)
 
     override fun onCreate() {
         super.onCreate()
@@ -47,82 +56,138 @@ class UnifyPeerService : Service() {
         when (intent?.action) {
             ACTION_STOP -> {
                 stopPeerEngine()
-                stopForeground(STOP_FOREGROUND_REMOVE)
+                _initState.value = "offline"
+                try {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                } catch (_: Throwable) {
+                }
                 stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_PAUSE -> {
-                UnifyCoreBridge.nativeSetAvailability("paused")
-                discovery.stopAll()
-                updateNotification("Paused — not discoverable")
-                refreshSnapshot()
+                enterForeground("Paused — not discoverable")
+                serviceScope.launch {
+                    try {
+                        UnifyCoreBridge.nativeSetAvailability("paused")
+                    } catch (_: Throwable) {
+                    }
+                    discovery.stopAll()
+                    _initState.value = "paused"
+                    updateNotification("Paused — not discoverable")
+                    refreshSnapshot()
+                }
                 return START_STICKY
             }
-            ACTION_RESUME -> {
+            ACTION_RESUME, ACTION_START, null -> {
+                enterForeground("Starting peer runtime…")
                 startPeerEngine()
                 return START_STICKY
             }
             else -> {
-                startForeground(NOTIFICATION_ID, buildNotification("Starting peer runtime…"))
+                enterForeground("Starting peer runtime…")
                 startPeerEngine()
                 return START_STICKY
             }
         }
     }
 
-    private fun startPeerEngine() {
-        serviceScope.launch {
-            val dbFile = File(filesDir, "unify.db")
-            val rxDir = File(getExternalFilesDir(null) ?: filesDir, "Received").apply { mkdirs() }
-            val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifEmpty { "Android Device" }
-            val deviceType = detectDeviceType()
-
-            val startJson = try {
-                UnifyCoreBridge.nativeStartPeerRuntime(
-                    dbPath = dbFile.absolutePath,
-                    deviceName = deviceName,
-                    deviceType = deviceType,
-                    bindPort = 0,
-                    receiveDir = rxDir.absolutePath,
+    private fun enterForeground(statusText: String) {
+        try {
+            val notification = buildNotification(statusText)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
                 )
-            } catch (e: Throwable) {
-                "error:${e.message}"
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
             }
+        } catch (e: Throwable) {
+            Log.e(TAG, "Unable to enter foreground service mode", e)
+            _lastError.value = "Background service restricted: ${e.message ?: e.javaClass.simpleName}"
+            _initState.value = "recoverable_error"
+        }
+    }
 
-            if (startJson.startsWith("error:")) {
-                _lastError.value = startJson.removePrefix("error:")
-                updateNotification("Runtime error — check diagnostics")
-                return@launch
-            }
+    private fun startPeerEngine() {
+        if (!starting.compareAndSet(false, true)) return
+        _initState.value = "initializing"
+        serviceScope.launch {
+            try {
+                val dbFile = File(filesDir, "unify.db")
+                val rxDir = File(getExternalFilesDir(null) ?: filesDir, "Received").apply { mkdirs() }
+                val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifEmpty { "Android Device" }
+                val deviceType = detectDeviceType()
 
-            val port = Regex("\"port\"\\s*:\\s*(\\d+)").find(startJson)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-            _lastError.value = null
-            updateNotification("Available on port $port — discoverable")
-
-            discovery.startAdvertising(
-                displayName = deviceName,
-                deviceType = deviceType,
-                port = port,
-                onError = { _lastError.value = it },
-            )
-            discovery.startDiscovery(
-                onFound = { tempId, name, type, host, peerPort ->
-                    UnifyCoreBridge.nativeOnPeerDiscovered(tempId, name, type, host, peerPort)
-                    refreshSnapshot()
-                },
-                onLost = { tempId ->
-                    UnifyCoreBridge.nativeOnPeerLost(tempId)
-                    refreshSnapshot()
-                },
-                onError = { _lastError.value = it },
-            )
-
-            pollJob?.cancel()
-            pollJob = serviceScope.launch {
-                while (isActive) {
-                    refreshSnapshot()
-                    delay(1500)
+                val startJson = try {
+                    UnifyCoreBridge.nativeStartPeerRuntime(
+                        dbPath = dbFile.absolutePath,
+                        deviceName = deviceName,
+                        deviceType = deviceType,
+                        bindPort = 0,
+                        receiveDir = rxDir.absolutePath,
+                    )
+                } catch (e: Throwable) {
+                    Log.e(TAG, "nativeStartPeerRuntime failed", e)
+                    "error:${e.message ?: e.javaClass.simpleName}"
                 }
+
+                if (startJson.startsWith("error:")) {
+                    _lastError.value = startJson.removePrefix("error:")
+                    _initState.value = "recoverable_error"
+                    updateNotification("Runtime error — open Unify for details")
+                    return@launch
+                }
+
+                val port = Regex("\"port\"\\s*:\\s*(\\d+)")
+                    .find(startJson)
+                    ?.groupValues
+                    ?.get(1)
+                    ?.toIntOrNull() ?: 0
+                _lastError.value = null
+                _initState.value = "available"
+                updateNotification("Available on port $port — discoverable")
+
+                try {
+                    discovery.startAdvertising(
+                        displayName = deviceName,
+                        deviceType = deviceType,
+                        port = port,
+                        onError = { _lastError.value = it },
+                    )
+                    discovery.startDiscovery(
+                        onFound = { tempId, name, type, host, peerPort ->
+                            try {
+                                UnifyCoreBridge.nativeOnPeerDiscovered(tempId, name, type, host, peerPort)
+                                refreshSnapshot()
+                            } catch (e: Throwable) {
+                                Log.w(TAG, "nativeOnPeerDiscovered failed", e)
+                            }
+                        },
+                        onLost = { tempId ->
+                            try {
+                                UnifyCoreBridge.nativeOnPeerLost(tempId)
+                                refreshSnapshot()
+                            } catch (_: Throwable) {
+                            }
+                        },
+                        onError = { _lastError.value = it },
+                    )
+                } catch (e: Throwable) {
+                    Log.w(TAG, "Discovery startup issue", e)
+                    _lastError.value = "Discovery unavailable: ${e.message ?: e.javaClass.simpleName}"
+                }
+
+                pollJob?.cancel()
+                pollJob = serviceScope.launch {
+                    while (isActive) {
+                        refreshSnapshot()
+                        delay(1500)
+                    }
+                }
+            } finally {
+                starting.set(false)
             }
         }
     }
@@ -130,7 +195,10 @@ class UnifyPeerService : Service() {
     private fun stopPeerEngine() {
         pollJob?.cancel()
         pollJob = null
-        discovery.stopAll()
+        try {
+            discovery.stopAll()
+        } catch (_: Throwable) {
+        }
         try {
             UnifyCoreBridge.nativeStopPeerRuntime()
         } catch (_: Throwable) {
@@ -152,15 +220,19 @@ class UnifyPeerService : Service() {
 
     private fun ensureNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Unify Peer Connectivity",
-                NotificationManager.IMPORTANCE_LOW,
-            ).apply {
-                description = "Shows when Unify is available for local peer-to-peer connections."
+            try {
+                val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    "Unify Peer Connectivity",
+                    NotificationManager.IMPORTANCE_LOW,
+                ).apply {
+                    description = "Shows when Unify is available for local peer-to-peer connections."
+                }
+                mgr.createNotificationChannel(channel)
+            } catch (e: Throwable) {
+                Log.w(TAG, "Notification channel creation failed", e)
             }
-            mgr.createNotificationChannel(channel)
         }
     }
 
@@ -187,8 +259,12 @@ class UnifyPeerService : Service() {
     }
 
     private fun updateNotification(text: String) {
-        val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        mgr.notify(NOTIFICATION_ID, buildNotification(text))
+        try {
+            val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            mgr.notify(NOTIFICATION_ID, buildNotification(text))
+        } catch (e: Throwable) {
+            Log.w(TAG, "Notification update skipped", e)
+        }
     }
 
     override fun onDestroy() {
@@ -200,6 +276,7 @@ class UnifyPeerService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
+        private const val TAG = "UnifyPeerService"
         const val CHANNEL_ID = "unify_peer_runtime"
         const val NOTIFICATION_ID = 4201
         const val ACTION_START = "org.unify.app.action.START_PEER"
@@ -213,30 +290,44 @@ class UnifyPeerService : Service() {
         private val _lastError = MutableStateFlow<String?>(null)
         val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
-        fun start(context: Context) {
-            val intent = Intent(context, UnifyPeerService::class.java).setAction(ACTION_START)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
-        }
+        private val _initState = MutableStateFlow("initializing")
+        val initState: StateFlow<String> = _initState.asStateFlow()
 
-        fun setAvailability(context: Context, mode: String) {
-            val action = when (mode) {
-                "paused" -> ACTION_PAUSE
-                "offline" -> ACTION_STOP
-                else -> ACTION_RESUME
-            }
-            val intent = Intent(context, UnifyPeerService::class.java).setAction(action)
-            if (mode == "available") {
+        fun start(context: Context) {
+            try {
+                val intent = Intent(context, UnifyPeerService::class.java).setAction(ACTION_START)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     context.startForegroundService(intent)
                 } else {
                     context.startService(intent)
                 }
-            } else {
-                context.startService(intent)
+            } catch (e: Throwable) {
+                Log.e(TAG, "Failed to launch UnifyPeerService", e)
+                _lastError.value = "Could not start peer service: ${e.message ?: e.javaClass.simpleName}"
+                _initState.value = "recoverable_error"
+            }
+        }
+
+        fun setAvailability(context: Context, mode: String) {
+            try {
+                val action = when (mode) {
+                    "paused" -> ACTION_PAUSE
+                    "offline" -> ACTION_STOP
+                    else -> ACTION_RESUME
+                }
+                val intent = Intent(context, UnifyPeerService::class.java).setAction(action)
+                if (mode == "available" || mode == "paused") {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        context.startForegroundService(intent)
+                    } else {
+                        context.startService(intent)
+                    }
+                } else {
+                    context.startService(intent)
+                }
+            } catch (e: Throwable) {
+                Log.e(TAG, "Failed to change availability to $mode", e)
+                _lastError.value = "Availability change failed: ${e.message ?: e.javaClass.simpleName}"
             }
         }
     }
