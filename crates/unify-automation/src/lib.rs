@@ -98,6 +98,58 @@ pub fn dry_run_workflow(def: &WorkflowDefinition) -> Result<Vec<DryRunStep>, Uni
         .collect())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionStatus {
+    Completed,
+    WaitingConsent,
+    SkippedDuplicate,
+    SkippedCooldown,
+}
+
+/// Real stateful workflow executor with trigger deduplication, cooldown enforcement,
+/// and mandatory consent gates for sensitive actions (M24-T04).
+#[derive(Default)]
+pub struct WorkflowExecutor {
+    seen_triggers: HashSet<(String, String)>,
+    last_run_ms: HashMap<String, i64>,
+}
+
+impl WorkflowExecutor {
+    pub fn execute<F>(
+        &mut self,
+        def: &WorkflowDefinition,
+        trigger_event_id: &str,
+        cooldown_ms: i64,
+        now_ms: i64,
+        mut dispatch: F,
+    ) -> Result<ExecutionStatus, UnifyError>
+    where
+        F: FnMut(&WorkflowNode) -> Result<(), UnifyError>,
+    {
+        validate_dag(def)?;
+        let dedup_key = (def.rule_id.clone(), trigger_event_id.to_string());
+        if !self.seen_triggers.insert(dedup_key) {
+            return Ok(ExecutionStatus::SkippedDuplicate);
+        }
+        if let Some(&prev) = self.last_run_ms.get(&def.rule_id) {
+            if now_ms.saturating_sub(prev) < cooldown_ms {
+                return Ok(ExecutionStatus::SkippedCooldown);
+            }
+        }
+        self.last_run_ms.insert(def.rule_id.clone(), now_ms);
+
+        for node in &def.nodes {
+            if node.requires_consent {
+                // Automation must NEVER silently start camera, mic, screen capture, or remote input.
+                return Ok(ExecutionStatus::WaitingConsent);
+            }
+            dispatch(node)?;
+        }
+        Ok(ExecutionStatus::Completed)
+    }
+}
+
 /// Built-in workflow templates from Master Implementation Plan §8 M24-T06.
 pub fn builtin_templates() -> Vec<WorkflowDefinition> {
     vec![
@@ -162,5 +214,45 @@ mod tests {
             let steps = dry_run_workflow(&tpl).unwrap();
             assert!(!steps.is_empty());
         }
+    }
+
+    #[test]
+    fn executor_dedups_enforces_cooldown_and_halts_for_consent() {
+        let mut exec = WorkflowExecutor::default();
+        let mut ran = Vec::new();
+        let backup = builtin_templates()
+            .into_iter()
+            .find(|t| t.rule_id == "tpl.photo_backup")
+            .unwrap();
+        let study = builtin_templates()
+            .into_iter()
+            .find(|t| t.rule_id == "tpl.study_mode")
+            .unwrap();
+
+        let status = exec
+            .execute(&backup, "evt-1", 10_000, 1_000, |n| {
+                ran.push(n.id.clone());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(status, ExecutionStatus::Completed);
+        assert_eq!(ran, vec!["backup"]);
+
+        // Duplicate trigger rejected
+        assert_eq!(
+            exec.execute(&backup, "evt-1", 10_000, 2_000, |_| Ok(())).unwrap(),
+            ExecutionStatus::SkippedDuplicate
+        );
+        // Cooldown enforced
+        assert_eq!(
+            exec.execute(&backup, "evt-2", 10_000, 5_000, |_| Ok(())).unwrap(),
+            ExecutionStatus::SkippedCooldown
+        );
+        // Consent-gated template never runs silently
+        assert_eq!(
+            exec.execute(&study, "evt-3", 0, 20_000, |_| panic!("must not execute without consent"))
+                .unwrap(),
+            ExecutionStatus::WaitingConsent
+        );
     }
 }

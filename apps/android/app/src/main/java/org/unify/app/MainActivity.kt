@@ -48,7 +48,10 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.unify.app.comms.UnifyComms
 import org.unify.app.discovery.UnifyDiscovery
+import org.unify.app.media.UnifyMediaControl
+import org.unify.app.scanner.UnifyScanner
 import org.unify.bridge.UnifyCoreBridge
 import java.io.File
 
@@ -465,6 +468,72 @@ private fun ToolsTab(
                 ) {
                     Text("Ring PC (5s)")
                 }
+            }
+        }
+    }
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("M15 Media Controls (Local Device)", style = MaterialTheme.typography.titleMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { UnifyMediaControl.previous(context) }) { Text("Prev") }
+                Button(onClick = { UnifyMediaControl.playPause(context) }) { Text("Play / Pause") }
+                OutlinedButton(onClick = { UnifyMediaControl.next(context) }) { Text("Next") }
+            }
+        }
+    }
+
+    var phoneDraft by remember { mutableStateOf("") }
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("M06 Native Dialer / SMS Compose", style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(
+                value = phoneDraft,
+                onValueChange = { phoneDraft = it },
+                label = { Text("Phone number") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    enabled = phoneDraft.isNotBlank(),
+                    onClick = { UnifyComms.openNativeDialer(context, phoneDraft) },
+                ) { Text("Dial") }
+                OutlinedButton(
+                    enabled = phoneDraft.isNotBlank(),
+                    onClick = { UnifyComms.openSmsComposer(context, phoneDraft, "") },
+                ) { Text("Compose SMS") }
+            }
+        }
+    }
+
+    val scanPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        onStatus("Generating local multi-page PDF (${uris.size} page(s))...")
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                try {
+                    val pdf = UnifyScanner.exportImagesToPdf(context, uris)
+                    if (inviteJson.isNotBlank()) {
+                        try {
+                            UnifyCoreBridge.nativeSendFile(targetAddr, inviteJson, pdf.absolutePath, pdf.name)
+                        } finally {
+                            pdf.delete()
+                        }
+                    } else {
+                        "ok:pdf_created (${pdf.length()} bytes) -> ${pdf.name}"
+                    }
+                } catch (e: Exception) {
+                    "error:${e.message}"
+                }
+            }
+            onStatus(res)
+        }
+    }
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("M19 Document Scanner (Local PDF)", style = MaterialTheme.typography.titleMedium)
+            Text("Combines selected images into a PDF locally using Android PdfDocument.")
+            Button(onClick = { scanPicker.launch(arrayOf("image/*")) }) {
+                Text("Select Pages & Export PDF")
             }
         }
     }
