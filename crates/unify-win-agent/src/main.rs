@@ -1,4 +1,6 @@
 use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
 use unify_core::UnifyCore;
 
 /// Allowlisted local IPC requests between the Tauri 2 UI and `unify-win-agent` (§3.3).
@@ -40,15 +42,46 @@ pub fn handle_ipc_request(core: &UnifyCore, req: AgentRequest) -> AgentResponse 
 }
 
 /// Per-user Windows background agent entry point (§3.3).
+/// Run with `--serve 127.0.0.1:42425` to serve single-line JSON IPC requests locally.
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
     let core = UnifyCore::init_in_memory("Unify Windows Agent")?;
-    tracing::info!(
-        peer_id = %core.identity.peer_id.short_hex(),
-        modules = core.capabilities.len(),
-        "unify-win-agent initialized (R3 IPC dispatcher ready)"
-    );
+    let args: Vec<String> = std::env::args().collect();
+
+    if args.get(1).map(String::as_str) == Some("--serve") {
+        let addr = args.get(2).map(String::as_str).unwrap_or("127.0.0.1:42425");
+        let listener = TcpListener::bind(addr).await?;
+        tracing::info!(
+            bind = addr,
+            peer_id = %core.identity.peer_id.short_hex(),
+            "unify-win-agent serving local JSON IPC"
+        );
+        loop {
+            let (sock, _) = listener.accept().await?;
+            let (reader, mut writer) = sock.into_split();
+            let mut lines = BufReader::new(reader).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let resp = match serde_json::from_str::<AgentRequest>(&line) {
+                    Ok(req) => handle_ipc_request(&core, req),
+                    Err(e) => AgentResponse::Error {
+                        code: "INVALID_ARGUMENT",
+                        message: e.to_string(),
+                    },
+                };
+                let encoded = format!("{}\n", serde_json::to_string(&resp)?);
+                if writer.write_all(encoded.as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+        }
+    } else {
+        tracing::info!(
+            peer_id = %core.identity.peer_id.short_hex(),
+            modules = core.capabilities.len(),
+            "unify-win-agent ready (pass --serve 127.0.0.1:42425 to listen)"
+        );
+    }
     Ok(())
 }
 

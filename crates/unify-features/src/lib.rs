@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use unify_types::{modules, Capability, CapabilityStatus, OperationId, PeerId, UnifyError};
 
 pub mod r3;
+pub mod r5;
 
 /// Build the initial capability catalog reflecting documented R0–R6 statuses
 /// honestly (no unsupported feature claimed as available).

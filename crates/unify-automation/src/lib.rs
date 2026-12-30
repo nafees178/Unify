@@ -19,6 +19,14 @@ pub struct WorkflowDefinition {
     pub nodes: Vec<WorkflowNode>,
 }
 
+/// Result of a side-effect-free dry run of a workflow DAG (M24-T05).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DryRunStep {
+    pub node_id: String,
+    pub action_type: String,
+    pub outcome: String,
+}
+
 /// Validate that a workflow DAG has no cycles or dangling edges.
 pub fn validate_dag(def: &WorkflowDefinition) -> Result<(), UnifyError> {
     let mut adjacency: HashMap<&str, Vec<&str>> = HashMap::new();
@@ -72,6 +80,64 @@ pub fn validate_dag(def: &WorkflowDefinition) -> Result<(), UnifyError> {
     Ok(())
 }
 
+/// Execute a workflow dry run without side effects or private data access.
+pub fn dry_run_workflow(def: &WorkflowDefinition) -> Result<Vec<DryRunStep>, UnifyError> {
+    validate_dag(def)?;
+    Ok(def
+        .nodes
+        .iter()
+        .map(|n| DryRunStep {
+            node_id: n.id.clone(),
+            action_type: n.action_type.clone(),
+            outcome: if n.requires_consent {
+                "would_prompt_consent".into()
+            } else {
+                "would_execute".into()
+            },
+        })
+        .collect())
+}
+
+/// Built-in workflow templates from Master Implementation Plan §8 M24-T06.
+pub fn builtin_templates() -> Vec<WorkflowDefinition> {
+    vec![
+        WorkflowDefinition {
+            rule_id: "tpl.study_mode".into(),
+            version: 1,
+            trigger: "manual".into(),
+            nodes: vec![
+                WorkflowNode { id: "display".into(), action_type: "offer_display".into(), next: vec!["dnd".into()], requires_consent: true },
+                WorkflowNode { id: "dnd".into(), action_type: "request_dnd".into(), next: vec![], requires_consent: false },
+            ],
+        },
+        WorkflowDefinition {
+            rule_id: "tpl.photo_backup".into(),
+            version: 1,
+            trigger: "charging_unmetered".into(),
+            nodes: vec![
+                WorkflowNode { id: "backup".into(), action_type: "m07_backup_one_way".into(), next: vec![], requires_consent: false },
+            ],
+        },
+        WorkflowDefinition {
+            rule_id: "tpl.desk_departure".into(),
+            version: 1,
+            trigger: "peer_absent".into(),
+            nodes: vec![
+                WorkflowNode { id: "warn".into(), action_type: "notify_warning".into(), next: vec!["lock".into()], requires_consent: false },
+                WorkflowNode { id: "lock".into(), action_type: "native_lock_pc".into(), next: vec![], requires_consent: false },
+            ],
+        },
+        WorkflowDefinition {
+            rule_id: "tpl.transfer_complete".into(),
+            version: 1,
+            trigger: "transfer_completed".into(),
+            nodes: vec![
+                WorkflowNode { id: "offer".into(), action_type: "offer_open_folder".into(), next: vec![], requires_consent: false },
+            ],
+        },
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,20 +149,18 @@ mod tests {
             version: 1,
             trigger: "manual".into(),
             nodes: vec![
-                WorkflowNode {
-                    id: "a".into(),
-                    action_type: "notify".into(),
-                    next: vec!["b".into()],
-                    requires_consent: false,
-                },
-                WorkflowNode {
-                    id: "b".into(),
-                    action_type: "note".into(),
-                    next: vec!["a".into()],
-                    requires_consent: false,
-                },
+                WorkflowNode { id: "a".into(), action_type: "notify".into(), next: vec!["b".into()], requires_consent: false },
+                WorkflowNode { id: "b".into(), action_type: "note".into(), next: vec!["a".into()], requires_consent: false },
             ],
         };
         assert!(validate_dag(&cyclic).is_err());
+    }
+
+    #[test]
+    fn all_builtin_templates_validate_and_dry_run() {
+        for tpl in builtin_templates() {
+            let steps = dry_run_workflow(&tpl).unwrap();
+            assert!(!steps.is_empty());
+        }
     }
 }
