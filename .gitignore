@@ -18,6 +18,7 @@ apps/windows/src-tauri/gen/schemas/
 # Android / Gradle / Kotlin
 .gradle/
 **/build/
+!tools/build/
 local.properties
 *.apk
 *.aab
