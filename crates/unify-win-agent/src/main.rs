@@ -26,6 +26,7 @@ pub enum AgentRequest {
     GetStatus,
     ListCapabilities,
     EmergencyStopAll,
+    LockWorkstation,
 }
 
 #[derive(Debug, Serialize)]
@@ -51,6 +52,12 @@ pub fn handle_ipc_request(core: &UnifyCore, req: AgentRequest) -> AgentResponse 
             tracing::warn!("local emergency stop requested via IPC");
             AgentResponse::Ok {
                 data: serde_json::json!({ "stopped": true }),
+            }
+        }
+        AgentRequest::LockWorkstation => {
+            let locked = win_native::lock_workstation();
+            AgentResponse::Ok {
+                data: serde_json::json!({ "locked": locked }),
             }
         }
     }
