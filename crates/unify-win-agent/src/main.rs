@@ -519,6 +519,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
 
     match args.get(1).map(String::as_str) {
+        Some("--health") => {
+            match win_native::query_battery_status() {
+                Some((pct, charging)) => {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "available": true,
+                            "battery_percent": pct,
+                            "charging": charging,
+                        })
+                    );
+                }
+                None => {
+                    println!("{}", serde_json::json!({ "available": false }));
+                }
+            }
+        }
         Some("--host") => {
             let bind_addr = args.get(2).map(String::as_str).unwrap_or("0.0.0.0:42420");
             let out_dir = PathBuf::from(args.get(3).map(String::as_str).unwrap_or("AI/received"));
