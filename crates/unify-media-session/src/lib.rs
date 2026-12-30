@@ -25,6 +25,28 @@ pub enum MediaSessionState {
     Failed,
 }
 
+/// Authenticated local-only WebRTC signaling envelope (§5.1).
+/// No STUN/TURN servers are configured by default on offline LAN.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum WebRtcSignal {
+    Offer { sdp: String, dtls_fingerprint: String },
+    Answer { sdp: String, dtls_fingerprint: String },
+    IceCandidate { candidate: String, sdp_mid: String },
+}
+
+/// Negotiate the highest common video codec preferring hardware H.264, VP8 fallback (§3.2).
+pub fn negotiate_video_codec(local: &[&str], remote: &[&str]) -> Option<String> {
+    for pref in ["h264", "vp8", "av1"] {
+        if local.iter().any(|c| c.eq_ignore_ascii_case(pref))
+            && remote.iter().any(|c| c.eq_ignore_ascii_case(pref))
+        {
+            return Some(pref.to_string());
+        }
+    }
+    None
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct QualityProfile {
     pub width: u32,
@@ -94,6 +116,19 @@ mod tests {
         p.adapt_for_congestion(8.0, 180);
         assert_eq!(p.height, 1080);
         assert!(p.bitrate_kbps < 10_000);
+    }
+
+    #[test]
+    fn codec_negotiation_prefers_h264_then_vp8() {
+        assert_eq!(
+            negotiate_video_codec(&["vp8", "h264"], &["h264", "vp8"]).as_deref(),
+            Some("h264")
+        );
+        assert_eq!(
+            negotiate_video_codec(&["vp8"], &["h264", "vp8"]).as_deref(),
+            Some("vp8")
+        );
+        assert!(negotiate_video_codec(&["av1"], &["h264"]).is_none());
     }
 
     #[test]
