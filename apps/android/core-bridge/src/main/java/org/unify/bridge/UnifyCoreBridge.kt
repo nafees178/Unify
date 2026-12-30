@@ -25,4 +25,12 @@ object UnifyCoreBridge {
         filePath: String,
         displayName: String,
     ): String
+    external fun nativeSendHandoffUrl(targetAddr: String, inviteJson: String, url: String): String
+    external fun nativeSendHealth(
+        targetAddr: String,
+        inviteJson: String,
+        batteryPercent: Int,
+        charging: Int,
+    ): String
+    external fun nativeSendRing(targetAddr: String, inviteJson: String, durationSecs: Int): String
 }

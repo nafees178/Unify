@@ -55,8 +55,9 @@ import java.io.File
 private enum class UnifyTab(val label: String) {
     Home("Home"),
     Transfer("Transfer"),
-    Clipboard("Clipboard"),
+    Clipboard("Clip"),
     Inbox("Inbox"),
+    Tools("Tools"),
     Permissions("Privacy"),
 }
 
@@ -148,6 +149,11 @@ private fun UnifyApp(initialSharedText: String?) {
                     inviteJson = inviteJson,
                     notes = notes,
                     onAddNote = { notes.add(0, it) },
+                    onStatus = { statusMessage = it },
+                )
+                UnifyTab.Tools -> ToolsTab(
+                    targetAddr = targetAddr,
+                    inviteJson = inviteJson,
                     onStatus = { statusMessage = it },
                 )
                 UnifyTab.Permissions -> PermissionsTab()
@@ -371,6 +377,83 @@ private fun InboxTab(
     notes.forEach { note ->
         Card(modifier = Modifier.fillMaxWidth()) {
             Text(text = note, modifier = Modifier.padding(14.dp))
+        }
+    }
+}
+
+@Composable
+private fun ToolsTab(
+    targetAddr: String,
+    inviteJson: String,
+    onStatus: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var urlDraft by remember { mutableStateOf("https://github.com/nafees178/Unify") }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("M13 URL Handoff", style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(
+                value = urlDraft,
+                onValueChange = { urlDraft = it },
+                label = { Text("https:// URL to open on PC") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Button(
+                enabled = inviteJson.isNotBlank() && urlDraft.isNotBlank(),
+                onClick = {
+                    val u = urlDraft.trim()
+                    onStatus("Sending handoff URL...")
+                    scope.launch {
+                        val res = withContext(Dispatchers.IO) {
+                            UnifyCoreBridge.nativeSendHandoffUrl(targetAddr, inviteJson, u)
+                        }
+                        onStatus(res)
+                    }
+                },
+            ) {
+                Text("Handoff URL to PC")
+            }
+        }
+    }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("M16 Health & M17 Ring", style = MaterialTheme.typography.titleMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    enabled = inviteJson.isNotBlank(),
+                    onClick = {
+                        val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+                        val pct = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+                        val chg = if (bm?.isCharging == true) 1 else 0
+                        onStatus("Sending battery health snapshot...")
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                UnifyCoreBridge.nativeSendHealth(targetAddr, inviteJson, pct, chg)
+                            }
+                            onStatus(res)
+                        }
+                    },
+                ) {
+                    Text("Send Health")
+                }
+                OutlinedButton(
+                    enabled = inviteJson.isNotBlank(),
+                    onClick = {
+                        onStatus("Sending 5s opt-in ring request...")
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                UnifyCoreBridge.nativeSendRing(targetAddr, inviteJson, 5)
+                            }
+                            onStatus(res)
+                        }
+                    },
+                ) {
+                    Text("Ring PC (5s)")
+                }
+            }
         }
     }
 }

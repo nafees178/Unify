@@ -281,6 +281,122 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendFile(
     return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendHandoffUrl(
+    mut env: JNIEnv,
+    _class: JClass,
+    target_addr: JString,
+    invite_json: JString,
+    url: JString,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let addr = jstr(&mut env, target_addr)?;
+        let inv = jstr(&mut env, invite_json)?;
+        let raw_url = jstr(&mut env, url)?;
+        if !unify_features::is_safe_handoff_url(&raw_url) {
+            return Err("unsafe URL scheme rejected (only http/https allowed)".into());
+        }
+        runtime().block_on(async move {
+            let (mut tls, _local) = connect_and_pair(&addr, &inv, "Unify Android").await?;
+            let id = OperationId::new();
+            let frame = v1::Envelope {
+                protocol_major: PROTOCOL_MAJOR,
+                protocol_minor: PROTOCOL_MINOR,
+                message_kind: v1::MessageKind::Event as i32,
+                payload: Some(v1::envelope::Payload::HandoffOffer(v1::HandoffOffer {
+                    activity_id: id.as_bytes().to_vec(),
+                    activity_type: "url".into(),
+                    url_or_descriptor: raw_url,
+                    expires_at_ms: Utc::now().timestamp_millis() + 600_000,
+                })),
+                ..Default::default()
+            };
+            write_envelope(&mut tls, &frame, MAX_FRAME_BYTES)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok("ok:handoff_sent".into())
+        })
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendHealth(
+    mut env: JNIEnv,
+    _class: JClass,
+    target_addr: JString,
+    invite_json: JString,
+    battery_percent: jint,
+    charging: jint,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let addr = jstr(&mut env, target_addr)?;
+        let inv = jstr(&mut env, invite_json)?;
+        let pct = battery_percent.clamp(0, 100) as u32;
+        let is_charging = charging != 0;
+        runtime().block_on(async move {
+            let (mut tls, _local) = connect_and_pair(&addr, &inv, "Unify Android").await?;
+            let frame = v1::Envelope {
+                protocol_major: PROTOCOL_MAJOR,
+                protocol_minor: PROTOCOL_MINOR,
+                message_kind: v1::MessageKind::Event as i32,
+                payload: Some(v1::envelope::Payload::HealthSnapshot(v1::HealthSnapshot {
+                    online: true,
+                    has_battery: battery_percent >= 0,
+                    battery_percent: pct,
+                    charging: is_charging,
+                    has_storage: false,
+                    storage_free_bytes: 0,
+                    storage_total_bytes: 0,
+                    route_label: "Wi-Fi LAN".into(),
+                    rtt_ms: 0,
+                })),
+                ..Default::default()
+            };
+            write_envelope(&mut tls, &frame, MAX_FRAME_BYTES)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(format!("ok:health_sent ({pct}%)"))
+        })
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendRing(
+    mut env: JNIEnv,
+    _class: JClass,
+    target_addr: JString,
+    invite_json: JString,
+    duration_secs: jint,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let addr = jstr(&mut env, target_addr)?;
+        let inv = jstr(&mut env, invite_json)?;
+        let secs = duration_secs.clamp(1, 60) as u32;
+        runtime().block_on(async move {
+            let (mut tls, _local) = connect_and_pair(&addr, &inv, "Unify Android").await?;
+            let id = OperationId::new();
+            let frame = v1::Envelope {
+                protocol_major: PROTOCOL_MAJOR,
+                protocol_minor: PROTOCOL_MINOR,
+                message_kind: v1::MessageKind::Request as i32,
+                payload: Some(v1::envelope::Payload::RingRequest(v1::RingRequest {
+                    request_id: id.as_bytes().to_vec(),
+                    duration_seconds: secs,
+                    vibrate: true,
+                })),
+                ..Default::default()
+            };
+            write_envelope(&mut tls, &frame, MAX_FRAME_BYTES)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(format!("ok:ring_sent ({secs}s)"))
+        })
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

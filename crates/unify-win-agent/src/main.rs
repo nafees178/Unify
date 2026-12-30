@@ -210,6 +210,32 @@ async fn run_tls_host(
                             }
                         }
                     }
+                    Some(v1::envelope::Payload::NotificationEvent(notif)) => {
+                        if notif.removed {
+                            println!("[M05 NOTIF REMOVED] {}", notif.app_label);
+                        } else {
+                            println!("[M05 NOTIF] {} — {}", notif.app_label, notif.title);
+                        }
+                    }
+                    Some(v1::envelope::Payload::HealthSnapshot(health)) => {
+                        let bat = if health.has_battery {
+                            format!("{}%{}", health.battery_percent, if health.charging { " (charging)" } else { "" })
+                        } else {
+                            "unknown".into()
+                        };
+                        println!("[M16 HEALTH] online={} battery={bat} route={}", health.online, health.route_label);
+                    }
+                    Some(v1::envelope::Payload::HandoffOffer(handoff)) => {
+                        if unify_features::is_safe_handoff_url(&handoff.url_or_descriptor) {
+                            println!("[M13 HANDOFF] safe {} offer: {}", handoff.activity_type, handoff.url_or_descriptor);
+                        } else {
+                            eprintln!("[M13 HANDOFF] rejected unsafe URL scheme");
+                        }
+                    }
+                    Some(v1::envelope::Payload::RingRequest(ring)) => {
+                        let secs = ring.duration_seconds.clamp(1, 60);
+                        println!("[M17 RING] opt-in ring requested for {secs}s (vibrate={})", ring.vibrate);
+                    }
                     Some(v1::envelope::Payload::TransferCommit(commit)) => {
                         if let Some((writer, label, expected_hash)) = active_writer.take() {
                             match writer.verify_and_commit(

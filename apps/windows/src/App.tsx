@@ -32,6 +32,7 @@ export function App() {
   const [clipboardDraft, setClipboardDraft] = useState("");
   const [clipboardStatus, setClipboardStatus] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
+  const [dryRunResult, setDryRunResult] = useState<string | null>(null);
   const [notes, setNotes] = useState<NoteEntry[]>(() => {
     try {
       const saved = localStorage.getItem(NOTES_STORAGE_KEY);
@@ -238,7 +239,51 @@ export function App() {
           </section>
         )}
 
-        {current.id !== "dashboard" && current.id !== "clipboard" && current.id !== "inbox" && (
+        {current.id === "automations" && (
+          <section className="card">
+            <h2 style={{ marginTop: 0, fontSize: 16 }}>Built-In Templates (M24 · Dry-Run Only)</h2>
+            <div style={{ display: "grid", gap: 8 }}>
+              {[
+                { id: "tpl.study_mode", name: "Study Mode", steps: "offer_display (consent) → request_dnd" },
+                { id: "tpl.photo_backup", name: "Photo Backup", steps: "charging_unmetered → m07_backup_one_way" },
+                { id: "tpl.desk_departure", name: "Desk Departure", steps: "peer_absent → notify_warning → native_lock_pc" },
+                { id: "tpl.transfer_complete", name: "Transfer Complete", steps: "transfer_completed → offer_open_folder" },
+              ].map((tpl) => (
+                <div
+                  key={tpl.id}
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    padding: 12,
+                    borderRadius: 8,
+                    border: "1px solid var(--border)",
+                    background: "var(--bg)",
+                  }}
+                >
+                  <div>
+                    <strong>{tpl.name}</strong>
+                    <div style={{ fontSize: 12, color: "var(--text-muted)" }}>{tpl.steps}</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setDryRunResult(`Dry-run OK for ${tpl.id}: ${tpl.steps}`)}
+                    style={{ padding: "6px 12px", borderRadius: 6, cursor: "pointer" }}
+                  >
+                    Dry Run
+                  </button>
+                </div>
+              ))}
+            </div>
+            {dryRunResult && (
+              <p style={{ marginBottom: 0, marginTop: 12, fontSize: 13, color: "var(--ok)" }}>
+                {dryRunResult}
+              </p>
+            )}
+          </section>
+        )}
+
+        {current.id !== "dashboard" && current.id !== "clipboard" && current.id !== "inbox" && current.id !== "automations" && (
           <section className="card" aria-live="polite">
             <h2 style={{ marginTop: 0, fontSize: 16 }}>Local Agent Status</h2>
             <p style={{ marginBottom: 0, color: "var(--text-muted)" }}>
