@@ -25,15 +25,19 @@ jobs:
           node-version: 22
       - name: Build Rust agent & CLI (release)
         run: cargo build --release -p unify-win-agent -p unify-cli
-      - name: Build Windows UI
+      - name: Build Windows UI (production assets)
         working-directory: apps/windows
         run: |
-          pnpm install
+          pnpm install --frozen-lockfile
           pnpm build
+      - name: Build standalone Tauri desktop executable (release, embedded assets)
+        working-directory: apps/windows/src-tauri
+        run: cargo build --release --features custom-protocol
       - name: Package portable zip & SHA-256 checksum
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist-release | Out-Null
+          Copy-Item apps\windows\src-tauri\target\release\unify-desktop.exe dist-release\
           Copy-Item target\release\unify-win-agent.exe dist-release\
           Copy-Item target\release\unify-cli.exe dist-release\
           Copy-Item LICENSE, NOTICE, README.md dist-release\
