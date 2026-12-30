@@ -285,6 +285,47 @@ impl PeerRuntime {
         self.inner.lock().unwrap().mode
     }
 
+    /// Generate a versioned, expiring QR bootstrap payload containing NO private keys
+    /// or reusable secrets. Scanning starts a normal SAS-verified pairing handshake.
+    pub fn qr_bootstrap_json(&self, host: &str, ttl_secs: i64) -> Result<String, UnifyError> {
+        let st = self.inner.lock().unwrap();
+        let payload = unify_discovery::QrBootstrapPayload {
+            version: 1,
+            display_name: st.device_name.clone(),
+            device_type: st.device_type.clone(),
+            host: host.trim().to_string(),
+            port: st.local_port,
+            expires_at_ms: Utc::now().timestamp_millis() + ttl_secs.clamp(30, 600) * 1000,
+        };
+        unify_discovery::encode_qr_bootstrap(&payload)
+    }
+
+    /// Classify a transport/pairing error into a user-actionable diagnostic message.
+    /// Never recommends disabling the firewall or bypassing OS permissions.
+    pub fn classify_error(err: &UnifyError) -> String {
+        match err {
+            UnifyError::Offline(detail) => format!(
+                "Peer unreachable on local network ({detail}). Verify both devices are on the same Wi-Fi (not a guest/isolated network) and Unify is Available."
+            ),
+            UnifyError::Untrusted(detail) => format!(
+                "Authentication failed ({detail}). Confirm the 6-digit verification code on both devices before trusting."
+            ),
+            UnifyError::Revoked(detail) => format!(
+                "Access revoked ({detail}). This device was removed and must be re-paired explicitly."
+            ),
+            UnifyError::Expired(detail) => format!(
+                "Request expired ({detail}). Send a fresh pairing request."
+            ),
+            UnifyError::PermissionRequired(detail) => format!(
+                "Permission required ({detail}). Grant the requested OS permission in Settings."
+            ),
+            UnifyError::VersionMismatch(detail) => format!(
+                "Protocol incompatibility ({detail}). Update Unify to matching versions on both devices."
+            ),
+            other => other.to_string(),
+        }
+    }
+
     /// Start the symmetric mutual-TLS 1.3 TCP listener on `bind_addr` (e.g. `"0.0.0.0:0"`).
     pub async fn start(&self, bind_addr: &str) -> Result<u16, UnifyError> {
         self.stop().await;

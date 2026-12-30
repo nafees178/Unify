@@ -969,6 +969,21 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeListRuntimeNotes(
     return_jstring(&mut env, out)
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeGetQrBootstrap(
+    mut env: JNIEnv,
+    _class: JClass,
+    host: JString,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let h = jstr(&mut env, host)?;
+        let rt = active_peer_rt()?;
+        rt.qr_bootstrap_json(&h, 300)
+            .map_err(|e| PeerRuntime::classify_error(&e))
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

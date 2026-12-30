@@ -110,6 +110,17 @@ fn send_ring_to_peer(
 }
 
 #[tauri::command]
+fn get_qr_bootstrap(state: State<'_, AppState>) -> Result<String, String> {
+    let ip = unify_discovery::detect_local_ipv4()
+        .map(|i| i.to_string())
+        .ok_or_else(|| "no active non-loopback LAN IPv4 address detected".to_string())?;
+    state
+        .peer_rt
+        .qr_bootstrap_json(&ip, 300)
+        .map_err(|e| unify_core::PeerRuntime::classify_error(&e))
+}
+
+#[tauri::command]
 fn list_local_interfaces() -> Vec<String> {
     let mut addrs = Vec::new();
     if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
@@ -639,6 +650,7 @@ fn main() {
             send_note_to_peer,
             send_clip_to_peer,
             send_ring_to_peer,
+            get_qr_bootstrap,
             list_local_interfaces,
             list_capabilities,
             save_inbox_note,

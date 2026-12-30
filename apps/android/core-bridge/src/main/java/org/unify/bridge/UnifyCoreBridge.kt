@@ -91,4 +91,5 @@ object UnifyCoreBridge {
     external fun nativeSendHandoffToPeer(peerIdHex: String, url: String): String
     external fun nativeSendRingToPeer(peerIdHex: String, start: Int): String
     external fun nativeListRuntimeNotes(limit: Int): String
+    external fun nativeGetQrBootstrap(host: String): String
 }

@@ -3840,6 +3840,7 @@ dependencies = [
  "tauri-build",
  "tokio",
  "unify-core",
+ "unify-discovery",
  "unify-features",
  "unify-identity",
  "unify-sync",
@@ -3852,6 +3853,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "tokio",
  "unify-identity",
  "unify-types",
 ]
