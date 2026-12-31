@@ -226,6 +226,32 @@ async fn three_peer_symmetric_ecosystem_phone_tablet_without_pc() {
     assert!(phone.take_communication_offer(&offer.offer_id, true).is_err());
     assert!(phone.snapshot().pending_communications.is_empty());
 
+    // A viewer must explicitly request the exact authenticated source session before packets flow.
+    assert!(phone.start_screen_source("00000000000000000000000000000000", 640, 480).await.is_err());
+    let media_id = tablet.request_screen_mirror(phone_id, 640, 480, 20, 1000).await.unwrap();
+    assert_eq!(phone.snapshot().media_sessions[0].state, "pending");
+    assert!(tablet.take_screen_packets(&media_id).is_empty());
+    phone.start_screen_source(&media_id, 640, 480).await.unwrap();
+    phone.send_screen_packet(&media_id, 0, 1000, true, vec![1, 2, 3, 4]).await.unwrap();
+    phone.send_screen_packet(&media_id, 1, 2000, false, vec![5, 6, 7]).await.unwrap();
+    let packets = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if tablet.snapshot().media_sessions[0].frames == 2 { break tablet.take_screen_packets(&media_id); }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    assert_eq!(packets.len(), 2);
+    assert_eq!(packets[0].encoded, vec![1, 2, 3, 4]);
+    assert_eq!(packets[1].sequence, 1);
+    tablet.stop_media_session(&media_id);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if phone.snapshot().media_sessions[0].state == "stopped" { break; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    assert!(phone.send_screen_packet(&media_id, 2, 3000, false, vec![8]).await.is_err());
+
     // Native permissions require receiving-device approval.
     assert!(phone.send_ring(tablet.local_peer_id(), true).await.is_err());
     tablet.set_native_permission(phone.local_peer_id(), "ring", true).unwrap();

@@ -1,7 +1,7 @@
 use bytes::BytesMut;
 use chrono::Utc;
-use jni::objects::{JClass, JString};
-use jni::sys::{jint, jstring};
+use jni::objects::{JByteArray, JClass, JString};
+use jni::sys::{jint, jlong, jstring};
 use jni::JNIEnv;
 use rustls_pki_types::ServerName;
 use std::fs;
@@ -993,6 +993,47 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendFileToPeer(
         Ok(format!("ok:file_sent ({bytes} bytes)"))
     })();
     return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeStartScreenSource(
+    mut env: JNIEnv, _class: JClass, session: JString, width: jint, height: jint,
+) -> jstring {
+    let result = (|| -> Result<(), String> {
+        let id = jstr(&mut env, session)?;
+        runtime().block_on(active_peer_rt()?.start_screen_source(&id, u32::try_from(width).map_err(|e| e.to_string())?, u32::try_from(height).map_err(|e| e.to_string())?)).map_err(|e| e.to_string())
+    })();
+    return_jstring(&mut env, match result { Ok(()) => "ok".into(), Err(e) => format!("error:{e}") })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendScreenPacket(
+    mut env: JNIEnv, _class: JClass, session: JString, sequence: jlong, timestamp: jlong, key: jint, data: JByteArray,
+) -> jint {
+    let result = (|| -> Result<(), String> {
+        let id = jstr(&mut env, session)?;
+        let bytes = env.convert_byte_array(&data).map_err(|e| e.to_string())?;
+        runtime().block_on(active_peer_rt()?.send_screen_packet(&id, u64::try_from(sequence).map_err(|e| e.to_string())?, u64::try_from(timestamp).map_err(|e| e.to_string())?, key != 0, bytes)).map_err(|e| e.to_string())
+    })();
+    if result.is_ok() { 1 } else { 0 }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeStopMediaSession(
+    mut env: JNIEnv, _class: JClass, session: JString,
+) {
+    if let (Ok(rt), Ok(id)) = (active_peer_rt(), jstr(&mut env, session)) {
+        rt.stop_media_session(&id);
+        runtime().spawn(async move { rt.cancel_media_session(&id).await; });
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeMediaSessionActive(
+    mut env: JNIEnv, _class: JClass, session: JString,
+) -> jint {
+    if let (Ok(rt), Ok(id)) = (active_peer_rt(), jstr(&mut env, session)) { if rt.media_session_active(&id) { return 1; } }
+    0
 }
 
 #[unsafe(no_mangle)]

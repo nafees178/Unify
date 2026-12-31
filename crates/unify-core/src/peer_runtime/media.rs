@@ -75,7 +75,7 @@ impl Session {
 pub(super) struct MediaHub {
     viewer: Option<Session>,
     source: Option<Session>,
-    writer: Option<Arc<tokio::sync::Mutex<TlsStream<TcpStream>>>>,
+    writer: Option<Arc<tokio::sync::Mutex<tokio::io::WriteHalf<TlsStream<TcpStream>>>>>,
 }
 
 impl MediaHub {
@@ -154,7 +154,19 @@ impl PeerRuntime {
         s.state = "active";
         s.request.width = width;
         s.request.height = height;
-        st.media.writer = Some(Arc::new(tokio::sync::Mutex::new(tls)));
+        let (mut reader, writer) = tokio::io::split(tls);
+        st.media.writer = Some(Arc::new(tokio::sync::Mutex::new(writer)));
+        let runtime = self.clone();
+        let id = id.to_string();
+        tokio::spawn(async move {
+            let mut unused = [0u8; 1];
+            loop {
+                let active = { let st = runtime.inner.lock().unwrap(); st.media.source.as_ref().is_some_and(|s| s.id() == id && s.state == "active") };
+                if !active { break; }
+                if tokio::time::timeout(std::time::Duration::from_millis(250), reader.read(&mut unused)).await.is_ok() { break; }
+            }
+            runtime.stop_media_session(&id);
+        });
         Ok(())
     }
 
@@ -167,12 +179,17 @@ impl PeerRuntime {
             let writer = st.media.writer.clone().ok_or_else(|| UnifyError::Offline("media connection closed".into()))?;
             (s.peer, s.request.media_id.clone(), writer)
         };
+        let packet_size = encoded.len() as u64;
         let env = self.media_envelope(peer, v1::envelope::Payload::MediaPacket(v1::MediaPacket { media_id, sequence, timestamp_us, key_frame, encoded }));
         let result = async {
             let mut stream = writer.lock().await;
             tokio::time::timeout(std::time::Duration::from_secs(2), write_envelope(&mut *stream, &env, MAX_FRAME_BYTES)).await.map_err(|_| UnifyError::Offline("media transport stalled".into()))?
         }.await;
         if result.is_err() { self.stop_media_session(id); }
+        else if let Some(s) = self.inner.lock().unwrap().media.source.as_mut().filter(|s| s.id() == id && s.state == "active") {
+            s.frames += 1;
+            s.bytes += packet_size;
+        }
         result
     }
 
@@ -211,9 +228,36 @@ impl PeerRuntime {
         result
     }
 
+    pub fn media_session_active(&self, id: &str) -> bool {
+        let st = self.inner.lock().unwrap();
+        st.mode == AvailabilityMode::Available && [st.media.viewer.as_ref(), st.media.source.as_ref()].into_iter().flatten().any(|session| session.id() == id && session.state == "active")
+    }
+
     pub fn take_screen_packets(&self, id: &str) -> Vec<MediaPacketView> {
         let mut st = self.inner.lock().unwrap();
         st.media.viewer.as_mut().filter(|s| s.id() == id && s.state == "active").map(|s| s.packets.drain(..).collect()).unwrap_or_default()
+    }
+
+    pub(super) fn cancel_media_from_peer(&self, peer: PeerId, id: &str) -> Result<(), UnifyError> {
+        let mut st = self.inner.lock().unwrap();
+        let mut matched = false;
+        if let Some(session) = st.media.viewer.as_mut().filter(|s| s.id() == id && s.peer == peer) { session.stop(); matched = true; }
+        if let Some(session) = st.media.source.as_mut().filter(|s| s.id() == id && s.peer == peer) { session.stop(); st.media.writer = None; matched = true; }
+        if matched { Ok(()) } else { Err(UnifyError::NotFound("media session not found".into())) }
+    }
+
+    pub async fn cancel_media_session(&self, id: &str) {
+        let peer = {
+            let st = self.inner.lock().unwrap();
+            [st.media.viewer.as_ref(), st.media.source.as_ref()].into_iter().flatten().find(|s| s.id() == id).map(|s| s.peer)
+        };
+        self.stop_media_session(id);
+        let Some(peer) = peer else { return; };
+        let Ok(media_id) = hex::decode(id) else { return; };
+        if let Ok(mut stream) = self.connect_trusted_peer(peer).await {
+            let env = self.media_envelope(peer, v1::envelope::Payload::MediaCancel(v1::MediaCancel { media_id }));
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), write_envelope(&mut stream, &env, MAX_FRAME_BYTES)).await;
+        }
     }
 
     pub fn stop_media_session(&self, id: &str) {

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useUnifyAgent, type AuditEvent } from "./hooks/useUnifyAgent";
 import { QrCodeCard } from "./components/QrCodeCard";
+import { ScreenMirrorPanel } from "./components/ScreenMirrorPanel";
 import { CommunicationsPanel } from "./components/CommunicationsPanel";
 import { GalleryPanel } from "./components/GalleryPanel";
 import { LocalBackupPanel } from "./components/LocalBackupPanel";
@@ -928,6 +929,7 @@ export function App() {
           </section>
         )}
 
+        {current.id === "display" && <ScreenMirrorPanel peers={agent.runtimeState?.trusted_peers ?? []} sessions={agent.runtimeState?.media_sessions ?? []} request={agent.requestScreenMirror} packets={agent.takeScreenPackets} stop={agent.stopMediaSession} />}
         {current.id === "comms" && <CommunicationsPanel peers={agent.runtimeState?.trusted_peers ?? []} browse={agent.browseContacts} offer={agent.offerCommunication} />}
         {current.id === "gallery" && <GalleryPanel peers={agent.runtimeState?.trusted_peers ?? []} browse={agent.browseGallery} download={agent.downloadGalleryItem} />}
         {current.id === "gallery" && <RemoteSyncPanel peers={agent.runtimeState?.trusted_peers ?? []} chooseFolder={agent.chooseSyncFolder} configureDestination={agent.choosePeerSyncDestination} clearDestination={agent.clearPeerSyncDestination} sync={agent.syncFolderToPeer} />}
@@ -948,7 +950,8 @@ export function App() {
           current.id !== "transfers" &&
           current.id !== "media" &&
           current.id !== "gallery" &&
-          current.id !== "comms" && (
+          current.id !== "comms" &&
+          current.id !== "display" && (
           <section className="card" aria-live="polite">
             <h2 style={{ marginTop: 0, fontSize: 16 }}>Local Agent Status</h2>
             <p style={{ marginBottom: 0, color: "var(--text-muted)" }}>

@@ -1126,7 +1126,7 @@ impl PeerRuntime {
                 st.connected_peers.clear();
                 st.peer_rtt.clear();
                 st.pending_communications.clear();
-        st.media.stop_all();
+                st.media.stop_all();
             }
             st.local_port
         };
@@ -1893,6 +1893,10 @@ impl PeerRuntime {
                 }
                 let _ = self.event_tx.send(PeerEvent::HandoffReceived { from_peer: sender_id.to_hex(), url });
                 self.write_pending_approval(stream, local_id, sender_id, env.message_id).await?;
+            }
+            Some(v1::envelope::Payload::MediaCancel(cancel)) => {
+                self.cancel_media_from_peer(sender_id, &hex::encode(cancel.media_id))?;
+                self.write_ack(stream, local_id, sender_id, env.message_id).await?;
             }
             Some(v1::envelope::Payload::MediaRequest(request)) => {
                 self.register_media_request(sender_id, request)?;

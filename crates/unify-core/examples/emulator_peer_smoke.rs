@@ -54,7 +54,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else { tokio::time::sleep(std::time::Duration::from_millis(100)).await; }
         }
     });
-    println!("Paired. Commands: clipboard, ring, stop, note, handoff, volume-up, volume-down, allow-notifications, list-notifications, send-notification, allow-files, file, list-transfers, allow-health, list-health, share-health, browse-gallery, share-gallery, download-gallery, sync, sync-change, contacts, dial-offer, message-offer, quit");
+    println!("Paired. Commands: clipboard, ring, stop, note, handoff, volume-up, volume-down, allow-notifications, list-notifications, send-notification, allow-files, file, list-transfers, allow-health, list-health, share-health, browse-gallery, share-gallery, download-gallery, sync, sync-change, contacts, dial-offer, message-offer, mirror, mirror-read, mirror-stop, quit");
+    let mut mirror_id = String::new();
     for line in lines {
         let command = line?;
         let result = match command.trim() {
@@ -95,6 +96,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Err(error) => Err(error),
                 }
             }
+            "mirror" => {
+                match rt.request_screen_mirror(peer, 1280, 720, 20, 2000).await {
+                    Ok(id) => { mirror_id = id; println!("Awaiting emulator media projection consent"); Ok(()) }
+                    Err(error) => Err(error),
+                }
+            }
+            "mirror-read" => {
+                let capture = qr_path.with_extension("h264");
+                let mut bytes = Vec::new();
+                let mut frames = 0;
+                let start = std::time::Instant::now();
+                let mut started = false;
+                while start.elapsed().as_secs() < 8 {
+                    for packet in rt.take_screen_packets(&mirror_id) {
+                        if packet.key_frame { started = true; }
+                        if started { bytes.extend(packet.encoded); frames += 1; }
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                std::fs::write(&capture, &bytes)?;
+                println!("Captured {} real encoded packets, {} bytes", frames, bytes.len());
+                Ok(())
+            }
+            "mirror-stop" => { rt.cancel_media_session(&mirror_id).await; Ok(()) }
             "contacts" => {
                 match rt.browse_contacts(peer, "Unify Synthetic".into(), 0).await {
                     Ok(page) => { println!("Synthetic contacts returned: {}", page.entries.len()); Ok(()) }

@@ -1,6 +1,8 @@
 package org.unify.app
 
 import android.Manifest
+import android.app.Activity
+import android.media.projection.MediaProjectionManager
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -72,6 +74,7 @@ import org.unify.app.ui.RemoteGalleryPanel
 import org.unify.app.ui.CommunicationsPanel
 import org.unify.app.ui.FolderSyncPanel
 import org.unify.app.media.UnifyMediaControl
+import org.unify.app.media.UnifyScreenCaptureService
 import org.unify.app.network.UnifyHotspot
 import org.unify.app.notifications.UnifyNotificationListener
 import org.unify.app.scanner.UnifyScanner
@@ -144,6 +147,22 @@ private fun UnifyApp(initialSharedText: String?, showNotifications: Boolean, sho
     val runtimeJson by UnifyPeerService.runtimeStateJson.collectAsState()
     val pendingHandoffs = remember(runtimeJson) { runCatching { JSONObject(runtimeJson).optJSONArray("pending_handoffs") }.getOrNull() ?: JSONArray() }
     val pendingCommunications = remember(runtimeJson) { runCatching { JSONObject(runtimeJson).optJSONArray("pending_communications") }.getOrNull() ?: JSONArray() }
+    val mediaSessions = remember(runtimeJson) { runCatching { JSONObject(runtimeJson).optJSONArray("media_sessions") }.getOrNull() ?: JSONArray() }
+    var captureOffer by remember { mutableStateOf<JSONObject?>(null) }
+    val captureConsent = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val offer = captureOffer
+        captureOffer = null
+        if (offer != null) {
+            val id = offer.optString("session_id")
+            if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+                runCatching { UnifyScreenCaptureService.start(context, result.data!!, id, offer.optInt("width"), offer.optInt("height"), offer.optInt("fps"), offer.optInt("bitrate_kbps")) }
+                    .onFailure { UnifyCoreBridge.nativeStopMediaSession(id); statusMessage = "Screen sharing could not start" }
+            } else {
+                UnifyCoreBridge.nativeStopMediaSession(id)
+                statusMessage = "Screen capture declined"
+            }
+        }
+    }
     val handoffScope = rememberCoroutineScope()
     val startupStatus = when (initState) {
         "available" -> "Available for nearby devices"
@@ -232,6 +251,28 @@ private fun UnifyApp(initialSharedText: String?, showNotifications: Boolean, sho
                                 statusMessage = withContext(Dispatchers.IO) { UnifyCoreBridge.nativeResolveHandoff(activityId, 0) }
                             } }) { Text("Decline") }
                         }
+                    }
+                }
+            }
+            for (index in 0 until mediaSessions.length()) {
+                val session = mediaSessions.optJSONObject(index) ?: continue
+                if (session.optString("direction") != "source" || session.optString("state") !in setOf("pending", "active")) continue
+                val id = session.optString("session_id")
+                val peers = runCatching { JSONObject(runtimeJson).optJSONArray("trusted_peers") }.getOrNull() ?: JSONArray()
+                val peerName = (0 until peers.length()).mapNotNull { peers.optJSONObject(it) }.firstOrNull { it.optString("peer_id") == session.optString("peer_id") }?.optString("name") ?: "Paired device"
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(if (session.optString("state") == "pending") "Screen sharing request from $peerName" else "Sharing screen with $peerName", style = MaterialTheme.typography.titleMedium)
+                        if (session.optString("state") == "pending") {
+                            Text("Your screen will be visible to this device until you stop sharing.")
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(enabled = captureOffer == null, onClick = {
+                                    captureOffer = session
+                                    captureConsent.launch(context.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
+                                }) { Text("Review screen sharing") }
+                                OutlinedButton(onClick = { UnifyCoreBridge.nativeStopMediaSession(id) }) { Text("Decline") }
+                            }
+                        } else Button(onClick = { UnifyCoreBridge.nativeStopMediaSession(id); UnifyScreenCaptureService.stop(context) }) { Text("Stop sharing") }
                     }
                 }
             }

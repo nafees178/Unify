@@ -89,6 +89,22 @@ export interface RuntimeTrustedPeer {
   sync_destination: string | null;
 }
 
+export interface MediaSession {
+  session_id: string;
+  peer_id: string;
+  direction: "viewer" | "source";
+  state: "pending" | "active" | "stopped";
+  kind: string;
+  codec: string;
+  width: number;
+  height: number;
+  fps: number;
+  bitrate_kbps: number;
+  frames: number;
+  dropped_frames: number;
+  bytes_received: number;
+}
+
 export interface RuntimeSnapshot {
   running: boolean;
   mode: "available" | "paused" | "offline";
@@ -99,6 +115,7 @@ export interface RuntimeSnapshot {
   local_port: number;
   discovered_peers: DiscoveredPeer[];
   pending_pairings: PendingPairingView[];
+  media_sessions?: MediaSession[];
   transfers: { transfer_id: string; peer_name: string; direction: string; state: string; file_name: string; total_bytes: number; committed_bytes: number; updated_at_ms: number; saved_path: string | null }[];
   forwarded_notifications: { notification_id: string; from_peer: string; from_name: string; app_label: string; title: string; preview: string; posted_at_ms: number }[];
   pending_handoffs: { activity_id: string; from_peer: string; from_name: string; url: string; expires_at_ms: number }[];
@@ -364,6 +381,23 @@ export function useUnifyAgent() {
     return invoke<string>("publish_health", { peerIdHex });
   };
 
+  const requestScreenMirror = async (peerIdHex: string, width: number, height: number, fps: number, bitrateKbps: number) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) throw new Error("Unify desktop runtime unavailable");
+    return invoke<string>("request_screen_mirror", { peerIdHex, width, height, fps, bitrateKbps });
+  };
+
+  const takeScreenPackets = async (sessionId: string) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) throw new Error("Unify desktop runtime unavailable");
+    return invoke<ArrayBuffer>("take_screen_packets", { sessionId });
+  };
+
+  const stopMediaSession = async (sessionId: string) => {
+    const invoke = getTauriInvoke();
+    if (invoke) await invoke<void>("stop_media_session", { sessionId });
+  };
+
   const browseContacts = async (peerIdHex: string, offset: number, search: string) => {
     const invoke = getTauriInvoke();
     if (!invoke) throw new Error("Unify desktop runtime unavailable");
@@ -456,6 +490,9 @@ export function useUnifyAgent() {
     setClipboardPaused,
     sendHandoffToPeer,
     publishHealth,
+    requestScreenMirror,
+    takeScreenPackets,
+    stopMediaSession,
     browseContacts,
     offerCommunication,
     browseGallery,

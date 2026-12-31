@@ -749,6 +749,32 @@ fn publish_health(state: State<'_, AppState>, peer_id_hex: String) -> Result<Str
 }
 
 #[tauri::command]
+async fn request_screen_mirror(state: State<'_, AppState>, peer_id_hex: String, width: u32, height: u32, fps: u32, bitrate_kbps: u32) -> Result<String, String> {
+    state.peer_rt.request_screen_mirror(parse_peer_id_hex(&peer_id_hex)?, width, height, fps, bitrate_kbps).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn take_screen_packets(state: State<'_, AppState>, session_id: String) -> tauri::ipc::Response {
+    let packets = state.peer_rt.take_screen_packets(&session_id);
+    let mut bytes = Vec::new();
+    for packet in packets {
+        bytes.extend_from_slice(&(packet.encoded.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&packet.sequence.to_le_bytes());
+        bytes.extend_from_slice(&packet.timestamp_us.to_le_bytes());
+        bytes.push(u8::from(packet.key_frame));
+        bytes.extend_from_slice(&packet.encoded);
+    }
+    tauri::ipc::Response::new(bytes)
+}
+
+#[tauri::command]
+fn stop_media_session(state: State<'_, AppState>, session_id: String) {
+    state.peer_rt.stop_media_session(&session_id);
+    let runtime = state.peer_rt.clone();
+    state.tokio_rt.spawn(async move { runtime.cancel_media_session(&session_id).await; });
+}
+
+#[tauri::command]
 async fn browse_contacts(state: State<'_, AppState>, peer_id_hex: String, offset: u32, search: String) -> Result<serde_json::Value, String> {
     let page = state.peer_rt.browse_contacts(parse_peer_id_hex(&peer_id_hex)?, search, offset).await.map_err(|e| e.to_string())?;
     serde_json::to_value(page).map_err(|e| e.to_string())
@@ -932,6 +958,9 @@ fn main() {
             apply_clipboard_text,
             get_local_health,
             publish_health,
+            request_screen_mirror,
+            take_screen_packets,
+            stop_media_session,
             browse_contacts,
             offer_communication,
             browse_gallery,

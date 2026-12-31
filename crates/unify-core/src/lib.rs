@@ -9,7 +9,7 @@ use unify_types::{Capability, CoreEvent, UnifyError};
 pub mod peer_runtime;
 pub use peer_runtime::{
     AuditEventView, AvailabilityMode, DiscoveredPeer, NativeAction, NativeActionRequest, PairingDirection, PeerEvent, PeerRuntime,
-    PendingPairingView, ReceivedNoteView, RuntimeSnapshot, TrustedPeerView,
+    PendingPairingView, ReceivedNoteView, RuntimeSnapshot, TrustedPeerView, MediaSessionView, MediaPacketView,
 };
 
 /// Central in-process orchestrator owning identity, DB, and typed EventBus (§3.3).

@@ -63,6 +63,7 @@ class UnifyPeerService : Service() {
     private var notifiedForwarded: Set<String> = emptySet()
     private var notifiedFiles: Set<String> = emptySet()
     private var notifiedCommunications: Set<String> = emptySet()
+    private var notifiedMediaRequest: String? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -374,10 +375,26 @@ class UnifyPeerService : Service() {
             val snapshot = JSONObject(json)
             updateHandoffNotification(snapshot)
             updateCommunicationNotification(snapshot)
+            updateMediaRequestNotification(snapshot)
             updateForwardedNotification(snapshot)
             updateReceivedFileNotification(snapshot)
         } catch (_: Throwable) {
         }
+    }
+
+    @Synchronized
+    private fun updateMediaRequestNotification(snapshot: JSONObject) {
+        val sessions = snapshot.optJSONArray("media_sessions") ?: return
+        val request = (0 until sessions.length()).mapNotNull { sessions.optJSONObject(it) }.firstOrNull { it.optString("direction") == "source" && it.optString("state") == "pending" }
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (request == null) { manager.cancel(4206); notifiedMediaRequest = null; return }
+        val id = request.optString("session_id")
+        if (notifiedMediaRequest == id || !manager.areNotificationsEnabled()) return
+        val open = PendingIntent.getActivity(this, 4206, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        manager.notify(4206, Notification.Builder(this, "unify_media_request")
+            .setSmallIcon(android.R.drawable.ic_menu_view).setContentTitle("Screen sharing request")
+            .setContentText("Open Unify to approve or decline screen sharing").setContentIntent(open).setAutoCancel(true).build())
+        notifiedMediaRequest = id
     }
 
     @Synchronized
@@ -489,6 +506,7 @@ class UnifyPeerService : Service() {
                 mgr.createNotificationChannel(channel)
                 mgr.createNotificationChannel(NotificationChannel("unify_handoff", "Incoming links", NotificationManager.IMPORTANCE_DEFAULT))
                 mgr.createNotificationChannel(NotificationChannel("unify_forwarded", "Forwarded notifications", NotificationManager.IMPORTANCE_DEFAULT))
+                mgr.createNotificationChannel(NotificationChannel("unify_media_request", "Screen sharing requests", NotificationManager.IMPORTANCE_DEFAULT))
                 mgr.createNotificationChannel(NotificationChannel("unify_communications", "Communication requests", NotificationManager.IMPORTANCE_DEFAULT))
                 mgr.createNotificationChannel(NotificationChannel("unify_files", "Received files", NotificationManager.IMPORTANCE_DEFAULT))
             } catch (e: Throwable) {
