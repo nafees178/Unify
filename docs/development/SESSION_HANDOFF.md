@@ -1,6 +1,22 @@
 # Unify — Session Handoff
 
-## Latest checkpoint (`f216fde` + `806b52b` + follow-up)
+## Latest checkpoint (`eb4937b` — Open-Source-First Overhaul & Matching Packages Verified)
+
+- **Matching artifacts in `AI/` (`eb4937b9171b503c59407638daa9c49922918e2f`):**
+  - `AI/unify-windows-x64-portable.zip` (`10,764,290` B, SHA-256 `fbacc49665372f57df322fa8e6a2d1e19dd537f9ac7f733eb6f07b9cbc6dec26`)
+  - `AI/Unify-Android.apk` (`61,123,424` B, SHA-256 `e90c5ae92af2fcda70ca8a11936cf1ab226a3c276bec41452204fd425ba97120`)
+- **Key fixes delivered in `eb4937b` (plus `9e8cc0b` / `d4dffa1`):**
+  - **File Transfer (`M01`):** 512 KiB chunks + 8-in-flight pipelined sliding window + persistent open `File` handle with single `sync_data()` before atomic rename → **`110.44 MiB/s`** (`144.87 ms` for 16 MiB loopback TLS 1.3 release benchmark; up from `11.26 MiB/s` debug / `97.51 MiB/s` pre-`staging.rs` release). Android now auto-exports completed received files to public **`Downloads/Unify/`** via `MediaStore.Downloads`.
+  - **Extended Display (`M02`):** Confirmed `ROOT\DISPLAY\0001` (`MttVDD 26.12.3.103`) currently **`Status: OK`** and `\\.\pipe\MTTVirtualDisplayPipe` **`True`**. Removed mid-session `RELOAD_DRIVER` crash trigger (Event `10112`/Code 43), added `pnputil /restart-device` UAC recovery, Windows *Allow & extend* button, and auto-opening Android `UnifyDisplayViewerActivity`.
+  - **Interactive Screen Mirroring (`M08`):** Fixed `objectFit: "contain"` letterbox coordinate bug (exact rendered video-rect math + black-bar guard) and wired full `tap`/`swipe`/`scroll`/`Back`/`Home`/`Recents`/`text` via opt-in `UnifyAccessibilityService`.
+  - **Gallery (`M07`):** Fixed `break@outer` 500-photo cutoff that dropped ALL videos; now queries Images & Videos independently (`1000` each, `GALLERY_MAX_ITEMS = 2000`), adds `MediaMetadataRetriever` video thumbnails, and raises local grid cap `45 -> 250`.
+  - **Native Windows Notifications (`M05`):** Pure-Win32 COM `IShellLinkW` + `IPropertyStore` registers `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Unify.lnk` (`org.unify.desktop`) on startup (`True` confirmed) so native Windows 11 toast banners & Action Center work even from the portable ZIP; fixed Android `VISIBILITY_PRIVATE` preview drop.
+  - **Input & Stylus (`M04`/`M14`/`M22`):** Pooled persistent mutual-TLS 1.3 input streams, 60 Hz mouse drag batching, dual-stick analog gamepad, and polished 340 dp `UnifyStylusView`.
+  - **OSS Audit (`ADR-0006`):** Documented all 24 modules in [ADR-0006](../adr/ADR-0006-open-source-first-subsystem-audit.md) with `AGPL-3.0-or-later` compatibility.
+- **Verification completed:** `unify-core` + `unify-discovery` **11/11**, `unify-desktop` **8/8**, Windows `tsc --noEmit && vite build`, extracted Windows stability gate (`38.5–39.0 MB` RAM, `0.11–0.19s` CPU, `0` NotResponding / ForbiddenChildren / FfmpegProbes / Orphans, Start Menu shortcut `True`), and Android API 37 emulator cold-launch smoke (`Status: ok`, `2678 ms`, PID `5191`, **0 crashes**).
+- **Remaining limitations (honestly open):** Physical 3-device LAN acceptance, optional owner-approved drivers (`VB-CABLE Pack 46`, `ViGEmBus 1.22.0`), Windows Media Foundation `MFCreateVirtualCamera` COM DLL, Opus/`str0m` realtime audio/video evaluation, `wasmtime` plugin sandbox, OpenCV edge-detection scanner, and production signing/installer tooling.
+
+## Prior checkpoint (`f216fde` + `806b52b` + follow-up)
 
 - Fixed Extended Display `ERROR_CODE_UNSUPPORTED` (`offer_extended_display`: Windows `source` -> Android `viewer`), exposed all 12 `NATIVE_FEATURES` grants on both platforms, added Android **Permissions setup** wizard + actionable notification/dialog deep links (`singleTop`, `onNewIntent`, `ACTION_DECLINE_MEDIA`), tuned screen mirroring latency + `View only`/`Interactive control`, fixed silent `"Sent 0 files"` errors, added exportable **redacted diagnostics report** on Windows & Android, and added active-sessions Stop controls to Windows `RequestCenterDrawer.tsx`.
 - Verified `extended_display_offer_registers_android_viewer_and_all_12_grants_work`, extracted Windows 30s stability smoke (`35.5–35.6 MB` RAM, `0.17–0.28s` CPU, `NotResponding=0`, `ForbiddenChildren=0`, `FfmpegProbes=0`, `Orphans=0`), and Android API 37 emulator smoke (`f216-home.png`, `f216-permissions-wizard.png`, 0 crashes).

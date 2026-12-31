@@ -44,7 +44,7 @@ Use matching artifacts from the same `AI/BUILD_INFO.json` revision:
 ## 2. Extended Windows Display (Windows → Tablet / Phone)
 - **Component required:** `VirtualDrivers/Virtual-Display-Driver 26.12.3` (MIT, SignPath-signed UMDF2 IddCx, SHA-256 `9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066`). **Installed and verified on this Windows 11 PC** with Secure Boot ON and HVCI ON.
 - **Encoder required:** `ffmpeg.exe` in PATH or alongside `unify-desktop.exe` (verified on this PC using **NVIDIA RTX 4060 `h264_nvenc`**; auto-falls back to `h264_qsv` → `h264_mf` → `libx264`).
-- **Status (`f216fde`):** Fixed the `ERROR_CODE_UNSUPPORTED` rejection root cause (`offer_extended_display` now registers Windows as `source` and Android as `viewer` for `windows_display`). Driver install, `GETSETTINGS` UTF-16LE pipe check, `SetDisplayConfig(EXTEND)` virtual monitor creation (`\\.\DISPLAY27`, 1920×1080), live `h264_nvenc` capture + decode (`91,252` bytes, exit `0`), and safe restore to internal display all **verified**. Physical tablet touch/display acceptance pending.
+- **Status (`eb4937b`):** Fixed `ERROR_CODE_UNSUPPORTED` (`offer_extended_display` registers Windows as `source` and Android as `viewer` for `windows_display`). Removed the mid-session `RELOAD_DRIVER` trigger that caused earlier Code 43 / UMDF Event `10112`, added `pnputil /restart-device` UAC recovery in **System Components**, added Windows **Allow & extend** approval, and auto-opened Android `UnifyDisplayViewerActivity` on phone-initiated requests. **Live check on this PC:** `ROOT\DISPLAY\0001` is **`Status: OK`** and `\\.\pipe\MTTVirtualDisplayPipe` is **`True`**. Driver install, UTF-16LE pipe check, `SetDisplayConfig(EXTEND)` virtual monitor (`\\.\DISPLAY27`, 1920×1080), live `h264_nvenc` capture + decode (`91,252` bytes, exit `0`), and safe restore are all **verified**. Physical phone/tablet live rendering & touch/pen acceptance pending.
 - **Steps:**
   1. Verify driver readiness in Windows `Settings` → **System Components** → **Virtual Display Driver** (`Ready`, version `26.12.3.103`).
   2. Open Windows `Displays`, select your paired online tablet, choose resolution (`720p`/`1080p`/`1440p`), FPS (`30`/`60`), orientation (`Landscape`/`Portrait`), and bitrate, then click **Extend Display**.
@@ -54,7 +54,8 @@ Use matching artifacts from the same `AI/BUILD_INFO.json` revision:
   6. Click **Stop & Restore** on Windows (or **Stop** on Android) to safely return Windows to its internal display.
 
 ## 3. Screen Mirroring (Android → Windows)
-- **Status (`f216fde`):** Tuned low-latency `MediaCodec` hints (`KEY_PRIORITY=0`, `KEY_OPERATING_RATE`, `KEY_LATENCY=1`, `KEY_LOW_LATENCY=1`, `KEY_I_FRAME_INTERVAL=2`) + bounded `ArrayBlockingQueue(4)` TLS sender thread with smart delta-frame dropping so network writes never stall encoding. Windows `ScreenMirrorPanel` now uses `desynchronized: true`, `4–10 ms` pump, backlog threshold `12`, **Low Latency / Balanced / High Quality** presets, live Queue metric, and a **View only** (default) / **Interactive control** toggle (Android honestly reports OS Accessibility/HID restriction when injection is unavailable).
+- **Status (`eb4937b`):** Low-latency `MediaCodec` hints + bounded `ArrayBlockingQueue(4)` TLS sender, `desynchronized: true`, `4–10 ms` pump, backlog reset `12`, **Low Latency / Balanced / High Quality** presets, live Queue metric, and **View only** (default) / **Interactive control** toggle. Fixed the `objectFit: "contain"` letterbox coordinate shift bug (now computes exact rendered video rect and ignores black letterbox bars) and wired full `tap`, `swipe`, `scroll`, `Back`/`Home`/`Recents`, and `text` through opt-in `UnifyAccessibilityService`.
+- **Android setup for Interactive control:** Enable **Unify Interactive Control** in Android **Settings → Accessibility** when prompted. Protected screens (banking/passwords/lockscreen) remain OS-restricted by design.
 - **Screen / Button:** Windows `Devices` → **Mirror screen** (or `Displays` → **Mirror screen**). On Android, tap **Accept & share** directly on the notification or in-app dialog → approve Android `MediaProjection` prompt (no manual navigation to Tools required).
 - **Stop:** Press **Stop** on Windows or Android notification.
 
@@ -87,10 +88,10 @@ Use matching artifacts from the same `AI/BUILD_INFO.json` revision:
 - **Status:** App-level Win32 `GetClipboardSequenceNumber()` auto-sync implemented (`App.tsx`), persists across views and minimization, suppresses 6–8 digit OTP codes. Android background clipboard remains OS-restricted.
 
 ## 8. Full Gallery (`MediaStore`), Files, Folder Sync & Remaining Modules
-- **Gallery (`Gallery`):** Full library, album chips, search, date grouping, multi-select original download, persisted `gallery_scopes`. Scheduled background backup policy remains pending.
-- **Files & Folder Sync (`Files`):** SHA-256 staged transfer, keep-both conflict copy, local/remote one-way folder sync.
+- **Gallery (`Gallery` — `eb4937b`):** Full library, album chips, search, date grouping, multi-select original download, persisted `gallery_scopes`, and `WorkManager` incremental backup. Fixed the 500-photo `break@outer` bug that dropped all videos — now queries Images and Videos independently (`1000` each, `GALLERY_MAX_ITEMS = 2000`) with `MediaMetadataRetriever` video thumbnail fallback and local grid cap `250`.
+- **Files & Folder Sync (`Files` — `eb4937b`):** Upgraded to 512 KiB pipelined TLS 1.3 streaming (window=8) with persistent staging handle & single `sync_data()` (**`110.44 MiB/s`** loopback release benchmark), SHA-256 verification, keep-both conflict copy, local/remote one-way folder sync, and automatic Android export to public **`Downloads/Unify/`** (`MediaStore.Downloads`).
 - **Calls / Contacts (`Calls`):** `READ_CONTACTS` + explicit phone-confirmed dial/SMS offers.
-- **Notifications (`Notifications`):** Opt-in NotificationListenerService + allowlist.
+- **Notifications (`Notifications` — `eb4937b`):** Opt-in `NotificationListenerService` + allowlist + `VISIBILITY_PRIVATE` preview fix + pure-Win32 COM Start Menu shortcut (`org.unify.desktop`, verified present) enabling native Windows 11 toast banners & Notification Center entries even from the portable ZIP.
 - **Media Controls (`Media`):** Detailed error propagation (`executeRemoteDetailed` → `nativeCompleteActionWithReason`).
 - **Inbox & Handoff (`Inbox`):** Bidirectional SQLite notes and expiring URL offers.
 - **Find Device (`Devices`):** Targeted ring/vibration + Stop.

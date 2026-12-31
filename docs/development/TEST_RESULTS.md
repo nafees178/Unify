@@ -1,5 +1,24 @@
 # Test and Build Evidence
 
+## Verified Matching Distribution, Benchmarks & Regression Gate (`eb4937b` — Latest)
+- **Distribution:** `tools/build/build-distribution.ps1` → **PASS** (`eb4937b9171b503c59407638daa9c49922918e2f`).
+  - `AI/unify-windows-x64-portable.zip`: `10,764,290` bytes, SHA-256 `fbacc49665372f57df322fa8e6a2d1e19dd537f9ac7f733eb6f07b9cbc6dec26` (`unify-desktop.exe`: `17,573,376` bytes).
+  - `AI/Unify-Android.apk`: `61,123,424` bytes, SHA-256 `e90c5ae92af2fcda70ca8a11936cf1ab226a3c276bec41452204fd425ba97120`.
+- **File Transfer Throughput Benchmark (`pipelined_16mib_file_transfer_throughput_and_integrity` — loopback mutual TLS 1.3 + per-chunk SHA-256 + full-file SHA-256 + `sync_data()` + atomic rename):**
+  - Debug build (512 KiB window=8, pre-`staging.rs` handle fix): `11.26 MiB/s` (`1.421s`).
+  - Release build (512 KiB window=8, pre-`staging.rs` handle fix): `97.51 MiB/s` (`164.09 ms`).
+  - Release build (512 KiB window=8 + persistent open `File` handle + single `sync_data()`): **`110.44 MiB/s`** (`144.87 ms`, ~926 Mbps).
+- **Packaged Windows Stability (`smoke-windows-desktop.ps1` + `smoke-windows-stability.ps1` outside repo on `eb4937b`):**
+  - **PASS** — `38.5–39.0 MB` RAM, `0.11–0.19s` CPU, `509–513` handles, `NotResponding=0`, `ForbiddenChildren=0`, `FfmpegProbes=0`, `Orphans=0`.
+  - Confirmed Start Menu AUMID shortcut (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Unify.lnk`) exists (`True`) for WinRT native toast banners & Notification Center.
+- **Live PC Virtual Display Driver Health Check:**
+  - `ROOT\DISPLAY\0001` (`Virtual Display Driver`, `MttVDD 26.12.3.103`): **`Status: OK`** (recovered from earlier Code 43 / Event `10112`).
+  - `\\.\pipe\MTTVirtualDisplayPipe`: **`True`**.
+- **Android Emulator Verification (`Medium_Phone_API_37.0` / `emulator-5554` on `eb4937b`):**
+  - `smoke-android-app.ps1 -ApkPath AI\Unify-Android.apk -Serial emulator-5554`: **PASS** (`LaunchState: COLD`, `TotalTime: 2678 ms`, `org.unify.app` foreground & alive PID `5191` after `6s`).
+  - `logcat -b crash -d`: **empty (0 crashes)**.
+- **Automated Tests (`eb4937b`):** `unify-core` + `unify-discovery` **11/11 passed**, `unify-desktop` **8/8 passed** (includes `win_toast.rs`), Windows `tsc --noEmit && vite build` **PASS** (`418.02 kB`), Android `:app:compileDebugKotlin` & `assembleDebug` **BUILD SUCCESSFUL**.
+
 ## Verified Matching Distribution & Regression Gate (`9e8cc0b`)
 - **Distribution:** `tools/build/build-distribution.ps1 -AndroidSdk D:\AndroidStudio -JavaHome C:\Users\Nafees\.jdks\jbr-17.0.14` → **PASS** (`9e8cc0b161266aa6e6fc7d061f501a268ec564cb`).
   - `AI/unify-windows-x64-portable.zip`: SHA-256 `2d9a89b8fdb7f0c75c5e74ad79eb753ff6f328057021ce190bba4ad7ef52a22f` (`unify-desktop.exe`: `17,626,112` bytes).
