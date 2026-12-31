@@ -4,3 +4,5 @@
 - **ADR-0002** (`docs/adr/0002-disable-tls-resumption.md`): Disable TLS 1.3 session tickets and resumption so revoked peer pins are always re-verified on reconnect.
 
 - **ADR-0003** (`docs/adr/ADR-0003-symmetric-peer-runtime.md`): Symmetric authenticated peer runtime, including independent Android-to-Android operation.
+
+- **ADR-0004** (`docs/adr/ADR-0004-consent-scoped-lan-media.md`): Consent-scoped authenticated LAN H.264 and PCM media transport; platform capture/rendering with bounded queues, independent of unfinished libwebrtc/driver integrations.

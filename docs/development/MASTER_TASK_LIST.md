@@ -1,48 +1,201 @@
-# Master Task List
+# Master Task List — Active Remaining Work
 
-Derived from `docs/architecture/Unify-Master-Implementation-Plan.md` and `Unify-Product-Specification.md`.
+Earlier foundational and contract tasks remain recorded in Git history. Current open groups are sourced from the requirements ledger.
 
-## R0 — Foundation
-- [x] `F01` Repository structure & governance (`LICENSE` AGPL-3.0-or-later, `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`)
-- [x] `F02` Toolchain verification (Rust 1.101, JDK 17, MSVC 2022, Android SDK/NDK `D:\AndroidStudio`, Node/pnpm)
-- [x] `F03` 18-crate Rust workspace, CI workflow, ADR-0001
-- [x] `F06` Protobuf v1 wire schema (`protocol/schemas/unify_v1.proto`) & framing limits (`MAX_FRAME_BYTES = 1 MiB`)
-- [x] `F07` `unify-core` orchestrator, EventBus, 24-module capability catalog
-- [x] `F08` SQLite v1 migrations (`migrations/0001_initial.sql`, WAL, FK, revocation)
-- [x] `F09` `unify-ffi` Android cross-compile (`arm64-v8a` & `x86_64`) via `tools/build/build-android-ffi.ps1`
+## M01 — File sharing
 
-## R1 — Trust, Pairing, Discovery, Authorization
-- [x] `F11` Android `NsdManager` `_unify._tcp.` discovery + manual IP fallback + QR invite JSON schema
-- [x] `F12` Mutual TLS 1.3 `PinStore`, session resumption disabled (ADR-0002), `PairHello → PairCommit` handshake
-- [x] `F13` Trust pin persistence & revocation epoch increment
-- [x] `F14` Negative pairing & unpinned/revoked peer tests
-- [x] `F18` Four-gate default-deny authorization (`unify-authz`)
+Implemented: Authenticated bounded chunk staging, final SHA-256 verification, keep-both, history, native pickers and received-file actions.
 
-## R2 — Core Ecosystem (M01, M03, M16, M20, M05)
-- [x] `M01-T01..T03` Disk-backed chunked transfer, SHA-256 verify, path traversal & reserved-name guard, collision policy
-- [x] `M01-LIVE` Live TLS 1.3 transfer via `unify-cli`, `unify-win-agent --host`, and Android SAF picker (`nativeSendFile`)
-- [ ] `M01-T04..T05` Multi-recipient queue UI, remote folder browsing, persistent chunk resume DB
-- [x] `M03-T01..T04` `ClipboardGuard` (dedup, private pause, OTP filter) + live Android paste/send + Windows UI
-- [x] `M05-T01` Opt-in Android `NotificationListenerService` with OTP/ongoing/secret filtering & Settings deep-link
-- [ ] `M05-T02..T03` Live NLS → TLS forwarding, Windows native toast, `RemoteInput` reply actions
-- [x] `M16-T01..T03` `HealthStatus`, staleness, low-battery alert, live Android `BatteryManager` → PC TLS send
-- [x] `M20-T01..T02` `InboxDedup`, expiry, live TLS send/ACK, locally persisted Windows Inbox UI
+- [ ] `M01-R01` Manual accept/reject
+- [ ] `M01-R02` persistent byte-offset resume
+- [ ] `M01-R03` interrupted recovery
+- [ ] `M01-R04` cancel/retry
+- [ ] `M01-R05` directory and multi-recipient transfer
+- [ ] `M01-R06` drag/drop
+- [ ] `M01-R07` receive location
+- [ ] `M01-R08` speed/ETA
+- [ ] `M01-R09` bandwidth caps
+- [ ] `M01-R10` large-file/concurrent tests
+- [ ] `M01-R11` native share and notification refinement
 
-## R3 — Ecosystem Expansion (M07, M09, M13, M14, M15, M17, M19)
-- [x] `M07-CORE` Exact-hash dedup one-way gallery backup planner (`plan_gallery_backup`)
-- [x] `M09-CORE` Non-destructive one-way sync diff (`plan_one_way_copy`) & causal `RevisionVector`
-- [x] `M13-LIVE` Safe URL scheme validator (`http`/`https`), expiry, live Android → PC `nativeSendHandoffUrl`
-- [x] `M14-CORE` Typed `ControllerCommand` & `PresentationAction` enums
-- [x] `M15-CORE` `NowPlayingState` action gating
-- [x] `M17-LIVE` `RingRateLimiter` (15s cooldown, 60s max), live Android → PC `nativeSendRing`
-- [x] `M19-CORE` `ScanBundle` validator & page limits
-- [ ] `M07/M09/M14/M15/M19-LIVE` Native MediaStore/FS watcher/SendInput/GSMTC/CameraX adapters
+## M02 — Extended display
 
-## R4–R6 — Display, Media, Comms, Input, Automation, Plugins
-- [x] `M02-GATE` `media-broker` C++20 CMake skeleton, `IddCx` WHCP/HLK/HVCI signing gate doc, `QualityProfile` adaptation
-- [ ] `M02/M08/M10/M11/M12-HW` Signed drivers, `MFCreateVirtualCamera`, native `libwebrtc` (blocked on WDK/signing/hardware)
-- [x] `M06-GATE` Policy-gated sub-capability defaults (native dialer/compose first; SMS/call log/HFP gated)
-- [x] `M18-CORE` `ProximityLockRule` debounce/warning/cooldown + Win32 `LockWorkStation` adapter
-- [x] `M22-CORE` Normalized clamped `StylusSample`
-- [x] `M23-CORE` `PluginManifest` validation & least-privilege `authorize_scope`
-- [x] `M24-CORE` DAG cycle validator, `dry_run_workflow`, 4 built-in templates, Windows UI dry-run panel
+Implemented: IddCx source/INF and frame IPC contracts; media transport usable as foundation.
+
+- [ ] `M02-R01` Functional virtual monitor lifecycle
+- [ ] `M02-R02` display modes, orientation, refresh, frame acquisition/encoding
+- [ ] `M02-R03` receiver rendering and touch/pen
+- [ ] `M02-R04` WDK build
+- [ ] `M02-R05` driver package
+- [ ] `M02-R06` signing, certification, hardware test
+
+## M03 — Universal clipboard
+
+Implemented: Targeted native Windows/Android foreground text application, per-peer grant, Private Pause and filtering.
+
+- [ ] `M03-R01` Android actionable background queue
+- [ ] `M03-R02` Windows automatic monitoring
+- [ ] `M03-R03` direction, history, image/RTF support, loop suppression and independent app paste tests
+
+## M04 — Universal input and layout
+
+Implemented: Geometry, adjacency and input lease contracts.
+
+- [ ] `M04-R01` PeerRuntime input integration
+- [ ] `M04-R02` interactive layout
+- [ ] `M04-R03` pointer/keyboard handoff
+- [ ] `M04-R04` lock/disconnect/emergency stop enforcement and OS-supported platform limits
+
+## M05 — Notifications
+
+Implemented: Authenticated opt-in forwarding, allowlist, update/dismissal records, filtering and in-app list.
+
+- [ ] `M05-R01` Native Windows installer identity/toasts
+- [ ] `M05-R02` RemoteInput replies
+- [ ] `M05-R03` grouping/history/retention refinement
+- [ ] `M05-R04` physical notification verification
+
+## M06 — Communications
+
+Implemented: Live contact query with Android READ_CONTACTS and per-peer grant; paged search; explicit dial/composer pending offer and Android notification; Windows/Android UI.
+
+- [ ] `M06-R01` Native contact-provider and dial/composer acceptance
+- [ ] `M06-R02` durable encrypted cache/sync/removal
+- [ ] `M06-R03` supported incoming call alerts and replies
+- [ ] `M06-R04` permitted history
+- [ ] `M06-R05` HFP cellular audio and role/API restrictions investigation
+
+## M07 — Gallery
+
+Implemented: Authorized remote thumbnail catalog, filter/page search, one-shot original download, cross-page selection and persisted peer document grants with restart/revocation checks.
+
+- [ ] `M07-R01` Multiple named albums with provider permission
+- [ ] `M07-R02` date organization
+- [ ] `M07-R03` video thumbnails
+- [ ] `M07-R04` full-quality preview/video
+- [ ] `M07-R05` durable cache
+- [ ] `M07-R06` incremental/scheduled backup destination, dedup/history/pause/retry/offline/metered
+- [ ] `M07-R07` actual restart selection test
+
+## M08 — Screen mirroring
+
+Implemented: MediaProjection, foreground consent/service, MediaCodec AVC, authenticated stream, WebCodecs canvas, quality settings, Stop, fullscreen, congestion downshift.
+
+- [ ] `M08-R01` Actual packaged Android capture and Windows rendering
+- [ ] `M08-R02` dynamic orientation/resize, adaptive quality tuning, latency/jitter and resource metrics, Android viewer
+- [ ] `M08-R03` protected-content test
+
+## M09 — Folder sync
+
+Implemented: Non-destructive authenticated compare/copy, Windows folder plus Android SAF destination, persisted selected source/destination, deterministic conflicts, progress.
+
+- [ ] `M09-R01` Persistent full jobs/manifests
+- [ ] `M09-R02` automatic schedules and watchers
+- [ ] `M09-R03` offline reconciliation
+- [ ] `M09-R04` causal bidirectional edits/deletion policies
+- [ ] `M09-R05` history/restore, exclusions, metered and bandwidth limits, interruption/retry
+- [ ] `M09-R06` actual packaged Windows UI and Android-to-Android hardware
+
+## M10 — Continuity camera
+
+Implemented: Virtual camera registration/controller skeleton and shared media transport.
+
+- [ ] `M10-R01` CameraX/Camera2 capture and selection/resolution/FPS/focus/exposure
+- [ ] `M10-R02` preview, virtual camera media source/registration, reference application and hardware tests
+
+## M11 — Wireless microphone
+
+Implemented: Explicit Android RECORD_AUDIO permission/foreground microphone capture, PCM mono transport, Windows in-app audio receiver and gain/mute.
+
+- [ ] `M11-R01` Actual mic capture/playback and latency tests
+- [ ] `M11-R02` codec/processing/output improvements
+- [ ] `M11-R03` SysVAD source/build/registration and signed system microphone integration
+
+## M12 — Audio streaming
+
+Implemented: WASAPI shared-mode default-render-endpoint capture, fixed 48 kHz stereo signed 16-bit PCM, Android AudioTrack receiver, foreground consent, gain/mute/buffer/Stop.
+
+- [ ] `M12-R01` Actual loopback audio playback on physical phones and latency/jitter tests
+- [ ] `M12-R02` compressed codec (Opus), output selection, reconnect/quality/latency tuning
+- [ ] `M12-R03` source-initiated push option
+
+## M13 — Handoff
+
+Implemented: Authenticated expiring URL offers with Open/Decline and native handling.
+
+- [ ] `M13-R01` Document handoff, browser share, history, supported continuity integrations
+
+## M14 — Remote controller
+
+Implemented: Legacy native controller and contracts.
+
+- [ ] `M14-R01` Migrate to PeerRuntime, touchpad/keyboard/scroll/drag/presentation, custom profiles, authorized visible leases, emergency stop, gamepad driver/test
+
+## M15 — Media controls
+
+Implemented: Authenticated target-specific native media and volume commands.
+
+- [ ] `M15-R01` GSMTC/MediaSession selection and metadata/artwork, supported seeking, physical playback and source identity tests
+
+## M16 — Device health
+
+Implemented: Native battery/charging/storage, heartbeat RTT, stale state, per-peer automatic sharing.
+
+- [ ] `M16-R01` Low-battery alerts/history, richer connection metrics, real automation trigger, physical tests
+
+## M17 — Find Device
+
+Implemented: Targeted ring/Stop, timeout and native execution result, Android vibration and Windows alert.
+
+- [ ] `M17-R01` Physical audible playback, vibration/volume, timeout and emergency Stop acceptance
+
+## M18 — Proximity lock
+
+Implemented: Warning/debounce/cooldown lock-only contract; Windows adapter.
+
+- [ ] `M18-R01` Real supported presence feed, false-positive handling, warnings/lock integration
+- [ ] `M18-R02` no auto-unlock
+
+## M19 — Document scanner
+
+Implemented: Image-to-multipage PDF helper and picker UI; some legacy transfer references.
+
+- [ ] `M19-R01` CameraX preview, edge detection/crop/perspective, compression/OCR, authenticated direct send and manual verification
+
+## M20 — Personal inbox
+
+Implemented: Durable bidirectional SQLite text notes over authenticated runtime.
+
+- [ ] `M20-R01` Attachments, offline queue/delivery states, reminders, expiry cleanup, search and recipient-specific UI refinement
+
+## M21 — Hotspot continuity
+
+Implemented: OS-guided hotspot settings.
+
+- [ ] `M21-R01` Network change handling, metered policies, supported tethering guidance and physical carrier/OEM validation
+
+## M22 — Stylus
+
+Implemented: Pressure/tilt normalized samples and Android stylus surface.
+
+- [ ] `M22-R01` Authenticated pen transport, hover/eraser/calibration, Windows pen integration, latency/lease and physical testing
+
+## M23 — Plugin SDK
+
+Implemented: Manifest/scope/lifecycle contracts and in-process tests.
+
+- [ ] `M23-R01` Isolated WASM/process runtime, resource limits and sandbox, event routing, management and SDK examples
+
+## M24 — Automation
+
+Implemented: DAG validation, dry-run templates and execution contracts.
+
+- [ ] `M24-R01` Real module events/actions, schedules, conditions/branches, retries/cooldown/cancel/history/offline policies, consent and isolation
+
+## Cross-cutting
+
+- [ ] OS-backed identity and database protection, secure migration, privacy/security audit.
+- [ ] Full persistent settings and cohesive Windows, phone and tablet UI/UX.
+- [ ] Installer registration, package signing, native driver build/sign/certification and release checks.
+- [ ] Actual packaged GUI and emulator/physical LAN, lifecycle, performance and regression evidence.
+- [ ] Full original specification and settings audit.

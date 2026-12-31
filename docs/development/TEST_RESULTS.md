@@ -1,13 +1,19 @@
-# Test & Build Verification Results
+# Test and Build Evidence
 
-- **`cargo test --workspace`:** **PASSED** (all 18 crates green, including `multi_megabyte_streamed_staging_resume_and_keep_both` 16 MiB, `one_way_sync_copies_changes_and_preserves_target_files`, `plugin_host_enforces_lifecycle_revocation_and_isolation`, `battery_query_returns_valid_percentage_when_present`, `invite_registry_enforces_single_use_expiry_and_revocation`, `persistent_sqlite_survives_reopen`, `executor_dedups_enforces_cooldown_and_halts_for_consent`, and `e2e_flow`)
-- **Live loopback E2E CLI transfer (`300 KiB` `sample.bin`):** **PASSED** (SHA-256 matched `7DB0323F884E3DF1B0592768C6A696CA5A43A41E4E8B0FE4D3D0C8A6589353FC`)
-- **Standalone Windows Tauri 2 desktop binary (`apps/windows/src-tauri/target/release/unify-desktop.exe`):** **PASSED** (`11,457,536` bytes, `custom-protocol` embedded assets, `tools\test\smoke-windows-desktop.ps1` passed with NO `localhost:1420` server, persistent `unify.db` + `identity.json` created)
-- **Windows agent (`unify-win-agent --health`):** **PASSED** (live output: `{"available":true,"battery_percent":100,"charging":true}`, `4/4` tests, 0 warnings)
-- **Windows React/Vite UI (`apps/windows`):** **PASSED** (`pnpm build` in `509 ms`, `base: "./"`)
-- **Native Windows C++20 libraries (MSVC 19.44, WinSDK 10.0.26100.0, CMake 4.4.5, Release x64):**
-  - `unify_win_adapters.lib`: **BUILT**
-  - `unify_media_broker.lib`: **BUILT**
-  - `unify_virtual_camera.lib`: **BUILT**
-- **Android native FFI (`tools/build/build-android-ffi.ps1`):** **PASSED** (`arm64-v8a` & `x86_64` built in release mode via NDK `30.0.16248370`, including SQLite storage JNI)
-- **Android Debug APK (`apps/android/app/build/outputs/apk/debug/app-debug.apk`):** **PASSED** (`.\gradlew.bat assembleDebug --no-daemon`, `BUILD SUCCESSFUL in 18s`)
+## Current software evidence
+
+- `cargo test -p unify-core --test p2p_ecosystem --locked`: two tests passed after PCM integration. Exercises symmetric phone/tablet pairing without PC, cert target checks, reconnect after restart, permission denials, notes, file verification and collision, provider staging and revocation, gallery requests, contact query and one-shot communication offer, screen packet stream/Stop, stereo PCM and mono microphone transport with format checks and byte equality. Synthetic peers only.
+- `cargo check -p unify-core -p unify-ffi --locked`: passed. `cargo check --locked --manifest-path apps/windows/src-tauri/Cargo.toml`: passed with WASAPI integration after adjusting crate attribute order and locking Windows 0.62.2. `pnpm build`: passed. Android `assembleDebug`: passed Kotlin/manifest compilation for audio integration. Final distribution rebuild recompiles both Rust Android ABIs.
+- `tools/test/smoke-realtime-media.ps1`: actual 20 H.264 access units encoded from a generated 320x240 test pattern, sent through authenticated TLS and decoded by FFmpeg; 49,610 bytes in 2,478 ms including 2 seconds of pacing. Hash `2127E964F905411D4E6328D8C910FB1FF63198EF02B8F4F61C17460EFF62038F`. Screen capture/Windows viewer and audible audio hardware not proven by this test.
+
+## App and emulator evidence
+
+- Distribution `3aa69b2` Windows launch from extracted ZIP and Android emulator APK installation/launch passed. Android SAF receive on emulator copied 2,097,183-byte original, skipped unchanged, produced conflict copy and skipped unchanged again. SHA-256 original `e4fc9d36ce58bb10a92f03a1fa03dc2c7cf9d97c2ba29c7e31022803e73345c9`, changed `6ee24e317f535d11e376ed671d75cfe12e816606af70754e80cb553bac004da8`; stop receiving denied subsequent probe. Actual native document provider used. Test was against isolated host runtime rather than Windows GUI.
+- Distribution `64fe952` matching APK and ZIP installed/launched through smoke tests; Android independently cold launched into Available. Actual contacts/dialer/composer interaction incomplete due intermittent emulator ADB offline/hang. A synthetic test contact may still exist in the emulator.
+- Screen mirroring checkpoint `37856e2` Windows build and extracted launch passed, arm64/x86_64 FFI and Android APK build/install passed; Android force-stop ADB call hung and was terminated. Actual projection and desktop canvas not verified on device.
+- Earlier evidence (see historical sections of `SESSION_HANDOFF.md`): emulator QR image pairing, SAS, permission and pause, foreground clipboard, notification forwarding, URL accept/decline, remote volume, note and original transfer with hash checks, health reports; actual audible ring and live camera scan not confirmed.
+- Latest artifact hashes and launch verification results are recorded by `AI/BUILD_INFO.json` and `AI/SHA256SUMS.txt`. Smoke success verifies launch, not full native feature acceptance.
+
+## Physical verification
+
+Pending. Use `docs/validation/PHYSICAL_DEVICE_TESTING.md`. Full current 24-module scope remains open, including hardware/driver acceptance and production signing. Earlier whole-workspace and native C++ skeleton build results remain historical evidence in Git and the handoff; the full workspace is not claimed freshly tested this session.

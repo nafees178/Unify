@@ -47,14 +47,9 @@ try {
         git_commit = $commit; application_version = $config.version; android_version_code = $versionCode
         protocol_version = "$major.$minor"; build_timestamp = [DateTime]::UtcNow.ToString('o')
         artifacts = $hashes
+        verification = [ordered]@{ windows_launch = 'not_run'; android_launch = 'not_run' }
         runtime_dependencies = @('Windows x64 with Microsoft Edge WebView2 Runtime', 'Android API 29+ on arm64-v8a or x86_64')
         known_limitations = @('Android debug signing; production signing pending', 'Windows installer tooling not included in this command', 'Physical device interoperability and advanced media/driver features remain pending')
-    }
-    if ($Verify) {
-        $extracted = Join-Path $stage 'extracted'
-        Expand-Archive $zip $extracted
-        & "$root/tools/test/smoke-windows-desktop.ps1" -ExePath (Join-Path $extracted 'unify-desktop.exe')
-        Run-Native powershell @('-NoProfile','-ExecutionPolicy','Bypass','-File',"$root/tools/test/smoke-android-app.ps1",'-ApkPath',$apk)
     }
     $output = New-Item -ItemType Directory -Path AI -Force
     $hashes | ForEach-Object { "$($_.sha256)  $($_.filename)" } | Set-Content "$stage/SHA256SUMS.txt" -Encoding ascii
@@ -62,6 +57,21 @@ try {
     $info | ConvertTo-Json -Depth 5 | Set-Content "$stage/BUILD_INFO.json" -Encoding utf8
     Copy-Item ($artifacts + @("$stage/SHA256SUMS.txt","$stage/BUILD_INFO.json","$stage/unify-windows-x64-portable.zip.sha256")) -Destination $output.FullName -Force
     Write-Host "Distribution built from $commit"
+    if ($Verify) {
+        $failure = @()
+        try {
+            $extracted = Join-Path $stage 'extracted'
+            Expand-Archive $zip $extracted
+            & "$root/tools/test/smoke-windows-desktop.ps1" -ExePath (Join-Path $extracted 'unify-desktop.exe')
+            $info.verification.windows_launch = 'passed'
+        } catch { $info.verification.windows_launch = 'failed'; $failure += "Windows: $($_.Exception.Message)" }
+        try {
+            Run-Native powershell @('-NoProfile','-ExecutionPolicy','Bypass','-File',"$root/tools/test/smoke-android-app.ps1",'-ApkPath',$apk,'-AdbPath',(Join-Path $AndroidSdk 'platform-tools/adb.exe'))
+            $info.verification.android_launch = 'passed'
+        } catch { $info.verification.android_launch = 'failed'; $failure += "Android: $($_.Exception.Message)" }
+        $info | ConvertTo-Json -Depth 5 | Set-Content "$output/BUILD_INFO.json" -Encoding utf8
+        if ($failure.Count) { throw ('Distribution built; launch verification incomplete: ' + ($failure -join ' | ')) }
+    }
 } finally {
     Pop-Location
     if (Test-Path -LiteralPath $stage) { Write-Host "Temporary distribution staging: $stage" }

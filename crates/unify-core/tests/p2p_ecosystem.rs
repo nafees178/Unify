@@ -376,6 +376,39 @@ async fn three_peer_symmetric_ecosystem_phone_tablet_without_pc() {
 
     assert_eq!(pc.snapshot().trusted_peers.len(), 2);
 
+    // Audio uses its own negotiated sample format on the same secure stream transport.
+    let audio_id = tablet.request_audio(pc.local_peer_id(), false).await.unwrap();
+    assert!(pc.start_audio_source(&audio_id, 1).await.is_err());
+    pc.start_audio_source(&audio_id, 2).await.unwrap();
+    assert!(pc.send_audio_packet(&audio_id, 0, 0, vec![0; 100]).await.is_err());
+    let stereo: Vec<u8> = (0..960).flat_map(|sample| {
+        let value = ((sample as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 5000.0) as i16;
+        [value.to_le_bytes(), value.to_le_bytes()].concat()
+    }).collect();
+    pc.send_audio_packet(&audio_id, 0, 0, stereo.clone()).await.unwrap();
+    let received = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let packets = tablet.take_audio_packets(&audio_id);
+            if !packets.is_empty() { break packets; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    assert_eq!(received[0].encoded, stereo);
+    tablet.cancel_media_session(&audio_id).await;
+    let mic_id = pc.request_audio(phone.local_peer_id(), true).await.unwrap();
+    phone.start_audio_source(&mic_id, 1).await.unwrap();
+    let mono = vec![0x12; 1920];
+    phone.send_audio_packet(&mic_id, 0, 0, mono.clone()).await.unwrap();
+    let received = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let packets = pc.take_audio_packets(&mic_id);
+            if !packets.is_empty() { break packets; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    assert_eq!(received[0].encoded, mono);
+    pc.cancel_media_session(&mic_id).await;
+
     // A cached endpoint can point to another trusted peer after a network change.
     phone.set_peer_endpoint(pc.local_peer_id(), format!("127.0.0.1:{tablet_port}"));
     assert!(phone.send_note(pc.local_peer_id(), "wrong recipient").await.is_err());

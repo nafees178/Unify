@@ -1,54 +1,53 @@
 param(
-    [string]$ApkPath = "apps\android\app\build\outputs\apk\debug\app-debug.apk",
-    [string]$PackageName = "org.unify.app",
-    [string]$Activity = "org.unify.app/.MainActivity",
-    [int]$WaitSeconds = 6
+    [string]$ApkPath = 'apps\android\app\build\outputs\apk\debug\app-debug.apk',
+    [string]$PackageName = 'org.unify.app',
+    [string]$Activity = 'org.unify.app/.MainActivity',
+    [string]$Serial = '',
+    [int]$WaitSeconds = 6,
+    [string]$AdbPath = 'D:\AndroidStudio\platform-tools\adb.exe'
 )
+$ErrorActionPreference = 'Stop'
+$apk = (Resolve-Path -LiteralPath $ApkPath).Path
 
-$ErrorActionPreference = "Stop"
-$env:PATH = "D:\AndroidStudio\platform-tools;$env:PATH"
-
-if (-not (Test-Path $ApkPath)) {
-    Write-Error "APK not found: $ApkPath"
-    exit 1
+function Invoke-Adb([string[]]$Arguments, [int]$TimeoutSeconds = 45) {
+    $temporary = Join-Path ([System.IO.Path]::GetTempPath()) ('unify-adb-' + [guid]::NewGuid())
+    $stdout = "$temporary.out"
+    $stderr = "$temporary.err"
+    $escaped = $Arguments | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }
+    $proc = Start-Process -FilePath $AdbPath -ArgumentList ($escaped -join ' ') -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+    try {
+        if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            throw "adb timed out after $TimeoutSeconds seconds: $($Arguments -join ' ')"
+        }
+        $output = (Get-Content -LiteralPath $stdout -Raw -ErrorAction SilentlyContinue)
+        $errorText = (Get-Content -LiteralPath $stderr -Raw -ErrorAction SilentlyContinue)
+        if ($proc.ExitCode -ne 0) { throw "adb failed ($($proc.ExitCode)): $errorText $output" }
+        return $output
+    } finally {
+        Remove-Item -LiteralPath $stdout,$stderr -Force -ErrorAction SilentlyContinue
+    }
 }
 
-$devices = (adb devices | Select-String -Pattern "\tdevice$")
-if (-not $devices) {
-    Write-Host "NO_AUTHORIZED_DEVICE: No authorized Android device/emulator attached."
-    adb devices -l
-    exit 2
+$devices = @((Invoke-Adb @('devices')) -split "`r?`n" | Where-Object { $_ -match '\tdevice$' } | ForEach-Object { ($_ -split '\s+')[0] })
+if ($Serial) {
+    if ($Serial -notin $devices) { throw 'Requested Android device is unavailable' }
+} else {
+    $emulators = @($devices | Where-Object { $_ -like 'emulator-*' })
+    if ($emulators.Count -ne 1) { throw 'Exactly one authorized emulator is required, or specify -Serial explicitly.' }
+    $Serial = $emulators[0]
 }
-
-Write-Host "Installing $ApkPath..."
-adb install -r $ApkPath
-if ($LASTEXITCODE -ne 0) {
-    Write-Error "adb install failed"
-    exit 1
-}
-
-adb shell am force-stop $PackageName
-if ($LASTEXITCODE -ne 0) { throw "Could not stop the previous app instance" }
-adb logcat -b crash -c
-Write-Host "Launching $Activity..."
-adb shell am start -W -n $Activity
-if ($LASTEXITCODE -ne 0) { throw "Android launch failed" }
+$target = @('-s', $Serial)
+Write-Host "Installing $apk on $Serial..."
+Write-Host (Invoke-Adb ($target + @('install','-r',$apk)) 120)
+Invoke-Adb ($target + @('shell','am','force-stop',$PackageName)) | Out-Null
+$before = Invoke-Adb ($target + @('logcat','-b','crash','-d'))
+Write-Host (Invoke-Adb ($target + @('shell','am','start','-W','-n',$Activity)))
 Start-Sleep -Seconds $WaitSeconds
-
-$pidOut = (adb shell pidof $PackageName 2>$null)
-$crashLog = (adb logcat -b crash -d)
-
-if ($crashLog -match "FATAL EXCEPTION|AndroidRuntime|SIGABRT|SIGSEGV|UnsatisfiedLinkError|SecurityException|ForegroundServiceDidNotStartInTimeException") {
-    Write-Host "FAIL: Crash detected in logcat:"
-    Write-Host $crashLog
-    exit 1
-}
-
-if (-not $pidOut -or [string]::IsNullOrWhiteSpace($pidOut)) {
-    Write-Host "FAIL: Process $PackageName is not running after $WaitSeconds seconds."
-    Write-Host $crashLog
-    exit 1
-}
-
-Write-Host "PASS: $PackageName is alive (PID $($pidOut.Trim())) after $WaitSeconds seconds with zero fatal crashes."
-exit 0
+$pidOut = Invoke-Adb ($target + @('shell','pidof',$PackageName))
+$activityState = Invoke-Adb ($target + @('shell','dumpsys','activity','activities'))
+$after = Invoke-Adb ($target + @('logcat','-b','crash','-d'))
+if ([string]::IsNullOrWhiteSpace($pidOut)) { throw "$PackageName is not running" }
+if ($activityState -notmatch ('topResumedActivity=.*' + [regex]::Escape($PackageName))) { throw 'Unify is alive but its activity is not the foreground activity' }
+if ($after -ne $before -and $after -match ('Process: ' + [regex]::Escape($PackageName))) { throw 'New Unify crash entry detected' }
+Write-Host "PASS: $PackageName is foreground and alive (PID $($pidOut.Trim())) after $WaitSeconds seconds."

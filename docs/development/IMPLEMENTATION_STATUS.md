@@ -1,41 +1,32 @@
-# Implementation Status (Maturity Levels 0–7)
+# Current Implementation Status
 
-Distribution model: **GitHub Releases only** (no Google Play Store or Microsoft Store publication requirement).
+Maturity: L1 contracts, L2 services/contracts partly implemented, L3 native adapters, L4 integrated UI/protocol/native scope, L5 automated functional evidence. L6 physical-device acceptance and L7 production readiness remain pending. A row describes the implemented portion only.
 
-Maturity levels:
-- `L0`: Not started
-- `L1`: Data structures, interfaces, or design implemented
-- `L2`: Actual service implementation
-- `L3`: Native platform integration
-- `L4`: UI, protocol, and service integrated end-to-end
-- `L5`: Automated functional verification
-- `L6`: Physical-device verification
-- `L7`: Production-ready packaging and documentation
+All 24 modules remain in scope. The ledger records 70 grouped open work items; each group may contain multiple original requirements.
 
-| Module | Name | Maturity | Evidence | Outstanding Work |
-|---|---|---|---|---|
-| Foundation | Identity, SQLite, mTLS 1.3, Pairing, Authz | **L5** | Persistent identity + SQLite WAL + restart test + TLS revocation test (ADR-0002) + single-use `InviteRegistry` | Physical multi-device LAN test (L6) |
-| M01 | Universal file sharing | **L5** (core/CLI) / **L4** (Android) | Live TCP/TLS 1.3 multi-chunk SHA-256 transfer verified; Android SAF picker wired | Multi-recipient queue UI, remote folder browsing, multi-GB physical test (L6) |
-| M02 | Extended display | **L1** (driver/broker) / **L2** (quality/signaling) | `unify_iddcx.inf`, `frame_ipc.hpp`, `driver.cpp`, `QualityProfile`, `WebRtcSignal` | WDK compilation, `libwebrtc` binary, frame encoder/decoder, WHCP signing |
-| M03 | Universal clipboard | **L4** | Android foreground paste/send + Private Pause + Windows UI + OTP filter | Windows `AddClipboardFormatListener`, image/HTML formats, shared history DB |
-| M04 | Universal mouse & keyboard | **L2** (layout/leases) | `LayoutRect`, `find_edge_handoff`, `InputLease` expiry/epoch tests | Win/Android layout editor UI; OS-paired HID role (`PLATFORM_RESTRICTED`) |
-| M05 | Notification center | **L3/L4** | Android `UnifyNotificationListener` + OTP/secret filter + opt-in Privacy switch → TLS 1.3 → PC | Native Windows toast, `RemoteInput` replies, dismissal sync |
-| M06 | Calls, messages & contacts | **L1** | Policy-gated sub-capability defaults | Contacts/dialer/compose Android UI + live sync; HFP HF-client (`PLATFORM_RESTRICTED`) |
-| M07 | Gallery & photo sync | **L2** | Hash-dedup one-way backup planner | Android `MediaStore`/SAF album browser & thumbnail cache |
-| M08 | Android screen mirroring | **L1/L2** | Media session lifecycle & disconnect stop | `MediaProjection` FGS + native `libwebrtc` |
-| M09 | Folder sync | **L2** | Non-destructive one-way diff & causal `RevisionVector` | FS watcher (`ReadDirectoryChangesW`), SAF poll, conflict UI |
-| M10 | Continuity camera | **L1/L2** | `MFCreateVirtualCamera` C++ controller skeleton & CMake | Full `IMFMediaSource`, CameraX capture, `libwebrtc` |
-| M11 | Wireless microphone | **L1/L2** | Bounded `PcmRingBuffer` (silence on underrun/mute) | `AudioRecord` capture, Opus stream, `SysVAD` WDK build |
-| M12 | Audio streaming | **L1** | Media session & codec contracts | WASAPI loopback capture & Android `AudioTrack` |
-| M13 | Universal handoff | **L4** | Safe `http`/`https` validator + live Android **Tools** → TLS 1.3 → PC | Auto-offer browser launch & document ref handoff |
-| M14 | Remote controller | **L2** | Typed `ControllerCommand`, `PresentationAction`, VHF `GamepadReport` | Win32 `SendInput` unlocked desktop + Android touchpad UI |
-| M15 | Media controls | **L2** | `NowPlayingState` action gating | Windows GSMTC + Android `MediaSessionManager` |
-| M16 | Device health | **L4** | Live Android `BatteryManager` → TLS 1.3 → PC; staleness & alerts | Live dashboard cards + storage/thermal polling |
-| M17 | Find my device | **L4** | `RingRateLimiter` + live Android **Tools** → TLS 1.3 → PC | Actual alarm audio/vibration playback + local stop |
-| M18 | Proximity PC lock | **L2/L3** | `ProximityLockRule` debounce + Win32 `LockWorkStation()` adapter | Live agent presence loop |
-| M19 | Document scanner | **L1** | `ScanBundle` validator & limits | CameraX + OpenCV + `PdfDocument` export |
-| M20 | Personal inbox | **L4/L5** | SQLite `inbox_messages` persistence, restart test, live TLS send/ACK | Bidirectional sync + attachments + reminders |
-| M21 | Hotspot continuity | **L1** | Capability gate | Guided OS hotspot settings deep-link |
-| M22 | Stylus bridge | **L2** | Clamped normalized `StylusSample` | Android `MotionEvent` stylus surface + Win32 synthetic pen |
-| M23 | Plugin SDK | **L2** | Manifest validation & least-privilege `authorize_scope` | Worker/WASI sandbox runtime |
-| M24 | Automation engine | **L2** | DAG cycle validator, dry-run, 4 templates, Windows UI Dry Run | Durable event-driven workflow executor |
+| Module | Maturity | Implemented scope | Remaining work |
+|---|---|---|---|
+| M01 File sharing | L5 | Authenticated bounded chunk staging, final SHA-256 verification, keep-both, history, native pickers and received-file actions | Manual accept/reject; persistent byte-offset resume; interrupted recovery; cancel/retry; directory and multi-recipient transfer; drag/drop; receive location; speed/ETA; bandwidth caps; large-file/concurrent tests; native share and notification refinement |
+| M02 Extended display | L1 | IddCx source/INF and frame IPC contracts; media transport usable as foundation | Functional virtual monitor lifecycle; display modes, orientation, refresh, frame acquisition/encoding; receiver rendering and touch/pen; WDK build; driver package; signing, certification, hardware test |
+| M03 Universal clipboard | L4 | Targeted native Windows/Android foreground text application, per-peer grant, Private Pause and filtering | Android actionable background queue; Windows automatic monitoring; direction, history, image/RTF support, loop suppression and independent app paste tests |
+| M04 Universal input and layout | L2 | Geometry, adjacency and input lease contracts | PeerRuntime input integration; interactive layout; pointer/keyboard handoff; lock/disconnect/emergency stop enforcement and OS-supported platform limits |
+| M05 Notifications | L4 | Authenticated opt-in forwarding, allowlist, update/dismissal records, filtering and in-app list | Native Windows installer identity/toasts; RemoteInput replies; grouping/history/retention refinement; physical notification verification |
+| M06 Communications | L4 | Live contact query with Android READ_CONTACTS and per-peer grant; paged search; explicit dial/composer pending offer and Android notification; Windows/Android UI | Native contact-provider and dial/composer acceptance; durable encrypted cache/sync/removal; supported incoming call alerts and replies; permitted history; HFP cellular audio and role/API restrictions investigation |
+| M07 Gallery | L4 | Authorized remote thumbnail catalog, filter/page search, one-shot original download, cross-page selection and persisted peer document grants with restart/revocation checks | Multiple named albums with provider permission; date organization; video thumbnails; full-quality preview/video; durable cache; incremental/scheduled backup destination, dedup/history/pause/retry/offline/metered; actual restart selection test |
+| M08 Screen mirroring | L4 | MediaProjection, foreground consent/service, MediaCodec AVC, authenticated stream, WebCodecs canvas, quality settings, Stop, fullscreen, congestion downshift | Actual packaged Android capture and Windows rendering; dynamic orientation/resize, adaptive quality tuning, latency/jitter and resource metrics, Android viewer; protected-content test |
+| M09 Folder sync | L5 | Non-destructive authenticated compare/copy, Windows folder plus Android SAF destination, persisted selected source/destination, deterministic conflicts, progress | Persistent full jobs/manifests; automatic schedules and watchers; offline reconciliation; causal bidirectional edits/deletion policies; history/restore, exclusions, metered and bandwidth limits, interruption/retry; actual packaged Windows UI and Android-to-Android hardware |
+| M10 Continuity camera | L1 | Virtual camera registration/controller skeleton and shared media transport | CameraX/Camera2 capture and selection/resolution/FPS/focus/exposure; preview, virtual camera media source/registration, reference application and hardware tests |
+| M11 Wireless microphone | L4 | Explicit Android RECORD_AUDIO permission/foreground microphone capture, PCM mono transport, Windows in-app audio receiver and gain/mute | Actual mic capture/playback and latency tests; codec/processing/output improvements; SysVAD source/build/registration and signed system microphone integration |
+| M12 Audio streaming | L4 | WASAPI shared-mode default-render-endpoint capture, fixed 48 kHz stereo signed 16-bit PCM, Android AudioTrack receiver, foreground consent, gain/mute/buffer/Stop | Actual loopback audio playback on physical phones and latency/jitter tests; compressed codec (Opus), output selection, reconnect/quality/latency tuning; source-initiated push option |
+| M13 Handoff | L4 | Authenticated expiring URL offers with Open/Decline and native handling | Document handoff, browser share, history, supported continuity integrations |
+| M14 Remote controller | L2 | Legacy native controller and contracts | Migrate to PeerRuntime, touchpad/keyboard/scroll/drag/presentation, custom profiles, authorized visible leases, emergency stop, gamepad driver/test |
+| M15 Media controls | L4 | Authenticated target-specific native media and volume commands | GSMTC/MediaSession selection and metadata/artwork, supported seeking, physical playback and source identity tests |
+| M16 Device health | L4 | Native battery/charging/storage, heartbeat RTT, stale state, per-peer automatic sharing | Low-battery alerts/history, richer connection metrics, real automation trigger, physical tests |
+| M17 Find Device | L4 | Targeted ring/Stop, timeout and native execution result, Android vibration and Windows alert | Physical audible playback, vibration/volume, timeout and emergency Stop acceptance |
+| M18 Proximity lock | L2 | Warning/debounce/cooldown lock-only contract; Windows adapter | Real supported presence feed, false-positive handling, warnings/lock integration; no auto-unlock |
+| M19 Document scanner | L2 | Image-to-multipage PDF helper and picker UI; some legacy transfer references | CameraX preview, edge detection/crop/perspective, compression/OCR, authenticated direct send and manual verification |
+| M20 Personal inbox | L4 | Durable bidirectional SQLite text notes over authenticated runtime | Attachments, offline queue/delivery states, reminders, expiry cleanup, search and recipient-specific UI refinement |
+| M21 Hotspot continuity | L3 | OS-guided hotspot settings | Network change handling, metered policies, supported tethering guidance and physical carrier/OEM validation |
+| M22 Stylus | L2 | Pressure/tilt normalized samples and Android stylus surface | Authenticated pen transport, hover/eraser/calibration, Windows pen integration, latency/lease and physical testing |
+| M23 Plugin SDK | L2 | Manifest/scope/lifecycle contracts and in-process tests | Isolated WASM/process runtime, resource limits and sandbox, event routing, management and SDK examples |
+| M24 Automation | L2 | DAG validation, dry-run templates and execution contracts | Real module events/actions, schedules, conditions/branches, retries/cooldown/cancel/history/offline policies, consent and isolation |

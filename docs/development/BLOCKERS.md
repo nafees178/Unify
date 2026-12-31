@@ -1,30 +1,16 @@
-# Granular Blocker & Pending Gate Matrix
+# Granular Blockers and Restrictions
 
-Blockers are classified at the **individual requirement / subtask** level, never used to mark an entire module unimplementable.
+| Area | Condition | Independent engineering still required |
+|---|---|---|
+| Physical Windows/Android/Android LAN, alarm/camera/audio | Hardware verification pending | Packaged application acceptance, larger/interrupted transfer and native feature tests. Emulator failures are recorded separately. |
+| M02 IddCx, M11 SysVAD, M14 VHF | WDK/driver source and build work pending; signing and certification are external | Complete the driver source, compile with WDK, package and verify on supported hardware. Production EV/WHCP credentials required for signed distribution; never bypass signing/HVCI/Secure Boot. |
+| M10 Virtual camera | Source/media integration pending | Complete Media Foundation source and lifecycle, capture/preview, application compatibility tests. |
+| M02/M08/M10/M11/M12 libwebrtc | No pinned working libwebrtc distribution established | Real secure H.264/PCM LAN stream is implemented independently of libwebrtc. Evaluate native WebRTC integration and low-latency transport alternatives, pin reproducible dependencies. |
+| M06 SMS/Call Log | OS permission/role and installer restrictions | Native dialer/composer offers supported. Investigate legitimate OS roles/API access and permitted history. Google Play approval is not a project distribution requirement. |
+| M06 Windows HFP | Public general-purpose host-side cellular audio integration not established | Evaluate documented Windows Bluetooth APIs and supported alternatives; complete other contacts/call/message features. |
+| M03 Android background clipboard | OS restricts clipboard access when unfocused | Explicit actionable notification/foreground clipboard workflow; no Accessibility/root bypass. |
+| M04 system-wide Android input | OS/role restrictions | Supported authorized Android-to-Windows input, HID where applicable, in-app fallback. |
+| M21 hotspot | Platform/carrier tethering restrictions | User-guided system settings, metered policies and reconnection. |
+| Distribution | Production signing credentials and installer integration pending | Matching local ZIP/APK, manifest/checksum and launch checks available; no release publication without authorization. |
 
-Status vocabulary:
-- `IMPLEMENTATION_PENDING`
-- `BUILD_DEPENDENCY_PENDING`
-- `BUILD_VERIFICATION_PENDING`
-- `HARDWARE_VALIDATION_PENDING`
-- `EXTERNAL_CERTIFICATION_PENDING`
-- `DISTRIBUTION_APPROVAL_PENDING`
-- `PLATFORM_RESTRICTED`
-- `VERIFIED`
-
-| Area / Subtask | Status | What Can Be Built / Tested Now | What Specifically Remains External |
-|---|---|---|---|
-| **M02** `IddCx` UMDF source, INF, lifecycle, IPC header | `BUILD_VERIFICATION_PENDING` | Complete UMDF driver source, INF, shared-frame protocol header, detection & teardown logic | WDK MSBuild compilation on WDK-provisioned host |
-| **M02** `IddCx` retail signing & Secure Boot / HVCI | `EXTERNAL_CERTIFICATION_PENDING` | Unsigned lab build config & certification docs | EV certificate, Microsoft Partner Center, WHCP/HLK |
-| **M02** Physical tablet extended desktop latency | `HARDWARE_VALIDATION_PENDING` | Adaptive bitrate/FPS unit tests & simulated frame stats | Physical Windows GPU + tablet glass-to-glass camera test |
-| **M10** `MFCreateVirtualCamera` software source | `BUILD_VERIFICATION_PENDING` | C++20 COM media source skeleton, session-scoped registration, capability probe | Windows SDK/MSVC build & consumer app test (OBS/Teams) |
-| **M11** `SysVAD`-derived virtual microphone source | `BUILD_VERIFICATION_PENDING` | WDM/ring-buffer source, INF template, silence-on-stop guard | WDK compilation & WHCP/HLK signing |
-| **M14** `VHF` virtual gamepad device | `BUILD_VERIFICATION_PENDING` | Virtual HID report descriptor & driver skeleton | WDK compilation & WHCP/HLK signing |
-| **M02/M08/M10/M11/M12** `libwebrtc` native binary | `BUILD_DEPENDENCY_PENDING` | Signaling, peer-connection state machine, ICE/codec negotiation, jitter/AV-sync contracts, fetch/build script | Pinned `libwebrtc` source/prebuilt artifact acquisition |
-| **M06** Contacts, native dialer, incoming alerts, SMS compose | `HARDWARE_VALIDATION_PENDING` | Full Android ContactsContract/dialer/compose intents & UI | Physical phone test with consenting test contacts/calls |
-| **M06** Full SMS / Call Log permissions on Google Play | `DISTRIBUTION_APPROVAL_PENDING` | Conditional manifest/build-flavor gating | Play Store default-handler / companion exception review |
-| **M06** Windows HFP cellular call audio (HF client) | `PLATFORM_RESTRICTED` | Capability interface & fallback to native dialer/headset | No public general-purpose Windows HF-client audio API established |
-| **M04** Device layout editor, adjacency, coordinate math, M14 | `VERIFIED` | Pure math, layout graph, session leases, emergency stop, held-key release | — |
-| **M04** Windows→Android system-wide input injection | `PLATFORM_RESTRICTED` | Explicit capability gate & fallback to in-app / M14 | `BluetoothHidDevice` is peripheral-only; Accessibility bypass prohibited |
-| **M21** Guided hotspot flow | `VERIFIED` (contract) / `HARDWARE_VALIDATION_PENDING` | OS settings deep-link, metered warning, route-change reconnect | Carrier/OEM tethering validation |
-| **M21** Silent hotspot activation / credential reading | `PLATFORM_RESTRICTED` | Disabled by design | OS authorization & provisioning restrictions |
+Engineering gaps in the canonical ledger are actionable and are not external blockers. No full module is marked complete solely because a contract or skeleton builds.
