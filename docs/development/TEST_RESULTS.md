@@ -1,15 +1,16 @@
 # Test and Build Evidence
 
-## Verified P0 Desktop Stability Test (Packaged `unify-desktop.exe` outside repo)
-- **Command:** Live 30-second WMI parent-child process trace + responsiveness & resource sampling on isolated `%TEMP%\unify-p0-verify-*\unify-desktop.exe`
+## Verified P0 Desktop Stability Test (Packaged `unify-desktop.exe` outside repo — `032d856`)
+- **Command:** `tools/test/smoke-windows-desktop.ps1` + `tools/test/smoke-windows-stability.ps1 -DurationSeconds 30` on extracted `unify-desktop.exe` (`17,251,840` bytes) from `AI/unify-windows-x64-portable.zip` (SHA-256 `29f667cfe2eca3f26a1fcba97ca717a715541b46c25777f9d97a1a60e228dfd8`).
 - **Results:**
-  - `msedgewebview2.exe`: expected single child WebView2 host.
-  - Forbidden console children (`cmd.exe`, `powershell.exe`, `pwsh.exe`, `where.exe`, `pnputil.exe`, `signtool.exe`): **0**.
+  - `smoke-windows-desktop.ps1`: **PASS** (no dev server, DB & identity present).
+  - Forbidden console children (`cmd.exe`, `powershell.exe`, `pwsh.exe`, `where.exe`, `pnputil.exe`, `signtool.exe`): **0**. `FfmpegProbes`: **0**.
   - `Not Responding` count: **0**.
-  - Samples: `t=4s` `37.1 MB / 0.31s / 472 handles` → `t=29s` `37.2 MB / 0.33s / 471 handles`.
+  - Samples: `t=4s` `34.7 MB / 0.17s / 442 handles` → `t=29s` `34.8 MB / 0.20s / 445 handles`.
   - Orphaned children after exit: **0**.
-- **Unit tests:** `cargo test --locked --manifest-path apps/windows/src-tauri/Cargo.toml --bin unify-desktop` → **4/4 passed** (`lease_expires_and_revokes_cleanly`, `splits_annexb_idr_and_delta_access_units`, `find_ffmpeg_does_not_panic_or_spawn_console`, `native_inspection_returns_all_four_components`).
-- **Frontend build:** `pnpm build` (`tsc --noEmit && vite build`) → **passed** (`dist/assets/index-AfB3eecW.js` `395.96 kB`).
+- **Unit tests:** `cargo test --locked --manifest-path apps/windows/src-tauri/Cargo.toml --bin unify-desktop` → **6/6 passed** (`allowed_scopes_exclude_unrestricted_exec`, `dpapi_round_trips_secret_bytes`, `lease_expires_and_revokes_cleanly`, `splits_annexb_idr_and_delta_access_units`, `find_ffmpeg_does_not_panic_or_spawn_console`, `native_inspection_returns_all_four_components`).
+- **Core crate tests:** `cargo test --locked -p unify-transfer -p unify-sync -p unify-input-session -p unify-automation -p unify-plugin-host` → **14/14 passed**.
+- **Frontend build:** `pnpm build` (`tsc --noEmit && vite build`) → **passed** (`dist/assets/index-CX3y1EjP.js` `399.41 kB`).
 
 ## Verified Virtual Display Driver & Hardware Encoding
 - `VirtualDrivers/Virtual-Display-Driver 26.12.3` (`oem210.inf`, MIT, SignPath Foundation UMDF2 IddCx, SHA-256 `9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066`, `signtool verify /pa /v MttVDD.cat`: 0 errors/0 warnings, Secure Boot `True`, HVCI `Running: 2`).

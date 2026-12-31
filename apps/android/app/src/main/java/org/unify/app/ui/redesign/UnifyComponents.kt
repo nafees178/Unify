@@ -348,9 +348,10 @@ fun UnifyStatusBanner(
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
 ) {
-    val bg = if (positive) Color(0xFF162720) else MaterialTheme.colorScheme.surface
-    val border = if (positive) Color(0xFF284639) else MaterialTheme.colorScheme.outline
-    val accent = if (positive) UnifyColors.Connected else MaterialTheme.colorScheme.primary
+    val isDark = MaterialTheme.colorScheme.background.red < 0.5f
+    val bg = if (positive) (if (isDark) Color(0xFF162720) else Color(0xFFE6F7EF)) else MaterialTheme.colorScheme.surface
+    val border = if (positive) (if (isDark) Color(0xFF284639) else Color(0xFF9ADBBF)) else MaterialTheme.colorScheme.outline
+    val accent = if (positive) (if (isDark) UnifyColors.Connected else Color(0xFF147A53)) else MaterialTheme.colorScheme.primary
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -449,7 +450,13 @@ fun UnifySettingsRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 56.dp)
-                .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+                .then(
+                    when {
+                        onClick != null -> Modifier.clickable(onClick = onClick)
+                        trailingToggle != null && onToggle != null -> Modifier.clickable { onToggle(!trailingToggle) }
+                        else -> Modifier
+                    },
+                )
                 .padding(vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

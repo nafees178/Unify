@@ -11,10 +11,15 @@ All 24 original modules remain in scope. See `AI/BUILD_INFO.json` and `AI/SHA256
   - Saved exact pre-session Windows display topology via `QueryDisplayConfig` before extending and restored it safely on deactivation (`SetDisplayConfig(SDC_USE_SUPPLIED_DISPLAY_CONFIG)`), preserving external physical monitors.
   - Added in-flight guards and `document.hidden` pauses across all React polling hooks (`App.tsx`, `useUnifyAgent.ts`, `ControlView.tsx`, `AutomationExtensionsView.tsx`).
   - Added clean subprocess shutdown (`kill_active_capture()` + `release_all_inputs()`) on exit.
-- **Verified Runtime Stability (30s live packaged test outside repo)**:
+- **Verified Runtime Stability (30s live packaged test outside repo via `tools/test/smoke-windows-stability.ps1` on `032d856`):**
   - Forbidden console children (`cmd.exe`, `powershell.exe`, `pwsh.exe`, `where.exe`, `pnputil.exe`, `signtool.exe`): **0**.
+  - Recurring `ffmpeg.exe` probes: **0**.
   - `Not Responding` events: **0**.
-  - RAM: **37.1–37.2 MB flat** · CPU: **0.31–0.33s total** · Handles: **471–473 steady** · Orphaned children on exit: **0**.
+  - RAM: **34.7–34.8 MB flat** · CPU: **0.17–0.20s total** · Handles: **442–446 steady** · Orphaned children on exit: **0**.
+- **Security & Extensions (`032d856`):**
+  - Added Win32 DPAPI (`CryptProtectData`/`CryptUnprotectData`) helper in `dpapi.rs` and wired real `getSecurityStatus` (`dpapi_available`, `tls_resumption_disabled`) into `Settings → Privacy`.
+  - Added scoped local plugin manifest loader (`plugins.rs`, `%LOCALAPPDATA%\Unify\plugins\*\plugin.json`) rejecting unrestricted permissions (`shell.exec`, `filesystem.all`) and wired into `Extensions`.
+  - Added live transfer percentage & verified pills in `FilesView.tsx`.
 
 ## Complete Android Redesign (Concept `01`–`06`) — IMPLEMENTED & EMULATOR-VERIFIED
 

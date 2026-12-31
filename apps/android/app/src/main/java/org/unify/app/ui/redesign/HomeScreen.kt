@@ -198,11 +198,12 @@ fun RedesignedHomeScreen(
             }
 
             UnifySectionHeader("Gallery backup", "Manage", onManageBackup)
+            val backupReady = backupLabel.startsWith("Ready", ignoreCase = true) || backupLabel.startsWith("Up to date", ignoreCase = true)
             UnifyStatusBanner(
-                icon = UnifyIcon.Check,
+                icon = if (backupReady) UnifyIcon.Check else UnifyIcon.Sync,
                 title = backupLabel,
                 subtitle = backupSubtitle,
-                positive = true,
+                positive = backupReady,
                 onAction = onManageBackup,
             )
             Spacer(Modifier.height(16.dp))
