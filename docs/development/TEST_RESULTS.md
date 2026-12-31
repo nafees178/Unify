@@ -1,15 +1,15 @@
 # Test and Build Evidence
 
-## Verified Matching Distribution & Regression Gate (`3e901c5` / `f216fde`)
-- **Distribution:** `tools/build/build-distribution.ps1 -AndroidSdk D:\AndroidStudio -JavaHome C:\Users\Nafees\.jdks\jbr-17.0.14` → **PASS** (`3e901c5c4859d27deaa40c00b0e13f9cc91b72d0`).
-  - `AI/unify-windows-x64-portable.zip`: SHA-256 `71cb64fadc90f1c9693838ab477a1e904ef1b6049702ae46f8edd80fa7703bd3` (`unify-desktop.exe`: `17,519,104` bytes).
-  - `AI/Unify-Android.apk`: SHA-256 `dc84bd3fa683d5fe0195792528944fa725524bf9153abbc6a9abd3e789627886` (byte-identical to emulator-verified `f216fde` APK).
-- **Packaged Windows Stability (`smoke-windows-desktop.ps1` + 30s `smoke-windows-stability.ps1` outside repo on `3e901c5`):**
+## Verified Matching Distribution & Regression Gate (`25bd47e` / `8cf5875` / `3e901c5` / `f216fde`)
+- **Distribution:** `tools/build/build-distribution.ps1 -AndroidSdk D:\AndroidStudio -JavaHome C:\Users\Nafees\.jdks\jbr-17.0.14` → **PASS** (`25bd47e28c6dfdbb84f20da91dab828a73cb9f7d`).
+  - `AI/unify-windows-x64-portable.zip`: SHA-256 `d7b21b45ee95f10b9874ac94a05c3caae0dc9193b75cf0306bf9146be81b80f6` (`unify-desktop.exe`: `17,519,104` bytes).
+  - `AI/Unify-Android.apk`: SHA-256 `c8d8599e27c75aa553c6662d1e3519362bf2e35d8e3f8d1d7573c92dbdb64478` (adds native `ACTION_SEND` / `ACTION_SEND_MULTIPLE` file share target).
+- **Packaged Windows Stability (`smoke-windows-desktop.ps1` + 30s `smoke-windows-stability.ps1` outside repo on `25bd47e`):**
   - **PASS** — `NotResponding=0`, `ForbiddenChildren=0`, `FfmpegProbes=0`, `Orphans=0`.
-  - Samples: `t=4s` `35.6 MB / 0.20s / 459 handles` → `t=29s` `35.8 MB / 0.23s / 458 handles`.
+  - Samples: `t=4s` `35.3 MB / 0.14s / 457 handles` → `t=29s` `35.5 MB / 0.25s / 458 handles`.
 - **Android Emulator Verification (`Medium_Phone_API_37.0` booted from `D:\AndroidAvd`):**
-  - `smoke-android-app.ps1`: **PASS** (`org.unify.app` foreground & alive, PID `3118`, Cold launch `4762 ms`, `logcat -b crash` clean).
-  - Rendered & visually inspected `AI/android-screenshots/`: `f216-home.png` (*Finish permission setup* banner + clean graphite/indigo layout) and `f216-permissions-wizard.png` (OS permissions checklist, *Grant missing permissions*, *Open Android Settings*, *Diagnostics*).
+  - `smoke-android-app.ps1` (`25bd47e`): **PASS** (`org.unify.app` foreground & alive, PID `4487`, `logcat -b crash` clean; `ACTION_SEND` for `image/jpeg` resolved to `org.unify.app.MainActivity`).
+  - Earlier screenshot inspection (`f216fde`): `AI/android-screenshots/f216-home.png` (*Finish permission setup* banner) and `f216-permissions-wizard.png` (OS permissions checklist, *Grant missing permissions*, *Open Android Settings*, *Diagnostics*).
 - **Automated Test Suites (`3e901c5`):**
   - `cargo test --locked -p unify-core --test p2p_ecosystem extended_display_offer_registers_android_viewer_and_all_12_grants_work`: **PASS** (0.10s — real mutual-TLS `windows` → `tablet` `offer_extended_display`, all 12 `NATIVE_FEATURES` grant/revoke, `classify_error(PermissionRequired)` assertion).
   - `cargo test --locked -p unify-core -p unify-discovery`: **10/10 passed** (`unify-core` 2 unit + `e2e_flow` 1 + `p2p_ecosystem` 2 + `unify-discovery` 5).
