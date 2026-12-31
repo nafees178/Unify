@@ -1,24 +1,26 @@
 # Unify — Current State
 
-All 24 modules remain in scope. See `AI/BUILD_INFO.json` and `AI/SHA256SUMS.txt` for the exact matching distribution commit and SHA-256 checksums.
+All 24 original modules remain in scope. See `AI/BUILD_INFO.json` and `AI/SHA256SUMS.txt` for the exact matching distribution commit and SHA-256 checksums.
 
-## Newly Implemented & Verified in This Execution Pass
+## P0 Desktop Regression — FIXED & VERIFIED
 
-- **Virtual Display Driver (`M02`) — INSTALLED & HARDWARE-VERIFIED on this Windows 11 PC**:
-  - Downloaded, SHA-256 verified (`9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066`), and Authenticode-verified `VirtualDrivers/Virtual-Display-Driver 26.12.3` (MIT, SignPath Foundation UMDF2 IddCx, `signtool verify /pa` 0 errors/0 warnings).
-  - Installed cleanly with owner approval (**Secure Boot ON, HVCI ON**, no reboot required) via reproducible [install-vdd.ps1](../../tools/drivers/install-vdd.ps1) / [uninstall-vdd.ps1](../../tools/drivers/uninstall-vdd.ps1).
-  - Fixed a critical **UTF-16LE wire protocol bug** in [virtual_display.rs](../../apps/windows/src-tauri/src/virtual_display.rs) discovered by reading upstream `MttVDD/Driver.cpp` (`GETSETTINGS` returns UTF-16LE `SETTINGS DEBUG=false LOG=false`).
-  - Verified real monitor creation (`\\.\DISPLAY27`, 1920×1080 @ `(1920,0)`) via Win32 `SetDisplayConfig(SDC_APPLY | SDC_TOPOLOGY_EXTEND)`, **live NVIDIA RTX 4060 `h264_nvenc` capture + decode (`91,252` bytes, exit code `0`)**, and safe restore via `SDC_TOPOLOGY_INTERNAL`.
-  - Added [display_capture.rs](../../apps/windows/src-tauri/src/display_capture.rs) (`h264_nvenc` → `h264_qsv` → `h264_mf` → `libx264` auto-probe, Annex-B AU splitter) and fullscreen Android hardware `MediaCodec` viewer [UnifyDisplayViewerActivity.kt](../../apps/android/app/src/main/java/org/unify/app/media/UnifyDisplayViewerActivity.kt) with touch/stylus return channel.
-- **System Components Manager (`Settings → System Components`)**:
-  - Added [system_components.rs](../../apps/windows/src-tauri/src/system_components.rs) with real PnP/endpoint/version/signature/encoder detection for Virtual Display, Virtual Microphone, Virtual Camera, and Virtual Gamepad plus UAC-guided Install/Uninstall for VDD.
-  - Staged and signature-verified `VirtualDrivers/Virtual-Audio-Driver 25.7.14` and `nefarius/ViGEmBus v1.22.0` under `AI/driver-staging/` (not installed system-wide pending separate owner approval).
-- **Authenticated `PeerRuntime` Remote Input & Windows Ink Stylus (`M04`/`M14`/`M22`)**:
-  - Added `NativeAction::Input` (`"input"` permission), `InputCommand` handling, and `send_input_command` in `crates/unify-core/src/peer_runtime.rs`.
-  - Added `nativeSendPeerInput`, `nativeRequestExtendedDisplay`, and `nativeTakeScreenPackets` in `crates/unify-ffi/src/lib.rs` and `UnifyCoreBridge.kt`.
-  - Implemented [remote_input.rs](../../apps/windows/src-tauri/src/remote_input.rs) using Win32 `SendInput` and `CreateSyntheticPointerDevice(PT_PEN)` (pressure, tilt, hover, eraser, auto-release on disconnect/revoke/expiry) and wired live stylus streaming from Android `MainActivity.kt`.
-- **Proximity Lock (`M18`) & Live Automation Rules (`M24`)**:
-  - Implemented [proximity_automation.rs](../../apps/windows/src-tauri/src/proximity_automation.rs) subscribing to real `PeerEvent`s (`peer_connected`, `file_received`, `peer_disconnected`) with lock-only `LockWorkStation()` monitor (never auto-unlocks) and wired it into `AutomationExtensionsView.tsx`.
-- **Screen Mirroring (`M08`) Hardening**:
-  - Copied `EncodedVideoChunk` payloads into standalone `Uint8Array` buffers in `ScreenMirrorPanel.tsx` alongside `binaryIpc.ts`.
-  - Added `windows_display` and `android_camera` session types to `crates/unify-core/src/peer_runtime/media.rs`.
+- **Root Cause Identified**: `App.tsx` polled `check_system_components` every 4 seconds; `system_components.rs` spawned 3× `powershell.exe` (`Get-PnpDevice`), `virtual_display.rs` spawned `powershell.exe` (`Get-CimInstance`), `display_capture.rs` spawned `where.exe` and 2–4× `ffmpeg.exe` synchronously with no caching and no `CREATE_NO_WINDOW`.
+- **Permanent Fix**:
+  - Replaced **all** status-detection subprocesses with native Win32 APIs: Registry (`advapi32`), `EnumDisplayDevicesW` / `QueryDisplayConfig` / `SetDisplayConfig` (`user32`), `waveInGetDevCapsW` (`winmm`), `SetupDiGetClassDevsW` (`setupapi`), pure-Rust `PATH` lookup, and `OnceLock`-cached encoder probe with `CREATE_NO_WINDOW`.
+  - Built cached single-flight `SystemComponentsService` (`5 min` TTL, bounded background thread, non-blocking UI snapshot, manual refresh).
+  - Saved exact pre-session Windows display topology via `QueryDisplayConfig` before extending and restored it safely on deactivation (`SetDisplayConfig(SDC_USE_SUPPLIED_DISPLAY_CONFIG)`), preserving external physical monitors.
+  - Added in-flight guards and `document.hidden` pauses across all React polling hooks (`App.tsx`, `useUnifyAgent.ts`, `ControlView.tsx`, `AutomationExtensionsView.tsx`).
+  - Added clean subprocess shutdown (`kill_active_capture()` + `release_all_inputs()`) on exit.
+- **Verified Runtime Stability (30s live packaged test outside repo)**:
+  - Forbidden console children (`cmd.exe`, `powershell.exe`, `pwsh.exe`, `where.exe`, `pnputil.exe`, `signtool.exe`): **0**.
+  - `Not Responding` events: **0**.
+  - RAM: **37.1–37.2 MB flat** · CPU: **0.31–0.33s total** · Handles: **471–473 steady** · Orphaned children on exit: **0**.
+
+## Complete Android Redesign (Concept `01`–`06`) — IMPLEMENTED & EMULATOR-VERIFIED
+
+- Rebuilt the entire Android interface under `apps/android/app/src/main/java/org/unify/app/ui/redesign/` matching the exact graphite/indigo design tokens (`#101318`, `#151820`, `#1A1F28`, `#2B303B`, `#A5A6FA`, `#72D6AD`, `#F1F5F9`):
+  - `UnifyIcons.kt` (custom 1.75-stroke vector icon set matching mockup SVGs)
+  - `UnifyComponents.kt` (`UnifyTopBar`, `UnifyBackBar`, `UnifyDeviceCard` with 4 inline actions, `UnifyQuickTile`, `UnifyActionTile`, `UnifyStatusBanner`, `UnifySegmentedTabs`, `UnifySettingsGroup`, `UnifyBottomBar` with gesture-bar inset, tablet `UnifyTabletRail`)
+  - `HomeScreen.kt` (`01 / HOME`), `DevicesAndDetailScreen.kt` (`02 / DEVICE DETAILS` + Devices list), `ActivityScreen.kt`, `ToolsScreen.kt` (`03 / TOOLS`), `GalleryScreen.kt` (`04 / GALLERY` real MediaStore 3-column photo grid + Albums + Backup), `RemoteControlScreen.kt` (`05 / REMOTE TOUCHPAD` dotted trackpad + Keyboard + Gamepad + sleek sensitivity slider), `SettingsScreen.kt` (`06 / SETTINGS`), `UnifyRedesignApp.kt`
+- Implemented `UnifyCameraStreamService.kt` (Camera2 → MediaCodec H.264 Annex-B → `PeerRuntime` `android_camera`).
+- Installed and visually inspected real rendered screenshots on `emulator-5554` (API 37, zero Unify crashes).

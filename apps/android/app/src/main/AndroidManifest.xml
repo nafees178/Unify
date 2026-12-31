@@ -20,6 +20,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
@@ -54,6 +55,7 @@
 
         <service android:name=".audio.UnifyAudioSessionService" android:exported="false" android:foregroundServiceType="mediaPlayback|microphone" />
         <service android:name=".media.UnifyScreenCaptureService" android:exported="false" android:foregroundServiceType="mediaProjection" />
+        <service android:name=".media.UnifyCameraStreamService" android:exported="false" android:foregroundServiceType="camera" />
         <activity
             android:name=".media.UnifyDisplayViewerActivity"
             android:exported="false"

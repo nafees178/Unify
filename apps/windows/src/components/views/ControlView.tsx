@@ -28,11 +28,20 @@ export function ControlView({ peers, getLeaseStatus, grantLease, revokeLease, se
   const [typedText, setTypedText] = useState("");
 
   useEffect(() => {
-    void getLeaseStatus().then(setLease).catch(() => {});
-    const t = window.setInterval(() => {
-      void getLeaseStatus().then(setLease).catch(() => {});
-    }, 2000);
-    return () => window.clearInterval(t);
+    let cancelled = false;
+    let inFlight = false;
+    const tick = async () => {
+      if (cancelled || inFlight || document.hidden) return;
+      inFlight = true;
+      try {
+        const res = await getLeaseStatus();
+        if (!cancelled) setLease(res);
+      } catch { /* ignore */ }
+      finally { inFlight = false; }
+    };
+    void tick();
+    const t = window.setInterval(() => void tick(), 2500);
+    return () => { cancelled = true; window.clearInterval(t); };
   }, []);
 
   const selected = peers.find(p => p.peer_id === target);

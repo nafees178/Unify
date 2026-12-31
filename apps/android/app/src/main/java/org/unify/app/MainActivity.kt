@@ -135,11 +135,11 @@ class MainActivity : ComponentActivity() {
             null
         }
         setContent {
-            UnifyTheme(darkTheme = true) {
-                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    UnifyApp(initialSharedText = sharedText, showNotifications = intent?.getBooleanExtra("show_notifications", false) == true, showTransfers = intent?.getBooleanExtra("show_transfers", false) == true)
-                }
-            }
+            org.unify.app.ui.redesign.UnifyRedesignApp(
+                initialSharedText = sharedText,
+                showNotifications = intent?.getBooleanExtra("show_notifications", false) == true,
+                showTransfers = intent?.getBooleanExtra("show_transfers", false) == true,
+            )
         }
     }
 }

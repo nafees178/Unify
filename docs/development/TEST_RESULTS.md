@@ -1,28 +1,30 @@
 # Test and Build Evidence
 
-## Verified in This Execution Pass
+## Verified P0 Desktop Stability Test (Packaged `unify-desktop.exe` outside repo)
+- **Command:** Live 30-second WMI parent-child process trace + responsiveness & resource sampling on isolated `%TEMP%\unify-p0-verify-*\unify-desktop.exe`
+- **Results:**
+  - `msedgewebview2.exe`: expected single child WebView2 host.
+  - Forbidden console children (`cmd.exe`, `powershell.exe`, `pwsh.exe`, `where.exe`, `pnputil.exe`, `signtool.exe`): **0**.
+  - `Not Responding` count: **0**.
+  - Samples: `t=4s` `37.1 MB / 0.31s / 472 handles` → `t=29s` `37.2 MB / 0.33s / 471 handles`.
+  - Orphaned children after exit: **0**.
+- **Unit tests:** `cargo test --locked --manifest-path apps/windows/src-tauri/Cargo.toml --bin unify-desktop` → **4/4 passed** (`lease_expires_and_revokes_cleanly`, `splits_annexb_idr_and_delta_access_units`, `find_ffmpeg_does_not_panic_or_spawn_console`, `native_inspection_returns_all_four_components`).
+- **Frontend build:** `pnpm build` (`tsc --noEmit && vite build`) → **passed** (`dist/assets/index-AfB3eecW.js` `395.96 kB`).
 
-- **Virtual Display Driver `26.12.3` (x64, MIT, SignPath-signed UMDF2 IddCx)**:
-  - SHA-256 verified against GitHub digest: `9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066`.
-  - `signtool verify /pa /v MttVDD.cat`: `Successfully verified`, 0 warnings, 0 errors.
-  - Installed on Windows 11 Build `26300` (Secure Boot `True`, HVCI `Running: 2`, VBS `2`) as `oem210.inf`, `RebootRequired=False`.
-  - Pipe protocol verified: UTF-16LE `GETSETTINGS` returned `SETTINGS DEBUG=false LOG=false`.
-  - `SetDisplayConfig(SDC_APPLY | SDC_TOPOLOGY_EXTEND)` returned `0` and exposed independent monitor `\\.\DISPLAY27` (`1920x1080 @ (1920,0)`).
-  - Live `ffmpeg` capture (`gdigrab` → **`h264_nvenc`** RTX 4060 hardware encoder → 15 frames → `91,252` bytes Annex-B H.264 → decode verify exit code `0`).
-  - `SetDisplayConfig(SDC_APPLY | SDC_TOPOLOGY_INTERNAL)` returned `0` and restored single internal monitor `\\.\DISPLAY1`.
-- **Other Downloaded Upstream Driver Verification (`AI/driver-staging/`, NOT installed)**:
-  - `VirtualDrivers/Virtual-Audio-Driver 25.7.14`: SHA-256 `dd10560994de65a7e587fb8b93c0d7e9838292d9c3566a0976c2786d727292bd` (matches GitHub), `virtualaudiodriver.cat` & `VirtualAudioDriver.sys` `Valid` (SignPath Foundation, non-WHQL kernel `.sys`).
-  - `nefarius/ViGEmBus v1.22.0`: SHA-256 `89220a7865076b342892f98865f3499fb7c4cfd673159e89d352c360fd014c6a`, `Valid` (DigiCert EV cert, archived EOL).
-- **Automated Tests & Builds**:
-  - `cargo test --locked -p unify-core --test p2p_ecosystem`: **2/2 passed** (`three_peer_symmetric_ecosystem_phone_tablet_without_pc`, `persistent_peer_reconnects_after_restart_and_endpoint_change`).
-  - `cargo check --locked -p unify-ffi`: **passed**.
-  - `pnpm build` (`tsc --noEmit && vite build`): **passed** (`dist/assets/index-Dn2D44X2.js` `395.14 kB`).
-  - `binaryIpc.ts` smoke check (Node `--experimental-strip-types`): **passed**.
-  - `cargo test --locked --manifest-path apps/windows/src-tauri/Cargo.toml --bin unify-desktop`: **2/2 passed** (`remote_input::tests::lease_expires_and_revokes_cleanly`, `display_capture::tests::splits_annexb_idr_and_delta_access_units`).
-  - `tools/build/build-android-ffi.ps1` (`arm64-v8a` + `x86_64` NDK `30.0.16248370`): **passed**.
-  - Android `.\gradlew.bat assembleDebug --no-daemon`: **BUILD SUCCESSFUL in 29s**.
-- **Distribution Build & Launch Smoke**: Recorded in `AI/BUILD_INFO.json` and `AI/SHA256SUMS.txt` after the matching distribution rebuild.
+## Verified Virtual Display Driver & Hardware Encoding
+- `VirtualDrivers/Virtual-Display-Driver 26.12.3` (`oem210.inf`, MIT, SignPath Foundation UMDF2 IddCx, SHA-256 `9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066`, `signtool verify /pa /v MttVDD.cat`: 0 errors/0 warnings, Secure Boot `True`, HVCI `Running: 2`).
+- UTF-16LE `GETSETTINGS` → `SETTINGS DEBUG=false LOG=false`.
+- `SetDisplayConfig(EXTEND)` → `\\.\DISPLAY27` (`1920x1080 @ (1920,0)`), live NVIDIA RTX 4060 **`h264_nvenc`** capture (15 frames, `91,252` bytes Annex-B H.264, decode verify exit code `0`), cleanly restored via `SetDisplayConfig`.
 
-## Physical Verification Pending
+## Verified Android Redesign & Emulator Runtime (`Medium_Phone_API_37.0` / `emulator-5554`)
+- `build-android-ffi.ps1` (`arm64-v8a` & `x86_64` NDK `30.0.16248370`) → **passed**.
+- `.\gradlew.bat assembleDebug --no-daemon` → **BUILD SUCCESSFUL**.
+- `adb install -r` → **Success**; `am start -W -n org.unify.app/.MainActivity` → **`Status: ok`, `LaunchState: COLD`, `TotalTime: 3809 ms`**.
+- Crash buffer (`logcat -b crash`): **empty (0 Unify crashes)**.
+- Real rendered screenshots inspected (`AI/android-screenshots/`): `01-home.png`, `02-devices.png`, `03-activity.png`, `04-tools.png`, `04-tools-scrolled.png`, `05-control.png`, `06-settings.png`. Visual review identified bottom gesture-bar inset, blank offline banner title on Remote Control, and slider styling — all fixed and rebuilt.
 
-Real three-device LAN testing (PC + phone + tablet) for extended display `MediaCodec` rendering, touch/stylus drawing in Windows Ink apps, screen mirroring WebView2 rendering, audible audio/mic playback, gallery backup, and remaining modules remains pending. Follow [PHYSICAL_DEVICE_TESTING.md](../validation/PHYSICAL_DEVICE_TESTING.md).
+## Core Automated Tests
+- `cargo test --locked -p unify-core --test p2p_ecosystem` → **2/2 passed**.
+
+## Remaining Physical Verification
+- Physical 3-device LAN acceptance (PC + phone + tablet) for extended display rendering, touch/stylus in Paint/Krita/OneNote, screen mirroring WebView2 video playback, audible audio/mic, and Continuity Camera remains pending. See [PHYSICAL_DEVICE_TESTING.md](../validation/PHYSICAL_DEVICE_TESTING.md).

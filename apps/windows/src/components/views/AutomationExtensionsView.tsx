@@ -65,9 +65,16 @@ export function AutomationView({ peers, getAutomationState, toggleRule, configur
   };
 
   useEffect(() => {
-    void refresh();
-    const t = window.setInterval(() => void refresh(), 3000);
-    return () => window.clearInterval(t);
+    let cancelled = false;
+    let inFlight = false;
+    const tick = async () => {
+      if (cancelled || inFlight || document.hidden) return;
+      inFlight = true;
+      try { await refresh(); } finally { inFlight = false; }
+    };
+    void tick();
+    const t = window.setInterval(() => void tick(), 5000);
+    return () => { cancelled = true; window.clearInterval(t); };
   }, []);
 
   return (

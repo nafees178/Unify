@@ -21,6 +21,7 @@ struct AppState {
     tokio_rt: tokio::runtime::Runtime,
     host_proc: Mutex<Option<Child>>,
     automation: proximity_automation::SharedAutomationState,
+    components: system_components::SystemComponentsService,
 }
 
 fn parse_peer_id_hex(hex_str: &str) -> Result<PeerId, String> {
@@ -514,18 +515,34 @@ fn send_vdd_command(command: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn check_system_components() -> system_components::SystemComponentsReport {
-    system_components::inspect_all()
+fn check_system_components(state: State<'_, AppState>) -> system_components::SystemComponentsReport {
+    state.components.get_cached()
 }
 
 #[tauri::command]
-fn install_system_component(component_id: String) -> Result<String, String> {
-    system_components::install_component(&component_id)
+async fn refresh_system_components(state: State<'_, AppState>) -> Result<system_components::SystemComponentsReport, String> {
+    let svc = state.components.clone();
+    tokio::task::spawn_blocking(move || svc.refresh_now())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn uninstall_system_component(component_id: String) -> Result<String, String> {
-    system_components::uninstall_component(&component_id)
+async fn install_system_component(state: State<'_, AppState>, component_id: String) -> Result<String, String> {
+    let msg = tokio::task::spawn_blocking(move || system_components::install_component(&component_id))
+        .await
+        .map_err(|e| e.to_string())??;
+    state.components.trigger_refresh(true);
+    Ok(msg)
+}
+
+#[tauri::command]
+async fn uninstall_system_component(state: State<'_, AppState>, component_id: String) -> Result<String, String> {
+    let msg = tokio::task::spawn_blocking(move || system_components::uninstall_component(&component_id))
+        .await
+        .map_err(|e| e.to_string())??;
+    state.components.trigger_refresh(true);
+    Ok(msg)
 }
 
 #[tauri::command]
@@ -538,7 +555,11 @@ async fn start_extended_display(
     bitrate_kbps: u32,
     orientation: u32,
 ) -> Result<serde_json::Value, String> {
-    let monitor = virtual_display::activate_extended_display(width, height, fps, orientation)?;
+    let monitor = tokio::task::spawn_blocking(move || {
+        virtual_display::activate_extended_display(width, height, fps, orientation)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let peer = parse_peer_id_hex(&peer_id_hex)?;
     let session_id = state
         .peer_rt
@@ -569,13 +590,16 @@ async fn start_extended_display(
 }
 
 #[tauri::command]
-fn stop_extended_display(state: State<'_, AppState>, session_id: Option<String>) -> Result<(), String> {
+async fn stop_extended_display(state: State<'_, AppState>, session_id: Option<String>) -> Result<(), String> {
+    display_capture::kill_active_capture();
     if let Some(id) = session_id {
         state.peer_rt.stop_media_session(&id);
         let rt = state.peer_rt.clone();
         state.tokio_rt.spawn(async move { rt.cancel_media_session(&id).await; });
     }
-    virtual_display::deactivate_extended_display()
+    tokio::task::spawn_blocking(virtual_display::deactivate_extended_display)
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -603,6 +627,16 @@ async fn request_continuity_camera(
         .request_continuity_camera(parse_peer_id_hex(&peer_id_hex)?, width, height, fps, bitrate_kbps)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_encoder_info() -> serde_json::Value {
+    let ffmpeg = display_capture::find_ffmpeg();
+    serde_json::json!({
+        "ffmpeg_available": ffmpeg.is_some(),
+        "ffmpeg_path": ffmpeg.map(|p| p.display().to_string()),
+        "cached_encoder": display_capture::get_cached_encoder(),
+    })
 }
 
 #[tauri::command]
@@ -880,7 +914,13 @@ fn start_host_agent(state: State<'_, AppState>, bind_addr: String) -> Result<Str
     let received_dir = data_dir.join("received");
     let invite_file = data_dir.join("invite.json");
     let agent_bin = find_agent_binary();
-    let child = Command::new(&agent_bin)
+    let mut cmd = Command::new(&agent_bin);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let child = cmd
         .args([
             "--host",
             bind_addr.trim(),
@@ -1087,6 +1127,8 @@ fn main() {
     tokio_rt.spawn(run_native_actions(peer_rt.clone()));
 
     let automation = Arc::new(Mutex::new(proximity_automation::AutomationState::default()));
+    let components = system_components::SystemComponentsService::default();
+    components.trigger_refresh(false);
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -1097,6 +1139,7 @@ fn main() {
             tokio_rt,
             host_proc: Mutex::new(None),
             automation,
+            components,
         })
         .setup(|app| {
             use tauri::menu::{Menu, MenuItem};
@@ -1176,6 +1219,8 @@ fn main() {
                         }
                     }
                     "quit" => {
+                        remote_input::release_all_inputs();
+                        display_capture::kill_active_capture();
                         if let Some(state) = app.try_state::<AppState>() {
                             if let Ok(mut guard) = state.host_proc.lock() {
                                 if let Some(mut child) = guard.take() {
@@ -1227,7 +1272,9 @@ fn main() {
             stop_extended_display,
             configure_virtual_display_mode,
             request_continuity_camera,
+            get_encoder_info,
             check_system_components,
+            refresh_system_components,
             install_system_component,
             uninstall_system_component,
             grant_input_lease,

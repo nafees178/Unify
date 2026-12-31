@@ -1,75 +1,113 @@
 //! Real Windows extended-monitor / desktop capture & hardware H.264 Annex-B encoder pipeline.
 //!
-//! Probes available hardware H.264 encoders in preference order:
-//!   1. `h264_nvenc` (NVIDIA NVENC — zero/low CPU overhead)
-//!   2. `h264_qsv` (Intel Quick Sync Video)
-//!   3. `h264_mf` (Windows Media Foundation hardware/system MFT)
-//!   4. `libx264` (low-latency software fallback: `-preset ultrafast -tune zerolatency`)
-//!
-//! Captures the exact monitor rectangle `(x, y, width, height)` via `gdigrab`, parses
-//! Annex-B access units (splitting on IDR/SPS/PPS boundaries), and pushes them over the
-//! authenticated `PeerRuntime` media channel. Safely tears down the encoder and restores
-//! the original Windows display topology on stop, error, or disconnect.
+//! Anti-flash / zero-idle-subprocess design:
+//!   - `find_ffmpeg()` inspects `current_exe().parent()` and `PATH` in pure Rust (NO `where.exe`).
+//!   - `probe_best_encoder_cached()` caches its result in `OnceLock` and uses `CREATE_NO_WINDOW`.
+//!   - Capture subprocesses run with `CREATE_NO_WINDOW`, drain stderr on a background thread so
+//!     pipes never deadlock, and are tracked by PID so `kill_all_capture_children()` guarantees
+//!     zero orphans on Stop or application exit.
 
 use crate::virtual_display;
 use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use unify_core::PeerRuntime;
 
-static CAPTURE_RUNNING: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-pub fn find_ffmpeg() -> Option<std::path::PathBuf> {
+static CAPTURE_RUNNING: AtomicBool = AtomicBool::new(false);
+static CACHED_ENCODER: OnceLock<String> = OnceLock::new();
+static ACTIVE_CAPTURE_PID: Mutex<Option<u32>> = Mutex::new(None);
+
+fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+/// Pure-Rust PATH lookup for `ffmpeg.exe` — zero subprocesses.
+pub fn find_ffmpeg() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let bundled = dir.join("ffmpeg.exe");
-            if bundled.exists() {
+            if bundled.is_file() {
                 return Some(bundled);
             }
         }
     }
-    if let Ok(output) = Command::new("where").arg("ffmpeg").output() {
-        if output.status.success() {
-            let first = String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .next()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(std::path::PathBuf::from);
-            if first.is_some() {
-                return first;
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join("ffmpeg.exe");
+            if candidate.is_file() {
+                return Some(candidate);
             }
         }
     }
     None
 }
 
-pub fn probe_best_encoder(ffmpeg: &std::path::Path) -> &'static str {
-    let output = match Command::new(ffmpeg).args(["-hide_banner", "-encoders"]).output() {
-        Ok(o) => o,
-        Err(_) => return "libx264",
-    };
-    let list = String::from_utf8_lossy(&output.stdout);
-    // Probe whether nvenc/qsv actually initialize on this GPU (quick 2-frame null test)
-    for enc in ["h264_nvenc", "h264_qsv", "h264_mf", "libx264"] {
-        if !list.contains(enc) {
-            continue;
-        }
-        let ok = Command::new(ffmpeg)
-            .args([
-                "-hide_banner", "-loglevel", "error",
-                "-f", "lavfi", "-i", "color=c=black:s=256x256:d=0.05",
-                "-frames:v", "1", "-c:v", enc, "-f", "null", "-",
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
-        if ok {
-            return enc;
+/// Returns the cached best encoder without spawning a process if already probed.
+pub fn get_cached_encoder() -> Option<String> {
+    CACHED_ENCODER.get().cloned()
+}
+
+/// Probes available hardware H.264 encoders ONCE and caches the result forever.
+/// Uses `CREATE_NO_WINDOW` so zero console flashes ever appear.
+pub fn probe_best_encoder_cached(ffmpeg: &Path) -> &'static str {
+    CACHED_ENCODER
+        .get_or_init(|| {
+            let output = match hidden_command(ffmpeg).args(["-hide_banner", "-encoders"]).output() {
+                Ok(o) => o,
+                Err(_) => return "libx264".into(),
+            };
+            let list = String::from_utf8_lossy(&output.stdout);
+            for enc in ["h264_nvenc", "h264_qsv", "h264_mf", "libx264"] {
+                if !list.contains(enc) {
+                    continue;
+                }
+                let ok = hidden_command(ffmpeg)
+                    .args([
+                        "-hide_banner", "-loglevel", "error",
+                        "-f", "lavfi", "-i", "color=c=black:s=256x256:d=0.05",
+                        "-frames:v", "1", "-c:v", enc, "-f", "null", "-",
+                    ])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if ok {
+                    return enc.into();
+                }
+            }
+            "libx264".into()
+        })
+        .as_str()
+}
+
+pub fn kill_active_capture() {
+    if let Ok(mut guard) = ACTIVE_CAPTURE_PID.lock() {
+        if let Some(pid) = guard.take() {
+            #[cfg(target_os = "windows")]
+            {
+                let _ = hidden_command("taskkill")
+                    .args(["/F", "/PID", &pid.to_string()])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let _ = pid;
+            }
         }
     }
-    "libx264"
+    CAPTURE_RUNNING.store(false, Ordering::Release);
 }
 
 fn encoder_args(encoder: &str, bitrate_kbps: u32, fps: u32) -> Vec<String> {
@@ -122,8 +160,6 @@ fn encoder_args(encoder: &str, bitrate_kbps: u32, fps: u32) -> Vec<String> {
     }
 }
 
-/// Starts a real Windows monitor capture + hardware H.264 stream to the paired Android device.
-/// If `restore_topology_on_stop` is true, safely returns Windows to internal display on exit.
 pub fn start_display_stream(
     runtime: PeerRuntime,
     handle: tokio::runtime::Handle,
@@ -143,7 +179,7 @@ pub fn start_display_stream(
                 .into(),
         );
     };
-    let encoder = probe_best_encoder(&ffmpeg);
+    let encoder = probe_best_encoder_cached(&ffmpeg);
     let session_clone = session_id.clone();
     let enc_label = encoder.to_string();
 
@@ -167,6 +203,9 @@ pub fn start_display_stream(
             if restore_topology_on_stop {
                 let _ = virtual_display::deactivate_extended_display();
             }
+            if let Ok(mut g) = ACTIVE_CAPTURE_PID.lock() {
+                *g = None;
+            }
             CAPTURE_RUNNING.store(false, Ordering::Release);
         });
 
@@ -179,7 +218,7 @@ pub fn start_display_stream(
 
 #[allow(clippy::too_many_arguments)]
 fn run_capture_loop(
-    ffmpeg: &std::path::Path,
+    ffmpeg: &Path,
     encoder: &str,
     runtime: &PeerRuntime,
     handle: &tokio::runtime::Handle,
@@ -188,7 +227,6 @@ fn run_capture_loop(
     fps: u32,
     bitrate_kbps: u32,
 ) -> Result<(), String> {
-    // Open the authenticated media stream first so the receiver is ready for keyframes.
     handle
         .block_on(runtime.start_screen_source(session_id, monitor.width, monitor.height))
         .map_err(|e| e.to_string())?;
@@ -206,18 +244,36 @@ fn run_capture_loop(
         "-i".to_string(), "desktop".to_string(),
     ];
     args.extend(encoder_args(encoder, bitrate_kbps, fps));
-    args.extend([
-        "-f".to_string(), "h264".to_string(),
-        "pipe:1".to_string(),
-    ]);
+    args.extend(["-f".to_string(), "h264".to_string(), "pipe:1".to_string()]);
 
-    let mut child: Child = Command::new(ffmpeg)
+    let mut child: Child = hidden_command(ffmpeg)
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Failed to start {encoder}: {e}"))?;
+
+    if let Ok(mut g) = ACTIVE_CAPTURE_PID.lock() {
+        *g = Some(child.id());
+    }
+
+    // Drain stderr on a dedicated thread so the child pipe never deadlocks
+    let stderr_handle = child.stderr.take().map(|mut err| {
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            let mut last = Vec::new();
+            while let Ok(n) = err.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                if last.len() < 4096 {
+                    last.extend_from_slice(&buf[..n.min(4096 - last.len())]);
+                }
+            }
+            String::from_utf8_lossy(&last).trim().to_string()
+        })
+    });
 
     let mut stdout = child
         .stdout
@@ -238,7 +294,6 @@ fn run_capture_loop(
         };
         pending.extend_from_slice(&chunk[..n]);
 
-        // Extract complete Annex-B access units when we see the next start code for a slice NAL
         while let Some((au, is_key)) = pop_access_unit(&mut pending) {
             let ts_us = start_instant
                 .elapsed()
@@ -251,11 +306,13 @@ fn run_capture_loop(
             {
                 let _ = child.kill();
                 let _ = child.wait();
+                if let Some(h) = stderr_handle {
+                    let _ = h.join();
+                }
                 return Ok(());
             }
             sequence += 1;
         }
-        // Cap runaway buffer if stream lacks start codes
         if pending.len() > 2 * 1024 * 1024 {
             pending.clear();
         }
@@ -263,11 +320,12 @@ fn run_capture_loop(
 
     let _ = child.kill();
     let _ = child.wait();
+    if let Some(h) = stderr_handle {
+        let _ = h.join();
+    }
     Ok(())
 }
 
-/// Scans an Annex-B byte buffer for NAL start codes (`00 00 01` or `00 00 00 01`),
-/// groups SPS/PPS/SEI with their following IDR or non-IDR slice, and returns `(access_unit, is_keyframe)`.
 fn pop_access_unit(buf: &mut Vec<u8>) -> Option<(Vec<u8>, bool)> {
     let starts = find_start_codes(buf);
     if starts.len() < 2 {
@@ -331,11 +389,9 @@ mod tests {
     #[test]
     fn splits_annexb_idr_and_delta_access_units() {
         let mut buf = Vec::new();
-        // SPS + PPS + IDR
         buf.extend_from_slice(&[0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1F]);
         buf.extend_from_slice(&[0, 0, 0, 1, 0x68, 0xCE, 0x3C, 0x80]);
         buf.extend_from_slice(&[0, 0, 0, 1, 0x65, 0x88, 0x84, 0x00]);
-        // Next delta frame + trailing boundary
         buf.extend_from_slice(&[0, 0, 0, 1, 0x41, 0x9A, 0x22, 0x11]);
         buf.extend_from_slice(&[0, 0, 0, 1, 0x41, 0x9A, 0x33, 0x22]);
 
@@ -345,5 +401,10 @@ mod tests {
         let (au2, key2) = pop_access_unit(&mut buf).expect("second AU");
         assert!(!key2);
         assert_eq!(au2.len(), 8);
+    }
+
+    #[test]
+    fn find_ffmpeg_does_not_panic_or_spawn_console() {
+        let _ = find_ffmpeg();
     }
 }

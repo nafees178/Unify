@@ -172,28 +172,50 @@ export function App() {
     return () => { cancelled = true; window.clearInterval(timer); };
   }, [agent.isTauri, agent.runtimeState?.clipboard_paused, agent.runtimeState?.trusted_peers, clipAutoSync, clipTarget]);
 
+  // One-shot cached system components fetch (never polled on a tight timer!)
   useEffect(() => {
     if (!agent.isTauri) return;
-    const poll = () => {
-      agent.listNotes().then(rows => {
-        if (!rows) return;
-        setNotes(rows.map(r => ({
-          id: r.id,
-          text: r.text,
-          createdAt: new Date(r.created_at_ms).toLocaleTimeString(),
-        })));
-      }).catch(() => {});
-      agent.listAuditEvents().then(evts => { if (evts) setAuditEvents(evts); }).catch(() => {});
-      agent.listLocalInterfaces().then(setLocalIps).catch(() => {});
+    agent.checkSystemComponents().then(setSystemComponents).catch(() => {});
+    const t = window.setTimeout(() => {
       agent.checkSystemComponents().then(setSystemComponents).catch(() => {});
-      agent.getLocalHealth().then(h => {
-        if (!h || !h.available || h.battery_percent == null) return;
-        setLocalBattery({ percent: h.battery_percent, charging: Boolean(h.charging) });
-      }).catch(() => {});
+    }, 3500);
+    return () => window.clearTimeout(t);
+  }, [agent.isTauri]);
+
+  useEffect(() => {
+    if (!agent.isTauri) return;
+    let cancelled = false;
+    let inFlight = false;
+    const poll = async () => {
+      if (cancelled || inFlight || document.hidden) return;
+      inFlight = true;
+      try {
+        const [rows, evts, ips, h] = await Promise.allSettled([
+          agent.listNotes(),
+          agent.listAuditEvents(),
+          agent.listLocalInterfaces(),
+          agent.getLocalHealth(),
+        ]);
+        if (cancelled) return;
+        if (rows.status === "fulfilled" && rows.value) {
+          setNotes(rows.value.map(r => ({
+            id: r.id,
+            text: r.text,
+            createdAt: new Date(r.created_at_ms).toLocaleTimeString(),
+          })));
+        }
+        if (evts.status === "fulfilled" && evts.value) setAuditEvents(evts.value);
+        if (ips.status === "fulfilled" && ips.value) setLocalIps(ips.value);
+        if (h.status === "fulfilled" && h.value && h.value.available && h.value.battery_percent != null) {
+          setLocalBattery({ percent: h.value.battery_percent, charging: Boolean(h.value.charging) });
+        }
+      } finally {
+        inFlight = false;
+      }
     };
-    poll();
-    const timer = window.setInterval(poll, 4000);
-    return () => window.clearInterval(timer);
+    void poll();
+    const timer = window.setInterval(() => void poll(), 8000);
+    return () => { cancelled = true; window.clearInterval(timer); };
   }, [agent.isTauri]);
 
   const runtime = agent.runtimeState;
@@ -519,7 +541,7 @@ export function App() {
             auditEvents={auditEvents}
             systemComponents={systemComponents}
             onRefreshComponents={async () => {
-              const next = await agent.checkSystemComponents();
+              const next = await agent.refreshSystemComponents();
               if (next) setSystemComponents(next);
             }}
             onInstallComponent={agent.installSystemComponent}

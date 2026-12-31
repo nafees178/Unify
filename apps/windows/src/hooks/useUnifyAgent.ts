@@ -177,13 +177,20 @@ export function useUnifyAgent() {
     invoke<AgentStatus>("get_agent_status")
       .then((res) => setStatus(res))
       .catch(() => setStatus(null));
-    void refreshPeers();
-    void refreshRuntime();
-    const timer = window.setInterval(() => {
-      void refreshRuntime();
-      void refreshPeers();
-    }, 1500);
-    return () => window.clearInterval(timer);
+    let cancelled = false;
+    let inFlight = false;
+    const tick = async () => {
+      if (cancelled || inFlight || document.hidden) return;
+      inFlight = true;
+      try {
+        await Promise.allSettled([refreshRuntime(), refreshPeers()]);
+      } finally {
+        inFlight = false;
+      }
+    };
+    void tick();
+    const timer = window.setInterval(() => void tick(), 2000);
+    return () => { cancelled = true; window.clearInterval(timer); };
   }, []);
 
   const saveNote = async (body: string): Promise<string | null> => {
@@ -344,6 +351,12 @@ export function useUnifyAgent() {
     const invoke = getTauriInvoke();
     if (!invoke) return null;
     return invoke("check_system_components");
+  };
+
+  const refreshSystemComponents = async () => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    return invoke<ReturnType<typeof checkSystemComponents> extends Promise<infer T> ? T : never>("refresh_system_components");
   };
 
   const installSystemComponent = async (componentId: string): Promise<string> => {
@@ -685,6 +698,7 @@ export function useUnifyAgent() {
     startExtendedDisplay,
     stopExtendedDisplay,
     checkSystemComponents,
+    refreshSystemComponents,
     installSystemComponent,
     uninstallSystemComponent,
     getInputLeaseStatus,

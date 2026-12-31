@@ -1,8 +1,22 @@
-//! System Components manager: real detection, version, signing, readiness, and UAC-guided
-//! installation/removal for all four optional Windows native components.
+//! Authoritative, zero-subprocess-storm System Components service.
+//!
+//! Uses native Win32 APIs exclusively for status detection:
+//!   - Virtual Display Driver: Registry (`HKLM\SYSTEM\CurrentControlSet\Control\Class`) +
+//!     `EnumDisplayDevicesW` + bounded named-pipe health probe.
+//!   - Virtual Microphone / Audio Capture: `winmm.dll` `waveInGetNumDevs` / `waveInGetDevCapsW`.
+//!   - Virtual Camera & Virtual Gamepad: `setupapi.dll` `SetupDiGetClassDevsW` +
+//!     `SetupDiGetDeviceRegistryPropertyW(SPDRP_FRIENDLYNAME | SPDRP_DEVICEDESC)`.
+//!   - Video Encoder: pure-Rust PATH check + one-shot cached `OnceLock` probe with `CREATE_NO_WINDOW`.
+//!
+//! Results are cached in memory (single-flight, 5-minute TTL) so UI navigation and background
+//! snapshots return immediately with **zero** `cmd.exe` / `powershell.exe` flashes.
 
 use crate::{display_capture, virtual_display};
 use serde::Serialize;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const CACHE_TTL: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ComponentInfo {
@@ -29,48 +43,342 @@ pub struct SystemComponentsReport {
     pub virtual_camera: String,
     pub virtual_gamepad: String,
     pub video_encoder: Option<String>,
+    pub ffmpeg_available: bool,
+    pub scanned_at_ms: i64,
+}
+
+struct CachedState {
+    report: Option<SystemComponentsReport>,
+    fetched_at: Option<Instant>,
+    refreshing: bool,
+}
+
+#[derive(Clone)]
+pub struct SystemComponentsService {
+    inner: Arc<Mutex<CachedState>>,
+}
+
+impl Default for SystemComponentsService {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(CachedState {
+                report: None,
+                fetched_at: None,
+                refreshing: false,
+            })),
+        }
+    }
+}
+
+impl SystemComponentsService {
+    /// Returns immediately with the cached snapshot, triggering a single-flight background
+    /// refresh if empty or expired. Never spawns subprocesses or blocks the UI thread.
+    pub fn get_cached(&self) -> SystemComponentsReport {
+        let should_refresh = {
+            let Ok(guard) = self.inner.lock() else {
+                return placeholder_report();
+            };
+            let stale = guard
+                .fetched_at
+                .is_none_or(|t| t.elapsed() >= CACHE_TTL);
+            stale && !guard.refreshing
+        };
+        if should_refresh {
+            self.trigger_refresh(false);
+        }
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| g.report.clone())
+            .unwrap_or_else(placeholder_report)
+    }
+
+    /// Triggers at most one background native scan (and optionally forces re-scan).
+    pub fn trigger_refresh(&self, force: bool) {
+        let proceed = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return;
+            };
+            if guard.refreshing {
+                return;
+            }
+            if !force && guard.fetched_at.is_some_and(|t| t.elapsed() < CACHE_TTL) {
+                return;
+            }
+            guard.refreshing = true;
+            true
+        };
+        if !proceed {
+            return;
+        }
+        let inner = self.inner.clone();
+        let _ = std::thread::Builder::new()
+            .name("unify-components-scan".into())
+            .spawn(move || {
+                let report = inspect_all_native();
+                if let Ok(mut guard) = inner.lock() {
+                    guard.report = Some(report);
+                    guard.fetched_at = Some(Instant::now());
+                    guard.refreshing = false;
+                }
+            });
+    }
+
+    /// Forces a fresh synchronous scan (called only on explicit user Refresh / post-install).
+    pub fn refresh_now(&self) -> SystemComponentsReport {
+        let report = inspect_all_native();
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.report = Some(report.clone());
+            guard.fetched_at = Some(Instant::now());
+            guard.refreshing = false;
+        }
+        report
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn placeholder_report() -> SystemComponentsReport {
+    SystemComponentsReport {
+        components: Vec::new(),
+        virtual_display_driver: "checking".into(),
+        virtual_display_pipe: virtual_display::VDD_NAMED_PIPE.into(),
+        virtual_microphone: "checking".into(),
+        virtual_camera: "checking".into(),
+        virtual_gamepad: "checking".into(),
+        video_encoder: display_capture::get_cached_encoder(),
+        ffmpeg_available: display_capture::find_ffmpeg().is_some(),
+        scanned_at_ms: now_ms(),
+    }
 }
 
 #[cfg(target_os = "windows")]
-fn query_pnp_matches(ps_script: &str) -> Vec<String> {
-    let Ok(out) = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", ps_script])
-        .output()
-    else {
-        return Vec::new();
-    };
-    if !out.status.success() {
-        return Vec::new();
+mod native_enum {
+    use std::ffi::{c_void, OsString};
+    use std::os::windows::ffi::OsStringExt;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
     }
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(ToString::to_string)
-        .collect()
+
+    // GUID_DEVCLASS_CAMERA {ca3e7ab9-b4c3-4ae6-8251-579ef933890f}
+    const GUID_DEVCLASS_CAMERA: Guid = Guid {
+        data1: 0xca3e7ab9,
+        data2: 0xb4c3,
+        data3: 0x4ae6,
+        data4: [0x82, 0x51, 0x57, 0x9e, 0xf9, 0x33, 0x89, 0x0f],
+    };
+    // GUID_DEVCLASS_HIDCLASS {745a17a0-74d3-11d0-b6fe-00a0c90f57da}
+    const GUID_DEVCLASS_HIDCLASS: Guid = Guid {
+        data1: 0x745a17a0,
+        data2: 0x74d3,
+        data3: 0x11d0,
+        data4: [0xb6, 0xfe, 0x00, 0xa0, 0xc9, 0x0f, 0x57, 0xda],
+    };
+    // GUID_DEVCLASS_SYSTEM {4d36e97d-e325-11ce-bfc1-08002be10318}
+    const GUID_DEVCLASS_SYSTEM: Guid = Guid {
+        data1: 0x4d36e97d,
+        data2: 0xe325,
+        data3: 0x11ce,
+        data4: [0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18],
+    };
+
+    const DIGCF_PRESENT: u32 = 0x0000_0002;
+    const SPDRP_DEVICEDESC: u32 = 0x0000_0000;
+    const SPDRP_FRIENDLYNAME: u32 = 0x0000_000C;
+
+    #[repr(C)]
+    struct SpDevinfoData {
+        cb_size: u32,
+        class_guid: Guid,
+        dev_inst: u32,
+        reserved: usize,
+    }
+
+    #[link(name = "setupapi")]
+    unsafe extern "system" {
+        fn SetupDiGetClassDevsW(
+            class_guid: *const Guid,
+            enumerator: *const u16,
+            hwnd_parent: *mut c_void,
+            flags: u32,
+        ) -> isize;
+        fn SetupDiEnumDeviceInfo(
+            device_info_set: isize,
+            member_index: u32,
+            device_info_data: *mut SpDevinfoData,
+        ) -> i32;
+        fn SetupDiGetDeviceRegistryPropertyW(
+            device_info_set: isize,
+            device_info_data: *const SpDevinfoData,
+            property: u32,
+            property_reg_data_type: *mut u32,
+            property_buffer: *mut u8,
+            property_buffer_size: u32,
+            required_size: *mut u32,
+        ) -> i32;
+        fn SetupDiDestroyDeviceInfoList(device_info_set: isize) -> i32;
+    }
+
+    #[repr(C)]
+    struct WaveInCapsW {
+        w_mid: u16,
+        w_pid: u16,
+        v_driver_version: u32,
+        sz_pname: [u16; 32],
+        dw_formats: u32,
+        w_channels: u16,
+        w_reserved1: u16,
+    }
+
+    #[link(name = "winmm")]
+    unsafe extern "system" {
+        fn waveInGetNumDevs() -> u32;
+        fn waveInGetDevCapsW(u_device_id: usize, pwic: *mut WaveInCapsW, cbwic: u32) -> u32;
+    }
+
+    fn utf16_to_string(buf: &[u16]) -> String {
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        OsString::from_wide(&buf[..len])
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn enum_class_names(guid: &Guid) -> Vec<String> {
+        let set = unsafe { SetupDiGetClassDevsW(guid, std::ptr::null(), std::ptr::null_mut(), DIGCF_PRESENT) };
+        if set == -1 {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut idx = 0u32;
+        loop {
+            let mut info = SpDevinfoData {
+                cb_size: std::mem::size_of::<SpDevinfoData>() as u32,
+                class_guid: *guid,
+                dev_inst: 0,
+                reserved: 0,
+            };
+            if unsafe { SetupDiEnumDeviceInfo(set, idx, &mut info) } == 0 {
+                break;
+            }
+            idx += 1;
+            let mut buf = [0u16; 256];
+            let mut req = 0u32;
+            let mut reg_type = 0u32;
+            let ok = unsafe {
+                SetupDiGetDeviceRegistryPropertyW(
+                    set,
+                    &info,
+                    SPDRP_FRIENDLYNAME,
+                    &mut reg_type,
+                    buf.as_mut_ptr() as *mut u8,
+                    (buf.len() * 2) as u32,
+                    &mut req,
+                )
+            };
+            let ok2 = if ok == 0 {
+                unsafe {
+                    SetupDiGetDeviceRegistryPropertyW(
+                        set,
+                        &info,
+                        SPDRP_DEVICEDESC,
+                        &mut reg_type,
+                        buf.as_mut_ptr() as *mut u8,
+                        (buf.len() * 2) as u32,
+                        &mut req,
+                    )
+                }
+            } else {
+                ok
+            };
+            if ok2 != 0 {
+                let name = utf16_to_string(&buf).trim().to_string();
+                if !name.is_empty() {
+                    out.push(name);
+                }
+            }
+        }
+        unsafe { SetupDiDestroyDeviceInfoList(set) };
+        out
+    }
+
+    pub fn list_virtual_mics() -> Vec<String> {
+        let count = unsafe { waveInGetNumDevs() };
+        let mut out = Vec::new();
+        for i in 0..count {
+            let mut caps: WaveInCapsW = unsafe { std::mem::zeroed() };
+            if unsafe { waveInGetDevCapsW(i as usize, &mut caps, std::mem::size_of::<WaveInCapsW>() as u32) } == 0 {
+                let name = utf16_to_string(&caps.sz_pname).trim().to_string();
+                let lower = name.to_lowercase();
+                if lower.contains("virtual mic")
+                    || lower.contains("cable output")
+                    || lower.contains("voicemeeter")
+                    || lower.contains("vb-audio")
+                    || lower.contains("virtual audio")
+                {
+                    out.push(name);
+                }
+            }
+        }
+        out
+    }
+
+    pub fn list_virtual_cameras() -> Vec<String> {
+        enum_class_names(&GUID_DEVCLASS_CAMERA)
+            .into_iter()
+            .filter(|n| {
+                let l = n.to_lowercase();
+                l.contains("unify") || l.contains("virtual") || l.contains("obs") || l.contains("continuity")
+            })
+            .collect()
+    }
+
+    pub fn list_virtual_gamepads() -> Vec<String> {
+        let mut out = Vec::new();
+        for guid in [&GUID_DEVCLASS_HIDCLASS, &GUID_DEVCLASS_SYSTEM] {
+            for name in enum_class_names(guid) {
+                let l = name.to_lowercase();
+                if l.contains("vigem") || l.contains("virtual gamepad") || l.contains("xbox synthetic gamepad") {
+                    out.push(name);
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
-fn query_pnp_matches(_ps_script: &str) -> Vec<String> {
-    Vec::new()
+mod native_enum {
+    pub fn list_virtual_mics() -> Vec<String> { Vec::new() }
+    pub fn list_virtual_cameras() -> Vec<String> { Vec::new() }
+    pub fn list_virtual_gamepads() -> Vec<String> { Vec::new() }
 }
 
-pub fn inspect_all() -> SystemComponentsReport {
+/// Completely native detection — ZERO `cmd.exe`, ZERO `powershell.exe`, ZERO `where.exe`!
+pub fn inspect_all_native() -> SystemComponentsReport {
     let vdd = virtual_display::get_status();
     let vdd_ready = vdd.driver_responding || vdd.driver_pipe_present;
 
-    let mic_matches = query_pnp_matches(
-        "Get-PnpDevice -Class AudioEndpoint -Status OK -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'Virtual Mic|CABLE Output|VoiceMeeter|VB-Audio' } | Select-Object -ExpandProperty FriendlyName",
-    );
-    let cam_matches = query_pnp_matches(
-        "Get-PnpDevice -Class Camera -Status OK -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'Unify|Virtual|OBS|Continuity' } | Select-Object -ExpandProperty FriendlyName",
-    );
-    let pad_matches = query_pnp_matches(
-        "Get-PnpDevice -Status OK -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'ViGEm|Virtual Gamepad|XBOX Synthetic Gamepad' } | Select-Object -ExpandProperty FriendlyName",
-    );
+    let mic_matches = native_enum::list_virtual_mics();
+    let cam_matches = native_enum::list_virtual_cameras();
+    let pad_matches = native_enum::list_virtual_gamepads();
 
     let ffmpeg = display_capture::find_ffmpeg();
-    let encoder = ffmpeg.as_ref().map(|p| display_capture::probe_best_encoder(p).to_string());
+    let encoder = ffmpeg
+        .as_ref()
+        .map(|p| display_capture::probe_best_encoder_cached(p).to_string());
 
     let vdd_status = if vdd.driver_responding {
         "ready"
@@ -124,7 +432,7 @@ pub fn inspect_all() -> SystemComponentsReport {
             details: if mic_installed {
                 format!("Detected endpoint(s): {}", mic_matches.join(", "))
             } else {
-                "No third-party virtual recording endpoint detected. In-app receiver remains available.".into()
+                "No virtual recording endpoint detected. In-app receiver remains available.".into()
             },
             installable: false,
             removable: false,
@@ -183,13 +491,16 @@ pub fn inspect_all() -> SystemComponentsReport {
         virtual_camera: if cam_installed { "detected" } else { "not_installed" }.into(),
         virtual_gamepad: if pad_installed { "detected" } else { "not_installed" }.into(),
         video_encoder: encoder,
+        ffmpeg_available: ffmpeg.is_some(),
+        scanned_at_ms: now_ms(),
     }
 }
 
-/// Runs the verified elevated installation script for Virtual Display Driver using normal
-/// Windows UAC (`runas`). Never disables Secure Boot, HVCI, or Driver Signature Enforcement.
+/// Runs the verified elevated installation script only when explicitly clicked by the user.
+/// Uses normal Windows UAC (`runas`). Never disables Secure Boot, HVCI, or Driver Signature Enforcement.
 #[cfg(target_os = "windows")]
 pub fn install_component(component_id: &str) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
     if component_id != "virtual_display" {
         return Err(
             "This component requires an external signed installer package approved by the user."
@@ -197,10 +508,14 @@ pub fn install_component(component_id: &str) -> Result<String, String> {
         );
     }
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    let candidates = [
+    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(std::path::PathBuf::from));
+    let mut candidates = vec![
         cwd.join("tools").join("drivers").join("install-vdd.ps1"),
         cwd.join("..").join("tools").join("drivers").join("install-vdd.ps1"),
     ];
+    if let Some(d) = exe_dir {
+        candidates.insert(0, d.join("tools").join("drivers").join("install-vdd.ps1"));
+    }
     let script = candidates
         .into_iter()
         .find(|p| p.exists())
@@ -215,6 +530,7 @@ pub fn install_component(component_id: &str) -> Result<String, String> {
         staging.display()
     );
     let status = std::process::Command::new("powershell")
+        .creation_flags(0x0800_0000) // hide non-interactive launcher stub; UAC prompt stays normal
         .args([
             "-NoProfile",
             "-Command",
@@ -238,19 +554,26 @@ pub fn install_component(_component_id: &str) -> Result<String, String> {
 
 #[cfg(target_os = "windows")]
 pub fn uninstall_component(component_id: &str) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
     if component_id != "virtual_display" {
         return Err("Uninstall this component through Windows Apps or Device Manager.".into());
     }
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    let script = cwd.join("tools").join("drivers").join("uninstall-vdd.ps1");
-    if !script.exists() {
-        return Err("VDD uninstall script not found.".into());
+    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(std::path::PathBuf::from));
+    let mut candidates = vec![cwd.join("tools").join("drivers").join("uninstall-vdd.ps1")];
+    if let Some(d) = exe_dir {
+        candidates.insert(0, d.join("tools").join("drivers").join("uninstall-vdd.ps1"));
     }
+    let script = candidates
+        .into_iter()
+        .find(|p| p.exists())
+        .ok_or_else(|| "VDD uninstall script not found.".to_string())?;
     let args = format!(
         "-NoProfile -ExecutionPolicy Bypass -File \"{}\"",
         script.display()
     );
     let status = std::process::Command::new("powershell")
+        .creation_flags(0x0800_0000)
         .args([
             "-NoProfile",
             "-Command",
@@ -270,4 +593,19 @@ pub fn uninstall_component(component_id: &str) -> Result<String, String> {
 #[cfg(not(target_os = "windows"))]
 pub fn uninstall_component(_component_id: &str) -> Result<String, String> {
     Err("System component removal is only supported on Windows.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_inspection_returns_all_four_components() {
+        let report = inspect_all_native();
+        assert_eq!(report.components.len(), 4);
+        assert!(report.components.iter().any(|c| c.id == "virtual_display"));
+        assert!(report.components.iter().any(|c| c.id == "virtual_microphone"));
+        assert!(report.components.iter().any(|c| c.id == "virtual_camera"));
+        assert!(report.components.iter().any(|c| c.id == "virtual_gamepad"));
+    }
 }

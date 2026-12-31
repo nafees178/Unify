@@ -1,5 +1,6 @@
 # Technical Debt and Engineering Gaps
 
+- ~~Repeated CMD/PowerShell launches in System Components polling~~ — **RESOLVED**: all read-only hardware/driver/audio/camera/gamepad detection uses native Win32 APIs (`winmm`, `setupapi`, `advapi32`, `user32`), `OnceLock` encoder caching, and `CREATE_NO_WINDOW`.
 - Secure identity protection (DPAPI/Android Keystore) and database protection/migration remain pending; existing certificate pins and per-peer grants stay enforced.
 - Existing legacy host and invitation entry points remain in source; new input/stylus flows now use symmetric `PeerRuntime` (`NativeAction::Input` + `"input"` permission). Legacy scanner transfer references need final migration.
 - Extended display capture currently relies on `ffmpeg.exe` (`h264_nvenc` → `h264_qsv` → `h264_mf` → `libx264`) for low-latency encoding; end-user installers should bundle or guide ffmpeg acquisition, or migrate to direct Windows Graphics Capture + Media Foundation MFT in-process.

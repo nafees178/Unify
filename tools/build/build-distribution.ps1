@@ -78,5 +78,7 @@ try {
     }
 } finally {
     Pop-Location
-    if (Test-Path -LiteralPath $stage) { Write-Host "Temporary distribution staging: $stage" }
+    if (Test-Path -LiteralPath $stage) {
+        Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
