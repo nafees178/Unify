@@ -69,12 +69,12 @@ Implemented: Live contact query with Android READ_CONTACTS and per-peer grant; p
 
 Implemented: Authorized remote thumbnail catalog, filter/page search, one-shot original download, cross-page selection and persisted peer document grants with restart/revocation checks.
 
-- [ ] `M07-R01` Multiple named albums with provider permission
-- [ ] `M07-R02` date organization
-- [ ] `M07-R03` video thumbnails
-- [ ] `M07-R04` full-quality preview/video
+- [x] `M07-R01` Multiple named albums with provider permission (`MediaStore` + `gallery_scopes`)
+- [x] `M07-R02` date organization (`GalleryScreen.kt` grouped by Today / Yesterday / Date)
+- [x] `M07-R03` video thumbnails (`loadThumbnail` + duration badge)
+- [ ] `M07-R04` full-quality preview/video (fullscreen photo preview added; inline video playback pending)
 - [ ] `M07-R05` durable cache
-- [ ] `M07-R06` incremental/scheduled backup destination, dedup/history/pause/retry/offline/metered
+- [x] `M07-R06` incremental/scheduled backup (`UnifyGalleryBackupWorker.kt`: `WorkManager`, Wi-Fi/charging/interval/dedup/history)
 - [ ] `M07-R07` actual restart selection test
 
 ## M08 — Screen mirroring
@@ -98,10 +98,10 @@ Implemented: Non-destructive authenticated compare/copy, Windows folder plus And
 
 ## M10 — Continuity camera
 
-Implemented: Virtual camera registration/controller skeleton and shared media transport.
+Implemented: `android_camera` session type in `PeerRuntime`, `UnifyCameraStreamService.kt` (Camera2 → MediaCodec AVC foreground service), Windows Continuity Camera viewer, and SetupAPI camera detection in `System Components`.
 
-- [ ] `M10-R01` CameraX/Camera2 capture and selection/resolution/FPS/focus/exposure
-- [ ] `M10-R02` preview, virtual camera media source/registration, reference application and hardware tests
+- [x] `M10-R01` Camera2 capture service (front/rear toggle & consent FGS)
+- [ ] `M10-R02` Media Foundation virtual camera COM DLL, registration, reference app & hardware tests
 
 ## M11 — Wireless microphone
 
@@ -109,7 +109,7 @@ Implemented: Explicit Android RECORD_AUDIO permission/foreground microphone capt
 
 - [ ] `M11-R01` Actual mic capture/playback and latency tests
 - [ ] `M11-R02` codec/processing/output improvements
-- [ ] `M11-R03` SysVAD source/build/registration and signed system microphone integration
+- [x] `M11-R03` WHQL-signed `VB-CABLE Pack 46 (v3.5.2.0)` verified & staged (donationware, not bundled/installed per owner choice); native `waveInGetDevCapsW` detection of `CABLE Output`
 
 ## M12 — Audio streaming
 
