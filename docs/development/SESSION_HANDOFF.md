@@ -1,5 +1,11 @@
 # Unify — Session Handoff
 
+## Latest checkpoint (`f216fde` + `806b52b` + follow-up)
+
+- Fixed Extended Display `ERROR_CODE_UNSUPPORTED` (`offer_extended_display`: Windows `source` -> Android `viewer`), exposed all 12 `NATIVE_FEATURES` grants on both platforms, added Android **Permissions setup** wizard + actionable notification/dialog deep links (`singleTop`, `onNewIntent`, `ACTION_DECLINE_MEDIA`), tuned screen mirroring latency + `View only`/`Interactive control`, fixed silent `"Sent 0 files"` errors, added exportable **redacted diagnostics report** on Windows & Android, and added active-sessions Stop controls to Windows `RequestCenterDrawer.tsx`.
+- Verified `extended_display_offer_registers_android_viewer_and_all_12_grants_work`, extracted Windows 30s stability smoke (`35.5–35.6 MB` RAM, `0.17–0.28s` CPU, `NotResponding=0`, `ForbiddenChildren=0`, `FfmpegProbes=0`, `Orphans=0`), and Android API 37 emulator smoke (`f216-home.png`, `f216-permissions-wizard.png`, 0 crashes).
+- Remaining open work: physical 3-device LAN acceptance, optional owner-approved drivers (`VB-CABLE Pack 46`, `ViGEmBus 1.22.0`), MF COM virtual webcam DLL, Opus/`str0m` realtime media evaluation, persistent transfer resume / folder-sync watchers / WASM plugin sandbox.
+
 ## Functional repair checkpoint (b2890a1)
 
 - Clean starting checkout: `main` at `7a82631`. Previous QR work renders a QR image; no camera pairing scanner was found.

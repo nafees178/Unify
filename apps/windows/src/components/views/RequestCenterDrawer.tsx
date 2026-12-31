@@ -30,6 +30,9 @@ export function RequestCenterDrawer({
   const mediaRequests = (runtime?.media_sessions ?? []).filter(
     s => s.direction === "source" && s.state === "pending",
   );
+  const activeSessions = (runtime?.media_sessions ?? []).filter(
+    s => s.state === "active" || (s.direction === "viewer" && s.state === "pending"),
+  );
   const total = pairings.length + handoffs.length + mediaRequests.length;
 
   return (
@@ -47,7 +50,7 @@ export function RequestCenterDrawer({
           </button>
         </div>
 
-        {total === 0 ? (
+        {total === 0 && activeSessions.length === 0 ? (
           <EmptyState
             icon={<ShieldCheck size={28} strokeWidth={1.5} />}
             title="No pending requests"
@@ -55,6 +58,34 @@ export function RequestCenterDrawer({
           />
         ) : (
           <div className="list-stack">
+            {activeSessions.length > 0 && (
+              <>
+                <div className="nav-section-label" style={{ paddingLeft: 0 }}>Active sessions ({activeSessions.length})</div>
+                {activeSessions.map(s => (
+                  <div key={s.session_id} className="card card-compact" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                    <div>
+                      <div style={{ fontWeight: 600, fontSize: 13.5 }}>
+                        {s.kind === "windows_display"
+                          ? "Extended display"
+                          : s.kind === "android_mirror"
+                            ? "Screen mirroring"
+                            : s.kind === "android_camera"
+                              ? "Continuity camera"
+                              : s.kind === "wireless_mic"
+                                ? "Wireless microphone"
+                                : "Audio streaming"}
+                      </div>
+                      <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                        {s.state === "active" ? `Live · ${s.frames} frames` : "Waiting for remote approval…"}
+                      </div>
+                    </div>
+                    <button type="button" className="btn btn-danger btn-sm" onClick={() => onStopMedia(s.session_id)}>
+                      Stop
+                    </button>
+                  </div>
+                ))}
+              </>
+            )}
             {pairings.map(req => (
               <div key={req.request_id} className="card card-compact" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                 <div style={{ fontWeight: 600, fontSize: 14 }}>

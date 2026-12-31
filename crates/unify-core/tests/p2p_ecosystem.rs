@@ -548,3 +548,90 @@ async fn persistent_peer_reconnects_after_restart_and_endpoint_change() {
     tablet2.stop().await;
     let _ = fs::remove_dir_all(&base);
 }
+
+#[tokio::test]
+async fn extended_display_offer_registers_android_viewer_and_all_12_grants_work() {
+    let base = std::env::temp_dir().join(format!("unify-extdisp-{}", uuid::Uuid::new_v4()));
+    let pc_dir = base.join("pc");
+    let tab_dir = base.join("tab");
+    fs::create_dir_all(&pc_dir).unwrap();
+    fs::create_dir_all(&tab_dir).unwrap();
+
+    let pc = PeerRuntime::open(&pc_dir.join("unify.db"), "Synthetic PC", "windows", pc_dir.join("rx")).unwrap();
+    let tablet = PeerRuntime::open(&tab_dir.join("unify.db"), "Synthetic Tablet", "tablet", tab_dir.join("rx")).unwrap();
+    let _pc_port = pc.start("127.0.0.1:0").await.unwrap();
+    let tab_port = tablet.start("127.0.0.1:0").await.unwrap();
+
+    let (pc_req, pc_handle) = pc.request_pairing(format!("127.0.0.1:{tab_port}")).await.unwrap();
+    let tab_in = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Some(p) = tablet
+                .snapshot()
+                .pending_pairings
+                .into_iter()
+                .find(|p| matches!(p.direction, unify_core::peer_runtime::PairingDirection::Incoming))
+            {
+                break p;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    }).await.unwrap();
+    pc.accept_pairing(&pc_req.request_id).unwrap();
+    tablet.accept_pairing(&tab_in.request_id).unwrap();
+    let tab_id = pc_handle.await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if pc.snapshot().trusted_peers.iter().any(|p| p.peer_id == tab_id.to_hex() && p.online) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.unwrap();
+
+    // All 12 exact NATIVE_FEATURES grants must persist and revoke cleanly.
+    let features = [
+        "ring", "clipboard", "handoff", "media", "notifications", "files",
+        "health", "health_share", "gallery", "contacts", "communications", "input",
+    ];
+    for feat in features {
+        pc.set_native_permission(tab_id, feat, true).unwrap();
+    }
+    let view = pc.snapshot().trusted_peers.into_iter().find(|p| p.peer_id == tab_id.to_hex()).unwrap();
+    assert_eq!(view.allowed_native_actions.len(), 12);
+    pc.set_native_permission(tab_id, "input", false).unwrap();
+    let view_after = pc.snapshot().trusted_peers.into_iter().find(|p| p.peer_id == tab_id.to_hex()).unwrap();
+    assert!(!view_after.allowed_native_actions.iter().any(|f| f == "input"));
+
+    let err_msg = PeerRuntime::classify_error(&unify_types::UnifyError::PermissionRequired("input".into()));
+    assert!(err_msg.contains("Device Details") && err_msg.contains("input"));
+
+    // Extended display push offer: Windows (source) -> Android tablet (viewer).
+    let disp_id = pc.offer_extended_display(tab_id, 1920, 1080, 60, 6000).await.unwrap();
+    let tab_disp = tablet
+        .snapshot()
+        .media_sessions
+        .into_iter()
+        .find(|s| s.session_id == disp_id)
+        .expect("tablet must register windows_display as viewer without ERROR_CODE_UNSUPPORTED");
+    assert_eq!(tab_disp.kind, "windows_display");
+    assert_eq!(tab_disp.direction, "viewer");
+    assert_eq!(tab_disp.state, "pending");
+
+    pc.start_screen_source(&disp_id, 1920, 1080).await.unwrap();
+    pc.send_screen_packet(&disp_id, 0, 1000, true, vec![0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1f]).await.unwrap();
+    let pkts = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if tablet.snapshot().media_sessions.iter().any(|s| s.session_id == disp_id && s.frames >= 1) {
+                break tablet.take_screen_packets(&disp_id);
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    }).await.unwrap();
+    assert_eq!(pkts.len(), 1);
+    assert!(pkts[0].key_frame);
+
+    pc.stop_media_session(&disp_id);
+    pc.stop().await;
+    tablet.stop().await;
+    let _ = fs::remove_dir_all(&base);
+}

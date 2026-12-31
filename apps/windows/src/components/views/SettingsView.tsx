@@ -82,6 +82,63 @@ export function SettingsView({
   const [compBusy, setCompBusy] = useState<string | null>(null);
   const [compMsg, setCompMsg] = useState("");
   const [compErr, setCompErr] = useState("");
+  const [diagMsg, setDiagMsg] = useState("");
+
+  function buildRedactedReport(): string {
+    return JSON.stringify(
+      {
+        exported_at: new Date().toISOString(),
+        runtime: {
+          running: runtime?.running ?? false,
+          mode: runtime?.mode ?? "unknown",
+          local_port: runtime?.local_port ?? null,
+          local_short_id: runtime?.local_short_id ?? status?.peer_id_short ?? null,
+          clipboard_paused: runtime?.clipboard_paused ?? false,
+          last_error: runtime?.last_error ?? null,
+        },
+        security: {
+          dpapi_available: securityStatus?.dpapi_available ?? null,
+          tls_resumption_disabled: securityStatus?.tls_resumption_disabled ?? true,
+        },
+        interfaces_count: localIps.length,
+        components: items.map(c => ({
+          id: c.id,
+          installed: c.installed,
+          ready: c.ready,
+          version: c.version,
+          signature: c.signature,
+          status: c.status,
+        })),
+        video_encoder: systemComponents?.video_encoder ?? null,
+        trusted_peers: (runtime?.trusted_peers ?? []).map(p => ({
+          device_type: p.device_type,
+          online: p.online,
+          rtt_ms: p.rtt_ms ?? null,
+          allowed_native_actions: p.allowed_native_actions,
+        })),
+        media_sessions: (runtime?.media_sessions ?? []).map(s => ({
+          kind: s.kind,
+          direction: s.direction,
+          state: s.state,
+          width: s.width,
+          height: s.height,
+          fps: s.fps,
+          frames: s.frames,
+          dropped_frames: s.dropped_frames,
+          bytes_received: s.bytes_received,
+          error: s.error ?? null,
+        })),
+        recent_audit: auditEvents.slice(0, 30).map(e => ({
+          module_id: e.module_id,
+          action_code: e.action_code,
+          outcome: e.outcome,
+          created_at_ms: e.created_at_ms,
+        })),
+      },
+      null,
+      2,
+    );
+  }
 
   const items: ComponentInfo[] = systemComponents?.components ?? [
     {
@@ -363,7 +420,41 @@ export function SettingsView({
 
         {cat === "diagnostics" && (
           <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-            <h2 className="section-heading">Advanced Diagnostics</h2>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+              <h2 className="section-heading">Advanced Diagnostics</h2>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    const text = buildRedactedReport();
+                    void navigator.clipboard.writeText(text).then(
+                      () => setDiagMsg("Copied redacted diagnostics report to clipboard."),
+                      () => setDiagMsg("Clipboard unavailable; use Save JSON instead."),
+                    );
+                  }}
+                >
+                  Copy redacted report
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() => {
+                    const blob = new Blob([buildRedactedReport()], { type: "application/json" });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = `unify-diagnostics-${Date.now()}.json`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                    setDiagMsg("Saved redacted diagnostics JSON.");
+                  }}
+                >
+                  Save JSON
+                </button>
+              </div>
+            </div>
+            {diagMsg && <div className="alert ok" role="status">{diagMsg}</div>}
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: 10 }}>
               <div className="card card-compact">
                 <div className="row-subtitle">Runtime</div>
