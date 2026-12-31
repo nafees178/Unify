@@ -13,7 +13,7 @@ object UnifyDocuments {
     fun stageDocument(resolver: ContentResolver, uri: Uri, file: File) {
         resolver.openInputStream(uri)?.use { input ->
             file.outputStream().use { output ->
-                val buffer = ByteArray(64 * 1024)
+                val buffer = ByteArray(512 * 1024)
                 var total = 0L
                 while (true) {
                     val count = input.read(buffer)

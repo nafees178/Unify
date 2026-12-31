@@ -9,6 +9,7 @@ mod proximity_automation;
 mod remote_input;
 mod system_components;
 mod virtual_display;
+mod win_toast;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -1287,6 +1288,9 @@ fn main() {
     )));
     let components = system_components::SystemComponentsService::default();
     components.trigger_refresh(false);
+    // Register user-scoped Start Menu AUMID shortcut so native Windows 11 toast banners
+    // and Action Center notifications work even when running the portable ZIP.
+    let _ = win_toast::ensure_toast_shortcut();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())

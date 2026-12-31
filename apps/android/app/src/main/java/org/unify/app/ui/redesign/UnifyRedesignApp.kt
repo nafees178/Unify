@@ -1246,7 +1246,20 @@ fun UnifyRedesignApp(
                                         val pid = target!!.optString("peer_id")
                                         scope.launch(Dispatchers.IO) {
                                             val res = UnifyCoreBridge.nativeRequestExtendedDisplay(pid, 1920, 1080, 60, 6000)
-                                            withContext(Dispatchers.Main) { notify(if (res.startsWith("error:")) res else "Requested extended display") }
+                                            withContext(Dispatchers.Main) {
+                                                if (res.startsWith("error:")) {
+                                                    notify(res.removePrefix("error:"))
+                                                } else {
+                                                    notify("Requested extended display — click Allow & extend in PC Requests (Bell).")
+                                                    openDisplayViewer(
+                                                        JSONObject()
+                                                            .put("session_id", res)
+                                                            .put("peer_id", pid)
+                                                            .put("width", 1920)
+                                                            .put("height", 1080),
+                                                    )
+                                                }
+                                            }
                                         }
                                     }, modifier = Modifier.fillMaxWidth()) { Text("Request extended display") }
                                 }

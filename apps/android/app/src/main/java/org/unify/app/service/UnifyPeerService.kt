@@ -612,6 +612,30 @@ class UnifyPeerService : Service() {
         notifiedForwarded = ids
     }
 
+    private fun exportToPublicDownloads(sourcePath: String, displayName: String): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        val src = File(sourcePath)
+        if (!src.isFile) return false
+        return runCatching {
+            val mime = android.webkit.MimeTypeMap.getSingleton()
+                .getMimeTypeFromExtension(src.extension.lowercase()) ?: "application/octet-stream"
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Downloads.DISPLAY_NAME, displayName)
+                put(android.provider.MediaStore.Downloads.MIME_TYPE, mime)
+                put(android.provider.MediaStore.Downloads.RELATIVE_PATH, "${android.os.Environment.DIRECTORY_DOWNLOADS}/Unify")
+                put(android.provider.MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return false
+            contentResolver.openOutputStream(uri)?.use { out ->
+                src.inputStream().use { inp -> inp.copyTo(out, 256 * 1024) }
+            }
+            values.clear()
+            values.put(android.provider.MediaStore.Downloads.IS_PENDING, 0)
+            contentResolver.update(uri, values, null, null)
+            true
+        }.getOrDefault(false)
+    }
+
     @Synchronized
     private fun updateReceivedFileNotification(snapshot: JSONObject) {
         val transfers = snapshot.optJSONArray("transfers") ?: return
@@ -620,11 +644,26 @@ class UnifyPeerService : Service() {
         val ids = completed.map { it.optString("transfer_id") }.toSet()
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         if (ids.isEmpty() || ids == notifiedFiles || !manager.areNotificationsEnabled()) return
+        val newItems = completed.filter { it.optString("transfer_id") !in notifiedFiles }
+        var exportedCount = 0
+        for (item in newItems) {
+            val savedPath = item.optString("saved_path")
+            val name = item.optString("file_name").ifBlank { "file" }
+            if (savedPath.isNotBlank() && exportToPublicDownloads(savedPath, name)) {
+                exportedCount++
+            }
+        }
+        val latestName = newItems.firstOrNull()?.optString("file_name")?.takeIf { it.isNotBlank() } ?: "file(s)"
+        val body = if (exportedCount > 0) {
+            "Saved $latestName to Downloads/Unify/"
+        } else {
+            "Open Unify Files to view $latestName"
+        }
         val open = PendingIntent.getActivity(this, 4204, Intent(this, MainActivity::class.java).putExtra("show_transfers", true), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val notification = Notification.Builder(this, "unify_files")
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
-            .setContentTitle("File received")
-            .setContentText("Open Unify Files to view received file(s)")
+            .setContentTitle(if (newItems.size > 1) "${newItems.size} files received" else "File received")
+            .setContentText(body)
             .setContentIntent(open).setAutoCancel(true).build()
         manager.notify(4204, notification)
         notifiedFiles = ids

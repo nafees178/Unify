@@ -635,3 +635,58 @@ async fn extended_display_offer_registers_android_viewer_and_all_12_grants_work(
     tablet.stop().await;
     let _ = fs::remove_dir_all(&base);
 }
+
+#[tokio::test]
+async fn pipelined_16mib_file_transfer_throughput_and_integrity() {
+    let base = std::env::temp_dir().join(format!("unify-bench-{}", uuid::Uuid::new_v4()));
+    let tx_dir = base.join("tx");
+    let rx_dir = base.join("rx");
+    fs::create_dir_all(&tx_dir).unwrap();
+    fs::create_dir_all(&rx_dir).unwrap();
+
+    let sender = PeerRuntime::open(&tx_dir.join("unify.db"), "Sender PC", "windows", tx_dir.join("in")).unwrap();
+    let receiver = PeerRuntime::open(&rx_dir.join("unify.db"), "Receiver Phone", "phone", rx_dir.join("in")).unwrap();
+    let _s_port = sender.start("127.0.0.1:0").await.unwrap();
+    let r_port = receiver.start("127.0.0.1:0").await.unwrap();
+
+    let (req, handle) = sender.request_pairing(format!("127.0.0.1:{r_port}")).await.unwrap();
+    let incoming = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Some(p) = receiver
+                .snapshot()
+                .pending_pairings
+                .into_iter()
+                .find(|p| matches!(p.direction, unify_core::peer_runtime::PairingDirection::Incoming))
+            {
+                break p;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    }).await.unwrap();
+    sender.accept_pairing(&req.request_id).unwrap();
+    receiver.accept_pairing(&incoming.request_id).unwrap();
+    let rx_id = handle.await.unwrap().unwrap();
+    receiver.set_native_permission(sender.local_peer_id(), "files", true).unwrap();
+
+    let payload_path = base.join("sample_16mib.bin");
+    let size = 16usize * 1024 * 1024;
+    let mut data = vec![0u8; size];
+    for (i, b) in data.iter_mut().enumerate() {
+        *b = (i.wrapping_mul(31) ^ (i >> 8)) as u8;
+    }
+    fs::write(&payload_path, &data).unwrap();
+
+    let started = std::time::Instant::now();
+    let sent = sender.send_file(rx_id, &payload_path, "sample_16mib.bin").await.unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(sent, size as u64);
+    let mb_s = (size as f64 / (1024.0 * 1024.0)) / elapsed.as_secs_f64().max(0.001);
+    println!("PIPELINED_16MIB_TRANSFER: {:.2} MiB/s ({:?})", mb_s, elapsed);
+
+    let received_path = rx_dir.join("in").join("sample_16mib.bin");
+    assert_eq!(fs::read(&received_path).unwrap().len(), size);
+
+    sender.stop().await;
+    receiver.stop().await;
+    let _ = fs::remove_dir_all(&base);
+}

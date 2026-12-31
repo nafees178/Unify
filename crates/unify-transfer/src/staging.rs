@@ -9,6 +9,7 @@ use crate::{chunk_count, resolve_destination, verify_chunk, CollisionPolicy};
 /// Disk-backed staged file writer supporting durable chunk resume and verified atomic commit (M01-T03).
 pub struct StagedFileWriter {
     temp_path: PathBuf,
+    file: fs::File,
     total_bytes: u64,
     chunk_size: usize,
     written_chunks: Vec<bool>,
@@ -45,6 +46,7 @@ impl StagedFileWriter {
 
         Ok(Self {
             temp_path,
+            file,
             total_bytes,
             chunk_size,
             written_chunks: vec![false; count],
@@ -69,16 +71,14 @@ impl StagedFileWriter {
         if offset != expected_offset || data.len() as u64 != expected_len || expected_idx >= self.written_chunks.len() {
             return Err(UnifyError::InvalidArgument("chunk index/offset mismatch".into()));
         }
-        let mut file = OpenOptions::new()
-            .write(true)
-            .open(&self.temp_path)
-            .map_err(|e| UnifyError::TransientIo(format!("open temp for chunk failed: {e}")))?;
-        file.seek(SeekFrom::Start(offset))
+        // Reuse the single open handle and flush once inside verify_staged() before atomic
+        // rename commit (avoids 1 open + 1 fsync barrier per chunk — huge NTFS/UFS speedup).
+        self.file
+            .seek(SeekFrom::Start(offset))
             .map_err(|e| UnifyError::TransientIo(format!("seek failed: {e}")))?;
-        file.write_all(data)
+        self.file
+            .write_all(data)
             .map_err(|e| UnifyError::TransientIo(format!("write chunk failed: {e}")))?;
-        file.sync_data()
-            .map_err(|e| UnifyError::TransientIo(format!("sync_data failed: {e}")))?;
         if !self.written_chunks[expected_idx] { self.durable_bytes += data.len() as u64; }
         self.written_chunks[expected_idx] = true;
         Ok(())
@@ -123,13 +123,17 @@ impl StagedFileWriter {
         if !self.missing_chunks().is_empty() {
             return Err(UnifyError::IntegrityFailed("cannot commit with missing chunks".into()));
         }
+        self.file
+            .sync_data()
+            .map_err(|e| UnifyError::TransientIo(format!("sync_data before verify failed: {e}")))?;
+        drop(self.file);
 
         let mut file = OpenOptions::new()
             .read(true)
             .open(&self.temp_path)
             .map_err(|e| UnifyError::TransientIo(format!("open temp for verify failed: {e}")))?;
         let mut hasher = Sha256::new();
-        let mut buf = [0u8; 64 * 1024];
+        let mut buf = vec![0u8; 512 * 1024];
         loop {
             let n = file
                 .read(&mut buf)

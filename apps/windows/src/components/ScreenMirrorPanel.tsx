@@ -280,17 +280,44 @@ export function ScreenMirrorPanel({ peers, sessions, request, packets, stop, sen
           style={{ display: rendered ? "block" : "none", width: "100%", maxHeight: "62vh", objectFit: "contain", cursor: interactive && !isCamera ? "pointer" : "default", touchAction: "none" }}
           onPointerDown={e => {
             if (!interactive || isCamera || !sendInput || !canvas.current || !selected?.online) return;
-            const rect = canvas.current.getBoundingClientRect();
-            const nx = Math.round(((e.clientX - rect.left) / rect.width) * 1000);
-            const ny = Math.round(((e.clientY - rect.top) / rect.height) * 1000);
+            const c = canvas.current;
+            const rect = c.getBoundingClientRect();
+            const videoAspect = c.width / Math.max(1, c.height);
+            const boxAspect = rect.width / Math.max(1, rect.height);
+            let drawW = rect.width, drawH = rect.height, offsetX = 0, offsetY = 0;
+            if (boxAspect > videoAspect) {
+              drawW = rect.height * videoAspect;
+              offsetX = (rect.width - drawW) / 2;
+            } else {
+              drawH = rect.width / videoAspect;
+              offsetY = (rect.height - drawH) / 2;
+            }
+            const lx = e.clientX - rect.left - offsetX;
+            const ly = e.clientY - rect.top - offsetY;
+            if (lx < 0 || ly < 0 || lx > drawW || ly > drawH) return; // clicked black letterbox bar
+            const nx = Math.round((lx / drawW) * 1000);
+            const ny = Math.round((ly / drawH) * 1000);
             dragStartRef.current = { nx, ny };
-            (e.currentTarget as HTMLCanvasElement).setPointerCapture(e.pointerId);
+            c.setPointerCapture(e.pointerId);
           }}
           onPointerUp={e => {
             if (!interactive || isCamera || !sendInput || !canvas.current || !selected?.online || !dragStartRef.current) return;
-            const rect = canvas.current.getBoundingClientRect();
-            const nx = Math.round(((e.clientX - rect.left) / rect.width) * 1000);
-            const ny = Math.round(((e.clientY - rect.top) / rect.height) * 1000);
+            const c = canvas.current;
+            const rect = c.getBoundingClientRect();
+            const videoAspect = c.width / Math.max(1, c.height);
+            const boxAspect = rect.width / Math.max(1, rect.height);
+            let drawW = rect.width, drawH = rect.height, offsetX = 0, offsetY = 0;
+            if (boxAspect > videoAspect) {
+              drawW = rect.height * videoAspect;
+              offsetX = (rect.width - drawW) / 2;
+            } else {
+              drawH = rect.width / videoAspect;
+              offsetY = (rect.height - drawH) / 2;
+            }
+            const lx = Math.max(0, Math.min(drawW, e.clientX - rect.left - offsetX));
+            const ly = Math.max(0, Math.min(drawH, e.clientY - rect.top - offsetY));
+            const nx = Math.round((lx / drawW) * 1000);
+            const ny = Math.round((ly / drawH) * 1000);
             const start = dragStartRef.current;
             dragStartRef.current = null;
             const dist = Math.hypot(nx - start.nx, ny - start.ny);

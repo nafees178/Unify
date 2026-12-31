@@ -29,4 +29,4 @@ unify-sync = { path = "../../../crates/unify-sync" }
 unify-types = { path = "../../../crates/unify-types" }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "=0.62.2", features = ["Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_Foundation"] }
+windows = { version = "=0.62.2", features = ["Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_Foundation", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem"] }

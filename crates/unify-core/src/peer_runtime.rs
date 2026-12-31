@@ -253,7 +253,7 @@ pub enum NativeAction {
 
 const NATIVE_FEATURES: &[&str] = &["ring", "clipboard", "handoff", "media", "notifications", "files", "health", "health_share", "gallery", "contacts", "communications", "input"];
 
-const GALLERY_MAX_ITEMS: usize = 500;
+const GALLERY_MAX_ITEMS: usize = 2000;
 const GALLERY_PAGE_SIZE: usize = 32;
 const GALLERY_MAX_ORIGINAL_BYTES: u64 = 512 * 1024 * 1024;
 const GALLERY_DOWNLOAD_TTL_MS: i64 = 5 * 60 * 1000;
@@ -2874,7 +2874,12 @@ impl PeerRuntime {
         let safe_name = sanitize_relative_path(display_name)?
             .to_string_lossy()
             .into_owned();
-        const CHUNK: usize = unify_transfer::DEFAULT_CHUNK_SIZE;
+        // High-throughput pipelined chunk transfer (modeled on LocalSend / Syncthing):
+        // 512 KiB chunks (fits safely inside 1 MiB MAX_FRAME_BYTES with protobuf framing)
+        // with a sliding window of 8 in-flight chunks to saturate LAN/Wi-Fi instead of
+        // stalling on stop-and-wait RTT per chunk. 100% wire-compatible with existing receivers.
+        const CHUNK: usize = 512 * 1024;
+        const PIPELINE_WINDOW: usize = 8;
         let mut file = tokio::fs::File::open(file_path).await
             .map_err(|e| UnifyError::TransientIo(format!("open file failed: {e}")))?;
         let total = file.metadata().await.map_err(|e| UnifyError::TransientIo(format!("file metadata failed: {e}")))?.len();
@@ -2923,7 +2928,9 @@ impl PeerRuntime {
         write_envelope(&mut tls, &offer, MAX_FRAME_BYTES).await?;
         Self::read_operation_result(&mut tls, &mut buf, &offer).await?;
 
-        for idx in 0..unify_transfer::chunk_count(total, CHUNK)? {
+        let mut inflight: std::collections::VecDeque<(v1::Envelope, u64)> = std::collections::VecDeque::with_capacity(PIPELINE_WINDOW);
+        let total_chunks = unify_transfer::chunk_count(total, CHUNK)?;
+        for idx in 0..total_chunks {
             if let Some((_, item)) = &gallery { self.ensure_gallery_shared(peer_id, item)?; }
             let offset = u64::from(idx) * CHUNK as u64;
             let length = (total - offset).min(CHUNK as u64) as usize;
@@ -2951,9 +2958,23 @@ impl PeerRuntime {
                 ..Default::default()
             };
             write_envelope(&mut tls, &chunk, MAX_FRAME_BYTES).await?;
-            Self::read_operation_result(&mut tls, &mut buf, &chunk).await?;
             let committed = offset + length as u64;
-            if committed == total || committed % (1024 * 1024) == 0 { self.inner.lock().unwrap().db.update_file_transfer(&transfer_id, Some(committed), "transferring", None)?; }
+            inflight.push_back((chunk, committed));
+            if inflight.len() >= PIPELINE_WINDOW {
+                if let Some((sent_env, done_bytes)) = inflight.pop_front() {
+                    Self::read_operation_result(&mut tls, &mut buf, &sent_env).await?;
+                    if done_bytes == total || done_bytes % (2 * 1024 * 1024) == 0 {
+                        self.inner.lock().unwrap().db.update_file_transfer(&transfer_id, Some(done_bytes), "transferring", None)?;
+                    }
+                }
+            }
+        }
+        // Drain remaining in-flight chunk ACKs before sending TransferCommit.
+        while let Some((sent_env, done_bytes)) = inflight.pop_front() {
+            Self::read_operation_result(&mut tls, &mut buf, &sent_env).await?;
+            if done_bytes == total || done_bytes % (2 * 1024 * 1024) == 0 {
+                self.inner.lock().unwrap().db.update_file_transfer(&transfer_id, Some(done_bytes), "transferring", None)?;
+            }
         }
         if let Some((_, item)) = &gallery { self.ensure_gallery_shared(peer_id, item)?; }
         let commit = v1::Envelope {

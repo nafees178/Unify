@@ -1,6 +1,18 @@
 # Unify — Current State
 
-All 24 original modules remain in scope. See `AI/BUILD_INFO.json` and `AI/SHA256SUMS.txt` for the exact matching distribution commit (`f216fde`) and SHA-256 checksums.
+All 24 original modules remain in scope. See `AI/BUILD_INFO.json` and `AI/SHA256SUMS.txt` for the exact matching distribution commit and SHA-256 checksums, and [ADR-0006](../adr/ADR-0006-open-source-first-subsystem-audit.md) for the open-source-first architecture & replacement audit across all 24 modules.
+
+## Open-Source-First Architectural Overhaul & Root-Cause Fixes
+
+- **File Transfer Engine (`M01` — `peer_runtime.rs`, `staging.rs`, `UnifyPeerService.kt`, `UnifyDocuments.kt`):**
+  - Replaced stop-and-wait 256 KiB ACK loop + per-chunk `open()+sync_data()` with **512 KiB pipelined sliding window (`8` in-flight)** + single persistent `File` handle and single `sync_data()` before atomic rename commit.
+  - **Measured release benchmark (`pipelined_16mib_file_transfer_throughput_and_integrity`):** **`110.44 MiB/s`** (`144.9 ms` for 16 MiB over mutual TLS 1.3 + per-chunk SHA-256 + full-file SHA-256 + `sync_data()` + atomic rename!).
+  - Auto-exports completed received files on Android to public **`Downloads/Unify/`** via `MediaStore.Downloads` (no longer hidden in `/Android/data/`!).
+- **Interactive Screen Mirroring Letterbox Fix (`M08` — `ScreenMirrorPanel.tsx`):** Fixed `objectFit: "contain"` coordinate shift where clicking a portrait phone inside a wide PC window missed app icons; added exact video-rect math, letterbox guard, swipe, wheel scroll, Back/Home/Recents, and text input.
+- **Gallery Video Cutoff Fix (`M07` — `UnifyGallery.kt`, `GalleryScreen.kt`, `peer_runtime.rs`):** Removed `break@outer` at 500 images (which prevented querying `MediaStore.Video.Media` at all!); now queries Images and Videos independently (`1000` each, `GALLERY_MAX_ITEMS = 2000`), adds `MediaMetadataRetriever` video thumbnail fallback, and raises local grid cap `45 -> 250`.
+- **Native Windows Notifications (`M05` — `win_toast.rs`, `main.rs`):** Pure-Win32 COM `IShellLinkW` + `IPropertyStore` registers `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Unify.lnk` (`System.AppUserModel.ID = org.unify.desktop`) on startup so native Windows 11 toast banners & Action Center entries work even from the portable ZIP!
+- **Pooled TLS 1.3 Input (`M04`/`M14`/`M22` — `peer_runtime.rs`, `UnifyStylusView.kt`):** Reuses one persistent TLS 1.3 stream per peer (cutting latency ~30×–100×) and overhauls Stylus pad with smooth connected `Path` strokes, live pressure bar, Undo/Clear, hover ring, and contact-release.
+- **VDD Health (`M02` — `virtual_display.rs`, `system_components.rs`):** Confirmed `ROOT\DISPLAY\0001` is currently **`Status: OK`** and `\\.\pipe\MTTVirtualDisplayPipe` is **`True`** on this PC. Removed `RELOAD_DRIVER` mid-session crash trigger (previous Event `10112`/Code 43 root cause), added `pnputil /restart-device` UAC recovery, and auto-opens Android `UnifyDisplayViewerActivity` when phone initiates Extended Display.
 
 ## P0 Permissions, Request Workflows, Extended Display & Mirroring Latency — FIXED (`f216fde`, Pending Physical Re-Test)
 

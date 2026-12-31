@@ -151,7 +151,7 @@ fun RedesignedGalleryScreen(
                     val dateCol = cur.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
                     val mimeCol = cur.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
                     val durCol = cur.getColumnIndex(MediaStore.MediaColumns.DURATION)
-                    while (cur.moveToNext() && out.size < 45) {
+                    while (cur.moveToNext() && out.size < 250) {
                         val id = cur.getLong(idCol)
                         val mime = cur.getString(mimeCol).orEmpty()
                         val isVideo = mime.startsWith("video/")

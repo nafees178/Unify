@@ -210,7 +210,11 @@ object UnifyGallery {
             MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
         )
         val sortOrder = "${MediaStore.MediaColumns.DATE_ADDED} DESC"
-        outer@ for ((collection, fallbackMimePrefix) in collections) {
+        // Query BOTH Images and Videos independently so a large photo library
+        // never crowds out videos (previously broke out of outer loop at 500 images!).
+        val perTypeCap = 1000
+        for ((collection, fallbackMimePrefix) in collections) {
+            var countForType = 0
             runCatching {
                 resolver.query(collection, projection, null, null, sortOrder)?.use { cursor ->
                     val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
@@ -219,11 +223,11 @@ object UnifyGallery {
                     val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
                     val dateCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED)
                     val bucketCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
-                    while (cursor.moveToNext()) {
-                        if (sources.size >= 500) break
+                    while (cursor.moveToNext() && countForType < perTypeCap && sources.size < 2000) {
                         val bucket = (if (bucketCol >= 0) cursor.getString(bucketCol) else null)?.trim().orEmpty()
                         val albumName = if (bucket.isNotEmpty()) bucket else "Other"
                         if (selectedAlbums != null && albumName !in selectedAlbums) continue
+                        countForType++
                         val mediaId = cursor.getLong(idCol)
                         val contentUri = ContentUris.withAppendedId(collection, mediaId)
                         val mime = (if (mimeCol >= 0) cursor.getString(mimeCol) else null) ?: "${fallbackMimePrefix}jpeg"
@@ -274,7 +278,6 @@ object UnifyGallery {
                     }
                 }
             }
-            if (sources.size >= 500) break@outer
         }
         require(sources.isNotEmpty()) { "No accessible photos or videos matched this selection" }
         val grant = UnifyCoreBridge.nativeSetNativePermission(peerId, "gallery", 1)
