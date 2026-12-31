@@ -1,5 +1,21 @@
 # Test and Build Evidence
 
+## Verified Matching Distribution & Regression Gate (`f216fde`)
+- **Distribution:** `tools/build/build-distribution.ps1 -AndroidSdk D:\AndroidStudio -JavaHome C:\Users\Nafees\.jdks\jbr-17.0.14` → **PASS** (`f216fde4927cd51222d4a3aabb8878f7dd6b222a`).
+  - `AI/unify-windows-x64-portable.zip`: SHA-256 `639cc3d00b60be8b0f97e713f5502b35df108b140f6090bbd83f8e77e38d02b2` (`unify-desktop.exe`: `17,519,104` bytes).
+  - `AI/Unify-Android.apk`: SHA-256 `dc84bd3fa683d5fe0195792528944fa725524bf9153abbc6a9abd3e789627886`.
+- **Packaged Windows Stability (`smoke-windows-desktop.ps1` + 30s `smoke-windows-stability.ps1` outside repo):**
+  - **PASS** — `NotResponding=0`, `ForbiddenChildren=0`, `FfmpegProbes=0`, `Orphans=0`.
+  - Samples: `t=4s` `35.5 MB / 0.17s / 455 handles` → `t=29s` `35.5 MB / 0.28s / 457 handles`.
+- **Android Emulator Verification (`Medium_Phone_API_37.0` booted from `D:\AndroidAvd`):**
+  - `smoke-android-app.ps1`: **PASS** (`org.unify.app` foreground & alive, PID `3118`, Cold launch `4762 ms`, `logcat -b crash` clean).
+  - Rendered & visually inspected `AI/android-screenshots/`: `f216-home.png` (*Finish permission setup* banner + clean graphite/indigo layout) and `f216-permissions-wizard.png` (OS permissions checklist, *Grant missing permissions*, *Open Android Settings*, *Diagnostics*).
+- **Automated Test Suites (`f216fde`):**
+  - `cargo test --locked -p unify-core -p unify-discovery`: **10/10 passed** (`unify-core` 2 unit + `e2e_flow` 1 + `p2p_ecosystem` 2 + `unify-discovery` 5).
+  - `cargo test --locked --manifest-path apps/windows/src-tauri/Cargo.toml --bin unify-desktop`: **8/8 passed**.
+  - `pnpm --dir apps/windows build` (`tsc --noEmit && vite build`): **PASS**.
+  - Android `:app:compileDebugKotlin` & `assembleDebug`: **BUILD SUCCESSFUL**.
+
 ## Verified P0 Desktop Stability Test (Packaged `unify-desktop.exe` outside repo — `d5224d5`)
 - **Command:** `tools/test/smoke-windows-desktop.ps1` + `tools/test/smoke-windows-stability.ps1 -DurationSeconds 30` on extracted `unify-desktop.exe` (`17,490,432` bytes) from `AI/unify-windows-x64-portable.zip` (SHA-256 `796d50e0b0e549bdeed064afa239cf2d0beafa66686ec6da4138ce9b75e8a028`).
 - **Results:**

@@ -1,8 +1,18 @@
 # Unify — Current State
 
-All 24 original modules remain in scope. See `AI/BUILD_INFO.json` and `AI/SHA256SUMS.txt` for the exact matching distribution commit and SHA-256 checksums.
+All 24 original modules remain in scope. See `AI/BUILD_INFO.json` and `AI/SHA256SUMS.txt` for the exact matching distribution commit (`f216fde`) and SHA-256 checksums.
 
-## P0 Pairing, Discovery & QR Scanner Repair — FIXED (Pending Physical 3-Device LAN Verification)
+## P0 Permissions, Request Workflows, Extended Display & Mirroring Latency — FIXED (`f216fde`, Pending Physical Re-Test)
+
+- **Confirmed Root Causes Found & Fixed:**
+  1. **Extended Display `ERROR_CODE_UNSUPPORTED` (`media.rs`, `main.rs`)**: `register_media_request` previously required `desktop|laptop|windows` for incoming `windows_display` requests, rejecting Android receivers, and Windows `start_extended_display` registered itself as `viewer` instead of `source`. Added `offer_extended_display` so Windows registers as `source` and Android (`phone|tablet|android`) registers as `viewer`.
+  2. **Missing Per-Device Grants & bare `ERROR_CODE_PERMISSION_REQUIRED` (`DevicesView.tsx`, `DevicesAndDetailScreen.kt`, `peer_runtime.rs`)**: Exposed all 12 exact `NATIVE_FEATURES` (`files`, `clipboard`, `input`, `gallery`, `notifications`, `media`, `health`, `health_share`, `contacts`, `communications`, `handoff`, `ring`) on **both** Windows and Android (marking sensitive ones), added an actionable Android **Permissions Setup Wizard** (reachable from dismissible **Home** banner and **Settings → Permissions & privacy**), and clarified `PeerRuntime::classify_error`.
+  3. **Broken Android Actionable Notifications & Auto-Activation (`AndroidManifest.xml`, `UnifyPeerService.kt`, `MainActivity.kt`, `UnifyRedesignApp.kt`)**: Added `singleTop` + `onNewIntent` deep-link handling, specific notification titles + **Accept/Open** & **Decline** actions (`ACTION_DECLINE_MEDIA`) for `android_camera`, `wireless_mic`, `android_mirror`, and `windows_display`, plus a global in-app approval dialog shown on **any** tab that automatically requests OS permission/consent and launches capture/viewer services.
+  4. **Screen Mirroring Lag & View-only (`UnifyScreenCaptureService.kt`, `ScreenMirrorPanel.tsx`, `DisplayLayoutView.tsx`, `App.tsx`)**: Added low-latency `MediaCodec` hints and a bounded `ArrayBlockingQueue(4)` sender thread with delta-frame dropping; switched Windows pump to `4–10 ms`, `desynchronized: true`, backlog reset `12`, **Low Latency / Balanced / High Quality** presets, Queue readout, and **View only** (default) / **Interactive control** toggle (Android honestly returns an OS Accessibility/HID restriction notice).
+  5. **File Sharing `"Sent 0 files"` (`main.rs`, `UnifyRedesignApp.kt`, `FilesView.tsx`)**: Moved Windows picker to `spawn_blocking`, handled cancellation cleanly, surfaced exact per-file classified errors on both Windows and Android, and fixed `FilesView` error styling.
+  6. **Redacted Diagnostics & Android Disk Hygiene**: Added **Copy redacted report** in Android Advanced Diagnostics; reclaimed `23.76 GB` on `C:` and relocated AVD to `D:\AndroidAvd` (`25+ GB` free on `C:`, `50+ GB` free on `D:`).
+
+## P0 Pairing, Discovery & QR Scanner Repair — FIXED (`d5224d5`, Pending Physical 3-Device LAN Verification)
 
 - **Confirmed Root Causes Found & Fixed:**
   1. **Windows VPN/virtual IP selection & mDNS port 5353 conflict (`crates/unify-discovery/src/mdns.rs`)**: `detect_local_ipv4()` previously picked VPN/virtual adapters (`vgate0` `172.30.254.56`) via UDP connect heuristic, and `UdpSocket::bind(0.0.0.0:5353)` lacked `SO_REUSEADDR`, falling back to an ephemeral port that never received Android NSD multicasts. Fixed with native Win32 `GetAdaptersAddresses` ranking (excludes VPN/tunnel/link-local/`/32`), `SO_REUSEADDR` shared UDP 5353 bind, `join_multicast_v4` + `IP_MULTICAST_IF` pinned to the real LAN adapter (`Wi-Fi 192.168.0.103` verified live on this PC!), and immediate RFC 6762 query responder replies.

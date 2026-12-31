@@ -44,19 +44,27 @@ Use matching artifacts from the same `AI/BUILD_INFO.json` revision:
 ## 2. Extended Windows Display (Windows → Tablet / Phone)
 - **Component required:** `VirtualDrivers/Virtual-Display-Driver 26.12.3` (MIT, SignPath-signed UMDF2 IddCx, SHA-256 `9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066`). **Installed and verified on this Windows 11 PC** with Secure Boot ON and HVCI ON.
 - **Encoder required:** `ffmpeg.exe` in PATH or alongside `unify-desktop.exe` (verified on this PC using **NVIDIA RTX 4060 `h264_nvenc`**; auto-falls back to `h264_qsv` → `h264_mf` → `libx264`).
-- **Status:** Driver install, `GETSETTINGS` UTF-16LE pipe check, `SetDisplayConfig(EXTEND)` virtual monitor creation (`\\.\DISPLAY27`, 1920×1080), live `h264_nvenc` capture + decode (`91,252` bytes, exit `0`), and safe restore to internal display all **verified**. Physical tablet touch/display acceptance pending.
+- **Status (`f216fde`):** Fixed the `ERROR_CODE_UNSUPPORTED` rejection root cause (`offer_extended_display` now registers Windows as `source` and Android as `viewer` for `windows_display`). Driver install, `GETSETTINGS` UTF-16LE pipe check, `SetDisplayConfig(EXTEND)` virtual monitor creation (`\\.\DISPLAY27`, 1920×1080), live `h264_nvenc` capture + decode (`91,252` bytes, exit `0`), and safe restore to internal display all **verified**. Physical tablet touch/display acceptance pending.
 - **Steps:**
   1. Verify driver readiness in Windows `Settings` → **System Components** → **Virtual Display Driver** (`Ready`, version `26.12.3.103`).
   2. Open Windows `Displays`, select your paired online tablet, choose resolution (`720p`/`1080p`/`1440p`), FPS (`30`/`60`), orientation (`Landscape`/`Portrait`), and bitrate, then click **Extend Display**.
-  3. On your tablet, tap **Open Display** in the active session card (launches fullscreen hardware `MediaCodec` viewer `UnifyDisplayViewerActivity`).
+  3. On your tablet, tap **Open display** in the incoming dialog/notification (or in the Home active session card) to launch fullscreen hardware `MediaCodec` viewer `UnifyDisplayViewerActivity`.
   4. Drag a Windows app onto the second monitor (`\\.\DISPLAY27`) and verify it renders live on the tablet.
-  5. Test touch and stylus interaction on the tablet (requires **Allow Control** lease enabled in Windows `Control`).
+  5. Test touch and stylus interaction on the tablet (requires **Remote control & stylus** permission granted on Windows `Devices → Select device → Permissions` AND **Allow Control** lease enabled in Windows `Control`).
   6. Click **Stop & Restore** on Windows (or **Stop** on Android) to safely return Windows to its internal display.
 
 ## 3. Screen Mirroring (Android → Windows)
-- **Status:** Implemented with `binaryIpc.ts` `DataView` fix + standalone `Uint8Array` copy before `EncodedVideoChunk` (`binaryIpc` smoke test passed; physical WebView2 live render test pending).
-- **Screen / Button:** Windows `Devices` → **Mirror screen** (or `Displays` → **Mirror screen**). Approve Android `MediaProjection` prompt.
+- **Status (`f216fde`):** Tuned low-latency `MediaCodec` hints (`KEY_PRIORITY=0`, `KEY_OPERATING_RATE`, `KEY_LATENCY=1`, `KEY_LOW_LATENCY=1`, `KEY_I_FRAME_INTERVAL=2`) + bounded `ArrayBlockingQueue(4)` TLS sender thread with smart delta-frame dropping so network writes never stall encoding. Windows `ScreenMirrorPanel` now uses `desynchronized: true`, `4–10 ms` pump, backlog threshold `12`, **Low Latency / Balanced / High Quality** presets, live Queue metric, and a **View only** (default) / **Interactive control** toggle (Android honestly reports OS Accessibility/HID restriction when injection is unavailable).
+- **Screen / Button:** Windows `Devices` → **Mirror screen** (or `Displays` → **Mirror screen**). On Android, tap **Accept & share** directly on the notification or in-app dialog → approve Android `MediaProjection` prompt (no manual navigation to Tools required).
 - **Stop:** Press **Stop** on Windows or Android notification.
+
+## 4. Permissions Setup & Per-Device Grants (`f216fde`)
+- **First-run / OS Permissions:** On Android **Home**, tap **Set up** on the *Finish permission setup* banner (or **Settings** → **Permissions & privacy**) to grant Notifications, Camera, Microphone, Photos & videos, and Contacts in one place.
+- **Per-device Unify Grants (all 12 exact `NATIVE_FEATURES`):** On BOTH Windows and Android open **Devices** → select a trusted device → **Permissions** (`files`, `clipboard`, `input`, `gallery`, `notifications`, `media`, `health`, `health_share`, `contacts`, `communications`, `handoff`, `ring`).
+  - To control Windows from Android (touchpad, keyboard, stylus): enable **Remote control & stylus** (`input`) for your phone/tablet on Windows.
+  - To send files/photos without silent failures: enable **Receive files** (`files`) on the receiving device. Both platforms now report exact per-file errors rather than `"Sent 0 files"`.
+- **Actionable Notifications & Deep Links:** Tapping Android notifications for **Webcam**, **Microphone**, **Screen sharing**, or **Extended display** now opens the exact in-app approval dialog or fullscreen viewer (with **Accept/Open** and **Decline** notification actions).
+- **Redacted Diagnostics:** Available in **Android Settings → Advanced diagnostics → Copy redacted report** and **Windows Devices → Connection troubleshooting → Copy report**.
 
 ## 4. Remote Controller & Windows Ink Stylus Bridge
 - **Status:** Implemented over authenticated `PeerRuntime` (`NativeAction::Input` + `"input"` permission) with Win32 `SendInput` and `CreateSyntheticPointerDevice(PT_PEN)`. Input lease unit tests passed; physical pen drawing test pending.
