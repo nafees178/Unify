@@ -39,12 +39,25 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.CardDefaults
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -211,39 +224,131 @@ private fun UnifyApp(initialSharedText: String?, showNotifications: Boolean, sho
         UnifyPeerService.start(context)
     }
 
+    val isWideScreen = LocalConfiguration.current.screenWidthDp >= 600
+    val trustedCount = remember(runtimeJson) {
+        val arr = runCatching { JSONObject(runtimeJson).optJSONArray("trusted_peers") }.getOrNull() ?: JSONArray()
+        (0 until arr.length()).count { arr.optJSONObject(it)?.optBoolean("online") == true }
+    }
+
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            NavigationBar {
-                UnifyTab.entries.forEach { tab ->
-                    NavigationBarItem(
-                        selected = selectedTab == tab,
-                        onClick = { selectedTab = tab },
-                        icon = { Text(tab.label.take(1)) },
-                        label = { Text(tab.label) },
-                    )
+            if (!isWideScreen) {
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    tonalElevation = 0.dp,
+                ) {
+                    UnifyTab.entries.forEach { tab ->
+                        NavigationBarItem(
+                            selected = selectedTab == tab,
+                            onClick = { selectedTab = tab },
+                            icon = {
+                                Text(
+                                    tab.label.take(1),
+                                    fontWeight = if (selectedTab == tab) FontWeight.Bold else FontWeight.Medium,
+                                )
+                            },
+                            label = { Text(tab.label, maxLines = 1) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            ),
+                        )
+                    }
                 }
             }
         },
     ) { padding ->
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .padding(16.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(padding),
         ) {
-            Text(
-                text = "Unify · ${selectedTab.label}",
-                style = MaterialTheme.typography.headlineSmall,
-            )
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = statusMessage ?: startupStatus,
-                    modifier = Modifier.padding(12.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                )
+            if (isWideScreen) {
+                NavigationRail(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                ) {
+                    Spacer(Modifier.height(12.dp))
+                    UnifyTab.entries.forEach { tab ->
+                        NavigationRailItem(
+                            selected = selectedTab == tab,
+                            onClick = { selectedTab = tab },
+                            icon = {
+                                Text(
+                                    tab.label.take(1),
+                                    fontWeight = if (selectedTab == tab) FontWeight.Bold else FontWeight.Medium,
+                                )
+                            },
+                            label = { Text(tab.label, maxLines = 1) },
+                            colors = NavigationRailItemDefaults.colors(
+                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            ),
+                        )
+                    }
+                }
             }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column {
+                        Text(
+                            text = if (selectedTab == UnifyTab.Home) "My ecosystem" else selectedTab.label,
+                            style = MaterialTheme.typography.headlineLarge,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        when {
+                                            trustedCount > 0 || initState == "available" -> MaterialTheme.colorScheme.secondary
+                                            initState == "paused" -> Color(0xFFFBBF24)
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                    ),
+                            )
+                            Text(
+                                text = statusMessage ?: if (trustedCount > 0) "$trustedCount device${if (trustedCount == 1) "" else "s"} connected" else startupStatus,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(999.dp),
+                    ) {
+                        Text(
+                            text = "unify.",
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
             for (index in 0 until pendingHandoffs.length()) {
                 val offer = pendingHandoffs.optJSONObject(index) ?: continue
                 val activityId = offer.optString("activity_id")
@@ -368,6 +473,7 @@ private fun UnifyApp(initialSharedText: String?, showNotifications: Boolean, sho
                     onStatus = { statusMessage = it },
                 )
                 UnifyTab.Permissions -> PermissionsTab()
+            }
             }
         }
     }
