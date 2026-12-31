@@ -1,5 +1,14 @@
 # Test and Build Evidence
 
+## Verified Matching Distribution & Regression Gate (`9e8cc0b`)
+- **Distribution:** `tools/build/build-distribution.ps1 -AndroidSdk D:\AndroidStudio -JavaHome C:\Users\Nafees\.jdks\jbr-17.0.14` → **PASS** (`9e8cc0b161266aa6e6fc7d061f501a268ec564cb`).
+  - `AI/unify-windows-x64-portable.zip`: SHA-256 `2d9a89b8fdb7f0c75c5e74ad79eb753ff6f328057021ce190bba4ad7ef52a22f` (`unify-desktop.exe`: `17,626,112` bytes).
+  - `AI/Unify-Android.apk`: SHA-256 `26cccd0b43b2bcd64dfe7bf68c60148e4c9ba0040621b546f77618cced241649` (includes freshly rebuilt `arm64-v8a` & `x86_64` `libunify_ffi.so` with pooled TLS 1.3 input streams).
+- **Root Cause Proven Live on This PC:** `ROOT\DISPLAY\0001` (`MttVDD 26.12.3.103`) had **`DEVPKEY_Device_ProblemCode = 43`**, Event ID **`10112`** (*offline due to UMDF2 user-mode driver crash after reaching restart limit*). Fixed by removing `RELOAD_DRIVER` mid-session trigger and adding `pnputil /restart-device "ROOT\DISPLAY\0001"` UAC recovery in `System Components`.
+- **Packaged Windows Stability (`smoke-windows-desktop.ps1` + 30s `smoke-windows-stability.ps1` outside repo on `9e8cc0b`):**
+  - **PASS** — `35.6–36.0 MB` RAM, `0.17–0.25s` CPU, `452–455` handles, `NotResponding=0`, `ForbiddenChildren=0`, `FfmpegProbes=0`, `Orphans=0`.
+- **Automated Tests (`9e8cc0b`):** `unify-core` + `unify-discovery` **11/11 passed**, `unify-desktop` **8/8 passed**, Windows `tsc --noEmit && vite build` **PASS** (`417.55 kB`), Android `:app:compileDebugKotlin` & `assembleDebug` **BUILD SUCCESSFUL**. Emulator launch of `9e8cc0b` APK not re-run in this pass (recorded honestly as `not_run` in `BUILD_INFO.json`).
+
 ## Verified Matching Distribution & Regression Gate (`d4dffa1`)
 - **Distribution:** `tools/build/build-distribution.ps1 -AndroidSdk D:\AndroidStudio -JavaHome C:\Users\Nafees\.jdks\jbr-17.0.14` → **PASS** (`d4dffa11de301f7b85107f3c5af4707430f10a4a`).
   - `AI/unify-windows-x64-portable.zip`: SHA-256 `d81756d4edfb8a5391ddbc67d67ef21e7d482da8c8e66f0c9e39430c18492c36` (`unify-desktop.exe`: `17,562,112` bytes).
