@@ -360,6 +360,16 @@ fn run_one_way_sync(
 }
 
 #[tauri::command]
+async fn choose_sync_folder(app: tauri::AppHandle, destination: bool) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let title = if destination { "Choose destination folder" } else { "Choose source folder" };
+    match app.dialog().file().set_title(title).blocking_pick_folder() {
+        Some(selected) => Ok(Some(selected.into_path().map_err(|e| e.to_string())?.to_string_lossy().into_owned())),
+        None => Ok(None),
+    }
+}
+
+#[tauri::command]
 async fn pick_and_send_files(app: tauri::AppHandle, state: State<'_, AppState>, peer_id_hex: String) -> Result<String, String> {
     use tauri_plugin_dialog::DialogExt;
     let peer = parse_peer_id_hex(&peer_id_hex)?;
@@ -894,6 +904,7 @@ fn main() {
             start_host_agent,
             stop_host_agent,
             run_one_way_sync,
+            choose_sync_folder,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Unify desktop application");

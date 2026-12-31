@@ -227,10 +227,16 @@ export function useUnifyAgent() {
   const runOneWaySync = async (
     srcDir: string,
     dstDir: string
-  ): Promise<{ copied_files: number; skipped_unchanged: number; copied_bytes: number } | null> => {
+  ): Promise<{ copied_files: number; skipped_unchanged: number; copied_bytes: number; conflict_copies: number } | null> => {
     const invoke = getTauriInvoke();
     if (!invoke) return null;
     return invoke("run_one_way_sync", { srcDir, dstDir });
+  };
+
+  const chooseSyncFolder = async (destination: boolean): Promise<string | null> => {
+    const invoke = getTauriInvoke();
+    if (!invoke) throw new Error("Unify desktop runtime unavailable");
+    return invoke<string | null>("choose_sync_folder", { destination });
   };
 
   const getLocalHealth = async (): Promise<{
@@ -427,6 +433,7 @@ export function useUnifyAgent() {
     stopHostAgent,
     listAuditEvents,
     runOneWaySync,
+    chooseSyncFolder,
     getLocalHealth,
     readClipboardText,
     applyClipboardText,
