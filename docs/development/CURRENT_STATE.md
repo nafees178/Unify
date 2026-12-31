@@ -1,6 +1,16 @@
 # Unify — Current State
 
-All 24 original modules remain in scope. See `AI/BUILD_INFO.json` and `AI/SHA256SUMS.txt` for the exact matching distribution commit and SHA-256 checksums, and [ADR-0006](../adr/ADR-0006-open-source-first-subsystem-audit.md) for the open-source-first architecture & replacement audit across all 24 modules.
+All 24 original modules remain in scope. See `AI/BUILD_INFO.json` and `AI/SHA256SUMS.txt` for the exact matching distribution commit (`c30cfbc`) and SHA-256 checksums, and [ADR-0007](../adr/ADR-0007-oss-integration-matrix.md) for the concrete 24-module open-source integration matrix.
+
+## Direct Open-Source Integrations (`8551082` / `c30cfbc`)
+
+- **`M23` — `wasmi` 2.0.6 (MIT/Apache-2.0):** Pure-Rust fuel-metered, memory-capped WebAssembly plugin sandbox (`crates/unify-plugin-host/src/wasm.rs`; 5/5 tests pass including `OutOfFuel` trap & OOM block).
+- **`M09` — `notify-debouncer-mini` 0.8.0 + `notify` 9.0.1 (MIT/Apache-2.0 & CC0-1.0):** OS-native debounced `FolderWatcher` (`crates/unify-sync/src/watcher.rs`; 4/4 tests pass on Windows `ReadDirectoryChangesW`; cross-compiled cleanly with `inotify` for Android NDK).
+- **`M02` — `ffmpeg` `ddagrab` + `SecondScrn` keyframe gate:** DXGI Desktop Duplication capture on primary origin (with `gdigrab` fallback for secondary offsets) + keyframe-gated `MediaCodec` decoder in `UnifyDisplayViewerActivity.kt`.
+- **`M08` — `scrcpy` `SurfaceEncoder` tuning:** `/8*8` hardware encoder alignment, `BITRATE_MODE_CBR`, `100 ms` repeat, fixed inverted IDR recovery bug.
+- **`M07` — Unlimited Gallery Pagination:** Removed 1,000-photo / 1,000-video caps (`GALLERY_MAX_ITEMS = 100_000`), lazy inline thumbnails (60/type), paged Android grid (`pageSize = 60` + **Load more (X of Y)**).
+- **`M19` — Offline Document Scanner:** Pure-Kotlin Sobel edge detector + 4-corner quad finder + `Matrix.setPolyToPoly` perspective warp + contrast enhancement (zero Play Services / zero 35 MB OpenCV `.so`).
+- **`M01` — File Transfer Cancel, Receive Folder & Benchmarks:** Added `cancel_file_transfer` + UI **Cancel**, persisted `choose_receive_folder`/`get_receive_folder`, and multi-case loopback TLS 1.3 benchmark (`4 KiB`: `42.5 ms`, `1 MiB`: `13.13 MiB/s`, `16 MiB`: `48.79 MiB/s` parallel / `110.44 MiB/s` solo, `20×64 KiB` batch: `1.44 MiB/s` highlighting per-file TLS handshake cost as next optimization).
 
 ## Open-Source-First Architectural Overhaul & Root-Cause Fixes
 

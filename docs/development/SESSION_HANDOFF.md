@@ -1,6 +1,21 @@
 # Unify — Session Handoff
 
-## Latest checkpoint (`72e27e8` — Duplicate Mirroring Toolbar Fixed & Matching Packages Verified)
+## Latest checkpoint (`c30cfbc` / `8551082` — Direct OSS Integrations & Matching Packages Verified)
+
+- **Matching artifacts in `AI/` (`c30cfbc1bf4fdc12e5f9065f8fa617a9440be335`):**
+  - `AI/unify-windows-x64-portable.zip`: SHA-256 `548d0d357873fd042cc3963f5ceaf4f56c9590c158b27a4ae8cb2210a71e56dd` (`unify-desktop.exe`: `17,624,576` B).
+  - `AI/Unify-Android.apk`: SHA-256 `cf2d90b0b957085c1be7be7d6b45e9e89fa6b6b4d2025a636631fba32aae9b68` (includes freshly rebuilt `arm64-v8a` & `x86_64` `libunify_ffi.so` with `notify` 9.0.1).
+- **Direct Upstream Components & Real Code Upgrades (`ADR-0007`):**
+  - **`wasmi` 2.0.6** (MIT/Apache-2.0, `M23`): Real fuel-metered, memory-capped WebAssembly plugin sandbox (`crates/unify-plugin-host/src/wasm.rs`, 5/5 tests pass including infinite-loop `OutOfFuel` trap & 2 MiB OOM rejection).
+  - **`notify-debouncer-mini` 0.8.0 + `notify` 9.0.1** (MIT/Apache-2.0 & CC0-1.0, `M09`): OS-native debounced `FolderWatcher` (`crates/unify-sync/src/watcher.rs`, 4/4 tests pass).
+  - **`ddagrab` (DXGI Desktop Duplication, `M02`):** Integrated into `display_capture.rs` (auto-selected on primary origin, `gdigrab` fallback for secondary offsets) + `SecondScrn`/`scrcpy` SPS/PPS keyframe gate in `UnifyDisplayViewerActivity.kt`.
+  - **`scrcpy` `SurfaceEncoder` tuning (`M08`):** `/8*8` hardware alignment, `BITRATE_MODE_CBR`, `100 ms` repeat, fixed delta-drop IDR recovery bug.
+  - **Gallery unlimited pagination (`M07`):** Removed 1,000-photo / 1,000-video caps (`GALLERY_MAX_ITEMS = 100_000`), lazy inline thumbs (60/type), paged Android grid (`pageSize = 60` + **Load more (X of Y)**).
+  - **Document Scanner (`M19`):** Pure-Kotlin Sobel edge scoring + 4-corner quad detector + `Matrix.setPolyToPoly` perspective warp + contrast enhancement (`UnifyScanner.kt`).
+  - **File Sharing (`M01`):** `cancel_file_transfer` + UI **Cancel**, persisted configurable Windows receive folder (`choose_receive_folder`/`get_receive_folder`), plus multi-case release benchmark (`4 KiB`: `42.5 ms`, `1 MiB`: `13.13 MiB/s`, `16 MiB`: `48.79 MiB/s` parallel / `110.44 MiB/s` solo, `20×64 KiB` batch: `1.44 MiB/s` — exposed per-file TLS handshake cost as next optimization).
+- **Verification:** `unify-plugin-host` **5/5**, `unify-sync` **4/4**, `unify-core --release p2p_ecosystem` **5/5**, Windows stability gate **PASS** (`38.5–38.9 MB`, `0.19–0.20s` CPU, `0` NotResponding / ForbiddenChildren / FfmpegProbes / Orphans, `TOAST_AUMID_SHORTCUT_EXISTS=True`), Android emulator cold launch **PASS** (`2824 ms`, PID `5728`, **0 crashes**).
+
+## Prior checkpoint (`72e27e8` — Duplicate Mirroring Toolbar Fixed & Matching Packages Verified)
 
 - **Matching artifacts in `AI/` (`72e27e86a694215ee73f9e263fec16676db7198b`):**
   - `AI/unify-windows-x64-portable.zip`: SHA-256 `18b2744c15942bcc6a2ad6c77b18f963bbbe4eee26e788eb62c37a5cff64a5e6` (`unify-desktop.exe`: `17,573,376` B).

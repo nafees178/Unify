@@ -53,7 +53,9 @@ if ($Serial) {
 $target = @('-s', $Serial)
 Write-Host "Installing $apk on $Serial..."
 Write-Host (Invoke-Adb ($target + @('install','-r',$apk)) 120)
+Start-Sleep -Seconds 2
 Invoke-Adb ($target + @('shell','am','force-stop',$PackageName)) | Out-Null
+Start-Sleep -Seconds 1
 $before = Invoke-Adb ($target + @('logcat','-b','crash','-d'))
 Write-Host (Invoke-Adb ($target + @('shell','am','start','-W','-n',$Activity)))
 Start-Sleep -Seconds $WaitSeconds

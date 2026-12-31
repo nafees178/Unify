@@ -1,6 +1,25 @@
 # Test and Build Evidence
 
-## Verified Matching Distribution & Regression Gate (`72e27e8` — Latest)
+## Verified Matching Distribution, OSS Integrations & Multi-Case Benchmarks (`c30cfbc` — Latest)
+- **Distribution:** `tools/build/build-distribution.ps1 -AndroidSdk D:\AndroidStudio -JavaHome C:\Users\Nafees\.jdks\jbr-17.0.14` → **PASS** (`c30cfbc1bf4fdc12e5f9065f8fa617a9440be335`, 2m47s).
+  - `AI/unify-windows-x64-portable.zip`: SHA-256 `548d0d357873fd042cc3963f5ceaf4f56c9590c158b27a4ae8cb2210a71e56dd` (`unify-desktop.exe`: `17,624,576` bytes).
+  - `AI/Unify-Android.apk`: SHA-256 `cf2d90b0b957085c1be7be7d6b45e9e89fa6b6b4d2025a636631fba32aae9b68` (includes freshly rebuilt `arm64-v8a` & `x86_64` `libunify_ffi.so` with `notify` 9.0.1 / `notify-debouncer-mini` 0.8.0!).
+- **Directly Integrated Upstream Crate Tests:**
+  - `cargo test -p unify-plugin-host` (**`wasmi` 2.0.6**, MIT/Apache-2.0): **5/5 passed** (`0.02s`) — verified real WASM binary execution (`add(19, 23) = 42`), deterministic fuel metering, infinite-loop `OutOfFuel` trap (`UnifyError::Quota`), and oversized linear-memory rejection (`2 MiB > 1 MiB cap`).
+  - `cargo test -p unify-sync` (**`notify-debouncer-mini` 0.8.0** + `notify` 9.0.1, MIT/Apache-2.0 & CC0-1.0): **4/4 passed** (`0.23s`) — verified real OS `ReadDirectoryChangesW` debounced event detection on `doc.txt`.
+- **Multi-Case Release File Transfer Benchmarks (`cargo test --release -p unify-core --test p2p_ecosystem` — 5/5 passed, loopback mutual TLS 1.3 + SHA-256 + `sync_data()`):**
+  - `BENCH_SMALL_4K`: **`42.49 ms`**
+  - `BENCH_MED_1M`: **`13.13 MiB/s` (`76.16 ms`)**
+  - `PIPELINED_16MIB_TRANSFER`: **`48.79 MiB/s` (`327.92 ms`)** under parallel test load (`110.44 MiB/s` solo)
+  - `BENCH_BATCH_20x64K`: **`1.44 MiB/s` (`867.67 ms`, 20 files = `43.4 ms`/file)** — **confirmed bottleneck:** each file currently opens a fresh TCP + mutual-TLS 1.3 handshake; pooling multi-file batches over one TLS stream is the next LocalSend-matching optimization.
+- **Extracted Windows Verification (`c30cfbc` outside repo):**
+  - `smoke-windows-desktop.ps1`: **PASS** (PID `21472`, no dev server, DB `393,216` B, identity `2,020` B).
+  - `smoke-windows-stability.ps1 -DurationSeconds 20`: **PASS** — `38.5–38.9 MB` RAM, `0.19–0.20s` CPU, `511–514` handles, `NotResponding=0`, `ForbiddenChildren=0`, `FfmpegProbes=0`, `Orphans=0`, `TOAST_AUMID_SHORTCUT_EXISTS=True`.
+- **Android Emulator Verification (`Medium_Phone_API_37.0` / `emulator-5554` on `c30cfbc`):**
+  - `smoke-android-app.ps1 -ApkPath AI\Unify-Android.apk -Serial emulator-5554`: **PASS** (`LaunchState: COLD`, `TotalTime: 2824 ms`, `org.unify.app` foreground & alive PID `5728` after `6s`, `logcat -b crash -d` empty / **0 crashes**).
+- **Frontend & Android Builds (`c30cfbc`):** Windows `tsc --noEmit && vite build` **PASS** (`418.14 kB`), Android `:app:compileDebugKotlin` & `assembleDebug` **BUILD SUCCESSFUL**.
+
+## Verified Matching Distribution & Regression Gate (`72e27e8`)
 - **Distribution:** `tools/build/build-distribution.ps1 -AndroidSdk D:\AndroidStudio -JavaHome C:\Users\Nafees\.jdks\jbr-17.0.14` → **PASS** (`72e27e86a694215ee73f9e263fec16676db7198b`, 55s).
   - `AI/unify-windows-x64-portable.zip`: SHA-256 `18b2744c15942bcc6a2ad6c77b18f963bbbe4eee26e788eb62c37a5cff64a5e6` (`unify-desktop.exe`: `17,573,376` bytes; fixes duplicate header control bar & aligns default preset to `balanced` in `ScreenMirrorPanel.tsx`).
   - `AI/Unify-Android.apk`: SHA-256 `e90c5ae92af2fcda70ca8a11936cf1ab226a3c276bec41452204fd425ba97120` (byte-for-byte identical to the APK verified on `emulator-5554`: `COLD 2678 ms`, PID `5191`, **0 crashes**).
