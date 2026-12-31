@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useUnifyAgent, type AuditEvent } from "./hooks/useUnifyAgent";
 import { QrCodeCard } from "./components/QrCodeCard";
+import { GalleryPanel } from "./components/GalleryPanel";
 import { WINDOWS_ROUTES, type CapabilityStatus } from "./routes/routes";
 
 interface NoteEntry {
@@ -978,9 +979,11 @@ export function App() {
           </section>
         )}
 
+        {current.id === "gallery" && <GalleryPanel peers={agent.runtimeState?.trusted_peers ?? []} browse={agent.browseGallery} />}
+
         {current.id === "gallery" && (
           <section className="card" aria-live="polite">
-            <h2 style={{ marginTop: 0, fontSize: 16 }}>Gallery &amp; Folder Backup (M07 / M09)</h2>
+            <h2 style={{ marginTop: 0, fontSize: 16 }}>Local folder backup</h2>
             <p style={{ fontSize: 13, color: "var(--text-muted)", marginTop: 0 }}>
               Run incremental, non-destructive SHA-256 backups between local folders (never deletes destination files).
             </p>

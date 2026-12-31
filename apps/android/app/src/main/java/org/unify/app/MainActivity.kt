@@ -68,7 +68,7 @@ import org.unify.app.alarm.UnifyAlarm
 import org.unify.app.audio.UnifyMicCapture
 import org.unify.app.comms.UnifyComms
 import org.unify.app.discovery.UnifyDiscovery
-import org.unify.app.media.UnifyGallery
+import org.unify.app.ui.RemoteGalleryPanel
 import org.unify.app.media.UnifyMediaControl
 import org.unify.app.network.UnifyHotspot
 import org.unify.app.notifications.UnifyNotificationListener
@@ -498,7 +498,7 @@ private fun HomeTab(
                         }
                         if (!p.isNull("rtt_ms")) Text("Latency: " + p.optLong("rtt_ms") + " ms", style = MaterialTheme.typography.bodySmall)
                         val allowed = p.optJSONArray("allowed_native_actions") ?: JSONArray()
-                        listOf("ring" to "Allow incoming ring", "clipboard" to "Allow incoming clipboard", "handoff" to "Allow incoming links", "media" to "Allow remote media control", "notifications" to "Allow incoming notifications", "files" to "Auto-accept files from this device", "health" to "Allow device health reports", "health_share" to "Share my health with this device").forEach { (feature, label) ->
+                        listOf("ring" to "Allow incoming ring", "clipboard" to "Allow incoming clipboard", "handoff" to "Allow incoming links", "media" to "Allow remote media control", "notifications" to "Allow incoming notifications", "files" to "Auto-accept files from this device", "health" to "Allow device health reports", "health_share" to "Share my health with this device", "gallery" to "Allow this device to browse selected gallery").forEach { (feature, label) ->
                             val enabled = (0 until allowed.length()).any { allowed.optString(it) == feature }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Switch(checked = enabled, onCheckedChange = { value ->
@@ -1010,6 +1010,10 @@ private fun ToolsTab(
         }
     }
 
+    androidx.compose.runtime.key(activePeerId) {
+        RemoteGalleryPanel(activePeerId, trustedPeersList.firstOrNull { it.first == activePeerId }?.second, onStatus)
+    }
+
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("URL Handoff", style = MaterialTheme.typography.titleMedium)
@@ -1326,41 +1330,6 @@ private fun ToolsTab(
                     Text("Camera → PDF")
                 }
             }
-        }
-    }
-
-    var gallerySummary by remember { mutableStateOf("Tap Refresh to query recent MediaStore photos.") }
-    val galleryPermLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (granted) {
-            val photos = UnifyGallery.queryRecentPhotos(context.contentResolver, 20)
-            gallerySummary = "Found ${photos.size} recent photo(s)." +
-                (photos.firstOrNull()?.let { " Latest: ${it.displayName} (${it.bucketName})" } ?: "")
-        } else {
-            gallerySummary = "Photo permission denied. Use SAF picker on Transfer tab instead."
-        }
-    }
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("M07 Gallery (MediaStore)", style = MaterialTheme.typography.titleMedium)
-            Text(gallerySummary, style = MaterialTheme.typography.bodySmall)
-            OutlinedButton(
-                onClick = {
-                    val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        Manifest.permission.READ_MEDIA_IMAGES
-                    } else {
-                        Manifest.permission.READ_EXTERNAL_STORAGE
-                    }
-                    if (ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED) {
-                        val photos = UnifyGallery.queryRecentPhotos(context.contentResolver, 20)
-                        gallerySummary = "Found ${photos.size} recent photo(s)." +
-                            (photos.firstOrNull()?.let { " Latest: ${it.displayName} (${it.bucketName})" } ?: "")
-                    } else {
-                        galleryPermLauncher.launch(perm)
-                    }
-                },
-            ) { Text("Refresh Recent Photos") }
         }
     }
 

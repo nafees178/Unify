@@ -1,5 +1,25 @@
 import { useEffect, useState } from "react";
 
+export interface GalleryItem {
+  item_id: string;
+  display_name: string;
+  album: string;
+  mime_type: string;
+  size_bytes: number;
+  added_at_ms: number;
+  thumbnail_jpeg_base64: string;
+}
+
+export interface GalleryPage {
+  items: GalleryItem[];
+  total: number;
+  next_offset: number;
+  has_more: boolean;
+  photos: number;
+  videos: number;
+  albums: string[];
+}
+
 export interface AgentStatus {
   peer_id_short: string;
   schema_version: number;
@@ -310,6 +330,12 @@ export function useUnifyAgent() {
     return invoke<string>("publish_health", { peerIdHex });
   };
 
+  const browseGallery = async (peerIdHex: string, offset: number, search: string, album: string, mediaType: string) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) throw new Error("Unify desktop runtime unavailable");
+    return invoke<GalleryPage>("browse_gallery", { peerIdHex, offset, search, album, mediaType });
+  };
+
   const sendMediaToPeer = async (peerIdHex: string, command: string) => {
     const invoke = getTauriInvoke();
     if (!invoke) throw new Error("Unify desktop runtime unavailable");
@@ -378,6 +404,7 @@ export function useUnifyAgent() {
     setClipboardPaused,
     sendHandoffToPeer,
     publishHealth,
+    browseGallery,
     sendMediaToPeer,
     resolveHandoff,
     listLocalInterfaces,

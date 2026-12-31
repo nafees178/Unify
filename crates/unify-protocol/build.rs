@@ -9,6 +9,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed={proto_file}");
 
     prost_build::Config::new()
+        .type_attribute(".unify.v1.GalleryItem", "#[derive(serde::Serialize, serde::Deserialize)]")
+        .type_attribute(".unify.v1.GalleryPage", "#[derive(serde::Serialize, serde::Deserialize)]")
         .compile_protos(&[proto_file], &["../../protocol/schemas"])?;
     Ok(())
 }

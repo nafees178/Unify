@@ -717,6 +717,12 @@ fn publish_health(state: State<'_, AppState>, peer_id_hex: String) -> Result<Str
     Ok("Health snapshot delivered".into())
 }
 
+#[tauri::command]
+async fn browse_gallery(state: State<'_, AppState>, peer_id_hex: String, offset: u32, search: String, album: String, media_type: String) -> Result<serde_json::Value, String> {
+    let page = state.peer_rt.browse_gallery(parse_peer_id_hex(&peer_id_hex)?, offset, search, album, media_type).await.map_err(|e| e.to_string())?;
+    serde_json::to_value(page).map_err(|e| e.to_string())
+}
+
 async fn run_native_actions(peer_rt: PeerRuntime) {
     let mut ring_until = None;
     let mut last_beep = std::time::Instant::now();
@@ -875,6 +881,7 @@ fn main() {
             apply_clipboard_text,
             get_local_health,
             publish_health,
+            browse_gallery,
             get_host_status,
             start_host_agent,
             stop_host_agent,

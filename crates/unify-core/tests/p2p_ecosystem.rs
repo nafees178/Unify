@@ -77,6 +77,30 @@ async fn three_peer_symmetric_ecosystem_phone_tablet_without_pc() {
     assert!(phone.snapshot().transfers.iter().all(|t| t.state == "completed"));
     assert!(phone.send_file(tablet.local_peer_id(), &sample_file, "../escape.txt").await.is_err());
 
+    let gallery: Vec<_> = (0..35).map(|i| unify_protocol::v1::GalleryItem {
+        item_id: format!("photo-{i}"), display_name: format!("Photo {i}.jpg"), album: "Selected".into(),
+        mime_type: "image/jpeg".into(), size_bytes: 1000, added_at_ms: i, ..Default::default()
+    }).collect();
+    assert!(phone.set_shared_gallery(tablet.local_peer_id(), gallery.clone()).is_err());
+    assert!(tablet.browse_gallery(phone.local_peer_id(), 0, String::new(), String::new(), String::new()).await.is_err());
+    phone.set_native_permission(tablet.local_peer_id(), "gallery", true).unwrap();
+    phone.set_shared_gallery(tablet.local_peer_id(), gallery).unwrap();
+    let page = tablet.browse_gallery(phone.local_peer_id(), 0, String::new(), "Selected".into(), "image/".into()).await.unwrap();
+    assert_eq!(page.total, 35);
+    assert_eq!(page.items.len(), 32);
+    assert_eq!(page.items[0].item_id, "photo-34");
+    assert_eq!(page.photos, 35);
+    assert!(page.has_more);
+    let second = tablet.browse_gallery(phone.local_peer_id(), page.next_offset, String::new(), "Selected".into(), "image/".into()).await.unwrap();
+    assert_eq!(second.items.len(), 3);
+    assert!(!second.has_more);
+    let filtered = tablet.browse_gallery(phone.local_peer_id(), 0, "photo 34".into(), String::new(), "image/".into()).await.unwrap();
+    assert_eq!(filtered.items.len(), 1);
+    phone.set_native_permission(tablet.local_peer_id(), "gallery", false).unwrap();
+    assert!(tablet.browse_gallery(phone.local_peer_id(), 0, String::new(), String::new(), String::new()).await.is_err());
+    phone.set_native_permission(tablet.local_peer_id(), "gallery", true).unwrap();
+    assert_eq!(tablet.browse_gallery(phone.local_peer_id(), 0, String::new(), String::new(), String::new()).await.unwrap().total, 0);
+
 
     // Native permissions require receiving-device approval.
     assert!(phone.send_ring(tablet.local_peer_id(), true).await.is_err());

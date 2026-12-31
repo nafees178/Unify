@@ -100,6 +100,8 @@ object UnifyCoreBridge {
     external fun nativeSendNotificationToPeer(peerIdHex: String, notificationId: String, revision: Long, appLabel: String, title: String, preview: String, removed: Int): String
     external fun nativeUpdateLocalHealth(battery: Int, charging: Int, free: Long, total: Long)
     external fun nativePublishHealth(peerIdHex: String): String
+    external fun nativeSetSharedGallery(peerIdHex: String, itemsJson: String): String
+    external fun nativeBrowseGallery(peerIdHex: String, offset: Int, search: String, album: String, mediaType: String): String
     external fun nativeSendMediaToPeer(peerIdHex: String, command: String): String
     external fun nativeSendRingToPeer(peerIdHex: String, start: Int): String
     external fun nativeListRuntimeNotes(limit: Int): String

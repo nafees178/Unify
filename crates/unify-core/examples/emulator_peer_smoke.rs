@@ -32,7 +32,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             break unify_types::PeerId::from_bytes(&hex::decode(peer_id)?)?;
         }
     };
-    println!("Paired. Commands: clipboard, ring, stop, note, handoff, volume-up, volume-down, allow-notifications, list-notifications, send-notification, allow-files, file, list-transfers, allow-health, list-health, share-health, quit");
+    println!("Paired. Commands: clipboard, ring, stop, note, handoff, volume-up, volume-down, allow-notifications, list-notifications, send-notification, allow-files, file, list-transfers, allow-health, list-health, share-health, browse-gallery, share-gallery, quit");
     for line in lines {
         let command = line?;
         let result = match command.trim() {
@@ -48,6 +48,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "allow-health" => rt.set_native_permission(peer, "health", true),
             "share-health" => { rt.update_local_health(Some(68), true, Some((100_000, 200_000))); rt.publish_local_health(peer).await }
             "list-health" => { println!("{:?}", rt.snapshot().trusted_peers); continue; }
+            "browse-gallery" => {
+                match rt.browse_gallery(peer, 0, String::new(), String::new(), String::new()).await {
+                    Ok(page) => {
+                        println!("Gallery: {} photos, {} videos, {} items", page.photos, page.videos, page.total);
+                        for item in page.items { println!("{} / {} / {} bytes / thumbnail {} characters", item.album, item.display_name, item.size_bytes, item.thumbnail_jpeg_base64.len()); }
+                    }
+                    Err(err) => println!("Gallery error: {err}"),
+                }
+                continue;
+            }
+            "share-gallery" => {
+                rt.set_native_permission(peer, "gallery", true).and_then(|_| rt.set_shared_gallery(peer, vec![unify_protocol::v1::GalleryItem {
+                    item_id: "smoke-photo".into(), display_name: "Synthetic test photo.jpg".into(), album: "Smoke test".into(),
+                    mime_type: "image/jpeg".into(), size_bytes: 1000, ..Default::default()
+                }]))
+            }
             "file" => rt.send_file(peer, &sample, "unify-smoke.txt").await.map(|_| ()),
             "list-transfers" => { println!("{:?}", rt.snapshot().transfers); continue; }
 

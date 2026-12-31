@@ -1072,6 +1072,35 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativePublishHealth(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSetSharedGallery(
+    mut env: JNIEnv, _class: JClass, peer: JString, items: JString,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let id = parse_peer_id(&jstr(&mut env, peer)?)?;
+        let items: Vec<v1::GalleryItem> = serde_json::from_str(&jstr(&mut env, items)?).map_err(|e| e.to_string())?;
+        active_peer_rt()?.set_shared_gallery(id, items).map_err(|e| e.to_string())?;
+        Ok("ok:gallery_shared".into())
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeBrowseGallery(
+    mut env: JNIEnv, _class: JClass, peer: JString, offset: jint, search: JString, album: JString, media_type: JString,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let id = parse_peer_id(&jstr(&mut env, peer)?)?;
+        let offset = u32::try_from(offset).map_err(|e| e.to_string())?;
+        let search = jstr(&mut env, search)?;
+        let album = jstr(&mut env, album)?;
+        let media_type = jstr(&mut env, media_type)?;
+        let page = runtime().block_on(active_peer_rt()?.browse_gallery(id, offset, search, album, media_type)).map_err(|e| e.to_string())?;
+        serde_json::to_string(&page).map_err(|e| e.to_string())
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendMediaToPeer(
     mut env: JNIEnv, _class: JClass, peer: JString, command: JString,
  ) -> jstring {

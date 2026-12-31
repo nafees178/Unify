@@ -242,6 +242,34 @@ message HealthSnapshot {
   uint32 rtt_ms = 9;
 }
 
+// M07: only items explicitly selected for the requesting trusted device.
+message GalleryItem {
+  string item_id = 1;
+  string display_name = 2;
+  string album = 3;
+  string mime_type = 4;
+  uint64 size_bytes = 5;
+  int64 added_at_ms = 6;
+  string thumbnail_jpeg_base64 = 7;
+}
+
+message GalleryQuery {
+  uint32 offset = 1;
+  string search = 2;
+  string album = 3;
+  string media_type = 4;
+}
+
+message GalleryPage {
+  repeated GalleryItem items = 1;
+  uint32 total = 2;
+  uint32 next_offset = 3;
+  bool has_more = 4;
+  uint32 photos = 5;
+  uint32 videos = 6;
+  repeated string albums = 7;
+}
+
 // M20 Personal Inbox / Notes
 message NoteSend {
   bytes message_id = 1;
@@ -328,5 +356,7 @@ message Envelope {
     RingRequest ring_request = 41;
     InputCommand input_command = 42;
     MediaCommand media_command = 43;
+    GalleryQuery gallery_query = 44;
+    GalleryPage gallery_page = 45;
   }
 }

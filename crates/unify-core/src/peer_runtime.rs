@@ -226,7 +226,38 @@ pub enum NativeAction {
     Media { command: String },
 }
 
-const NATIVE_FEATURES: &[&str] = &["ring", "clipboard", "handoff", "media", "notifications", "files", "health", "health_share"];
+const NATIVE_FEATURES: &[&str] = &["ring", "clipboard", "handoff", "media", "notifications", "files", "health", "health_share", "gallery"];
+
+const GALLERY_MAX_ITEMS: usize = 500;
+const GALLERY_PAGE_SIZE: usize = 32;
+
+fn valid_gallery_item(item: &v1::GalleryItem) -> bool {
+    !item.item_id.is_empty() && item.item_id.len() <= 64 && item.item_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !item.display_name.is_empty() && item.display_name.len() <= 255 && item.album.len() <= 128
+        && item.mime_type.len() <= 80 && (item.mime_type.starts_with("image/") || item.mime_type.starts_with("video/"))
+        && item.thumbnail_jpeg_base64.len() <= 16_384
+        && item.thumbnail_jpeg_base64.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+}
+
+fn gallery_page(items: &[v1::GalleryItem], query: &v1::GalleryQuery) -> v1::GalleryPage {
+    let search = query.search.to_lowercase();
+    let photos = items.iter().filter(|item| item.mime_type.starts_with("image/")).count() as u32;
+    let videos = items.len() as u32 - photos;
+    let mut albums: Vec<_> = items.iter().map(|item| item.album.clone()).collect();
+    albums.sort();
+    albums.dedup();
+    let matches: Vec<_> = items.iter().filter(|item| {
+        (query.album.is_empty() || item.album == query.album)
+            && (query.media_type.is_empty() || item.mime_type.starts_with(&query.media_type))
+            && (search.is_empty() || item.display_name.to_lowercase().contains(&search) || item.album.to_lowercase().contains(&search))
+    }).collect();
+    let offset = (query.offset as usize).min(matches.len());
+    let end = (offset + GALLERY_PAGE_SIZE).min(matches.len());
+    v1::GalleryPage {
+        items: matches[offset..end].iter().map(|item| (*item).clone()).collect(),
+        total: matches.len() as u32, next_offset: end as u32, has_more: end < matches.len(), photos, videos, albums,
+    }
+}
 
 impl NativeAction {
     fn feature(&self) -> &'static str {
@@ -355,6 +386,7 @@ struct SharedState {
     connected_peers: HashMap<PeerId, i64>,
     peer_rtt: HashMap<PeerId, u64>,
     local_health: Option<v1::HealthSnapshot>,
+    gallery_catalogs: HashMap<PeerId, Vec<v1::GalleryItem>>,
     last_health_send: HashMap<PeerId, i64>,
     pending_pairings: HashMap<String, PendingApproval>,
     incoming_files: HashMap<(PeerId, Vec<u8>), Arc<Mutex<Option<IncomingFile>>>>,
@@ -460,6 +492,7 @@ impl PeerRuntime {
                 connected_peers: HashMap::new(),
                 peer_rtt: HashMap::new(),
                 local_health: None,
+                gallery_catalogs: HashMap::new(),
                 last_health_send: HashMap::new(),
                 pending_pairings: HashMap::new(),
                 incoming_files: HashMap::new(),
@@ -584,8 +617,31 @@ impl PeerRuntime {
         if !NATIVE_FEATURES.contains(&feature) {
             return Err(UnifyError::InvalidArgument("unknown native feature".into()));
         }
-        let st = self.inner.lock().unwrap();
-        st.db.set_native_permission(&peer_id, &format!("native.{feature}"), enabled)
+        let mut st = self.inner.lock().unwrap();
+        st.db.set_native_permission(&peer_id, &format!("native.{feature}"), enabled)?;
+        if feature == "gallery" && !enabled { st.gallery_catalogs.remove(&peer_id); }
+        Ok(())
+    }
+
+    /// Replace the exact, platform-selected gallery for a single trusted recipient.
+    /// Entries contain opaque IDs and metadata only, never a path or content URI.
+    pub fn set_shared_gallery(&self, peer_id: PeerId, mut items: Vec<v1::GalleryItem>) -> Result<(), UnifyError> {
+        if items.len() > GALLERY_MAX_ITEMS || items.iter().any(|item| !valid_gallery_item(item)) {
+            return Err(UnifyError::InvalidArgument("invalid or oversized gallery selection".into()));
+        }
+        let mut ids = std::collections::HashSet::new();
+        if items.iter().any(|item| !ids.insert(&item.item_id)) {
+            return Err(UnifyError::InvalidArgument("duplicate gallery item IDs".into()));
+        }
+        let mut st = self.inner.lock().unwrap();
+        let peer = st.db.get_peer(&peer_id)?.filter(|peer| peer.trust_state == TrustState::Trusted)
+            .ok_or_else(|| UnifyError::Untrusted("unknown gallery recipient".into()))?;
+        if !native_permission(&st.db, &peer, "gallery")? {
+            return Err(UnifyError::PermissionRequired("enable gallery sharing for this device".into()));
+        }
+        items.sort_by(|a, b| b.added_at_ms.cmp(&a.added_at_ms).then_with(|| a.item_id.cmp(&b.item_id)));
+        st.gallery_catalogs.insert(peer_id, items);
+        Ok(())
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<PeerEvent> {
@@ -828,6 +884,8 @@ impl PeerRuntime {
         st.mode = AvailabilityMode::Offline;
         st.local_port = 0;
         st.connected_peers.clear();
+        st.peer_rtt.clear();
+        st.gallery_catalogs.clear();
         st.pending_native_actions.clear();
         let _ = self.event_tx.send(PeerEvent::StateChanged {
             mode: AvailabilityMode::Offline,
@@ -842,6 +900,7 @@ impl PeerRuntime {
             st.mode = mode;
             if mode != AvailabilityMode::Available {
                 st.connected_peers.clear();
+                st.peer_rtt.clear();
             }
             st.local_port
         };
@@ -897,7 +956,7 @@ impl PeerRuntime {
                     grant_epoch: p.grant_epoch.0,
                     allowed_native_actions,
                     health,
-                    rtt_ms: st.peer_rtt.get(&p.peer_id).copied(),
+                    rtt_ms: st.connected_peers.get(&p.peer_id).filter(|seen| Utc::now().timestamp_millis() - **seen < 45_000).and_then(|_| st.peer_rtt.get(&p.peer_id).copied()),
                     supported_features,
                 }
             })
@@ -997,6 +1056,7 @@ impl PeerRuntime {
         st.connected_peers.remove(peer_id);
         st.peer_rtt.remove(peer_id);
         st.last_health_send.remove(peer_id);
+        st.gallery_catalogs.remove(peer_id);
         st.peer_endpoints.remove(peer_id);
         st.route_last_saved.remove(peer_id);
         let _ = st.db.record_audit(
@@ -1590,6 +1650,25 @@ impl PeerRuntime {
                 let _ = self.event_tx.send(PeerEvent::HandoffReceived { from_peer: sender_id.to_hex(), url });
                 self.write_pending_handoff(stream, local_id, sender_id, env.message_id).await?;
             }
+            Some(v1::envelope::Payload::GalleryQuery(query)) => {
+                if query.search.len() > 256 || query.album.len() > 128 || !matches!(query.media_type.as_str(), "" | "image/" | "video/") {
+                    return Err(UnifyError::InvalidArgument("invalid gallery filter".into()));
+                }
+                let page = {
+                    let st = self.inner.lock().unwrap();
+                    let peer = st.db.get_peer(&sender_id)?.ok_or_else(|| UnifyError::Untrusted("unknown peer".into()))?;
+                    if !native_permission(&st.db, &peer, "gallery")? { return Err(UnifyError::PermissionRequired("enable gallery sharing for this device".into())); }
+                    gallery_page(st.gallery_catalogs.get(&sender_id).map(Vec::as_slice).unwrap_or_default(), &query)
+                };
+                let reply = v1::Envelope {
+                    protocol_major: PROTOCOL_MAJOR, protocol_minor: PROTOCOL_MINOR,
+                    sender_id: local_id.as_bytes().to_vec(), recipient_id: sender_id.as_bytes().to_vec(), correlation_id: env.message_id,
+                    module_id: "m07.gallery".into(), message_kind: v1::MessageKind::Ack as i32, schema_version: 1,
+                    result: Some(v1::WireResult { status: v1::ResultStatus::Ok as i32, ..Default::default() }),
+                    payload: Some(v1::envelope::Payload::GalleryPage(page)), ..Default::default()
+                };
+                write_envelope(stream, &reply, MAX_FRAME_BYTES).await?;
+            }
             Some(v1::envelope::Payload::HealthSnapshot(sample)) => {
                 if sample.has_battery && sample.battery_percent > 100 || sample.has_storage && (sample.storage_total_bytes == 0 || sample.storage_free_bytes > sample.storage_total_bytes) {
                     return Err(UnifyError::InvalidArgument("invalid device health sample".into()));
@@ -1829,15 +1908,15 @@ impl PeerRuntime {
 
     async fn read_operation_result<S: tokio::io::AsyncRead + Unpin>(
         stream: &mut S, buf: &mut BytesMut, request: &v1::Envelope,
-    ) -> Result<(), UnifyError> {
+    ) -> Result<v1::Envelope, UnifyError> {
         let response = tokio::time::timeout(std::time::Duration::from_secs(15), read_envelope(stream, buf, MAX_FRAME_BYTES))
             .await.map_err(|_| UnifyError::Offline("operation response timed out".into()))??;
-        if response.sender_id != request.recipient_id || response.recipient_id != request.sender_id
+        if response.protocol_major != PROTOCOL_MAJOR || response.sender_id != request.recipient_id || response.recipient_id != request.sender_id
             || response.correlation_id != request.message_id || response.message_kind != v1::MessageKind::Ack as i32 {
             return Err(UnifyError::Untrusted("operation response did not match request".into()));
         }
-        let result = response.result.ok_or_else(|| UnifyError::InvalidArgument("missing operation result".into()))?;
-        if result.status == v1::ResultStatus::PendingApproval as i32 && matches!(request.payload, Some(v1::envelope::Payload::HandoffOffer(_))) { return Ok(()); }
+        let result = response.result.as_ref().ok_or_else(|| UnifyError::InvalidArgument("missing operation result".into()))?;
+        if result.status == v1::ResultStatus::PendingApproval as i32 && matches!(request.payload, Some(v1::envelope::Payload::HandoffOffer(_))) { return Ok(response); }
         if result.status != v1::ResultStatus::Ok as i32 {
             let detail = format!("remote operation rejected: {}", result.redacted_context);
             return Err(match v1::ErrorCode::try_from(result.error_code).ok() {
@@ -1847,7 +1926,7 @@ impl PeerRuntime {
                 _ => UnifyError::TransientIo(detail),
             });
         }
-        Ok(())
+        Ok(response)
     }
 
     async fn connect_trusted_peer(
@@ -2065,6 +2144,26 @@ impl PeerRuntime {
         Self::read_operation_result(&mut tls, &mut BytesMut::new(), &env).await?;
         self.mark_peer_reachable(peer_id);
         Ok(())
+    }
+
+    pub async fn browse_gallery(&self, peer_id: PeerId, offset: u32, search: String, album: String, media_type: String) -> Result<v1::GalleryPage, UnifyError> {
+        let mut tls = self.connect_trusted_peer(peer_id).await?;
+        let env = v1::Envelope {
+            protocol_major: PROTOCOL_MAJOR, protocol_minor: PROTOCOL_MINOR,
+            message_id: OperationId::new().as_bytes().to_vec(),
+            sender_id: self.local_peer_id().as_bytes().to_vec(), recipient_id: peer_id.as_bytes().to_vec(),
+            module_id: "m07.gallery".into(), message_kind: v1::MessageKind::Request as i32, schema_version: 1,
+            payload: Some(v1::envelope::Payload::GalleryQuery(v1::GalleryQuery { offset, search, album, media_type })), ..Default::default()
+        };
+        write_envelope(&mut tls, &env, MAX_FRAME_BYTES).await?;
+        let response = Self::read_operation_result(&mut tls, &mut BytesMut::new(), &env).await?;
+        let Some(v1::envelope::Payload::GalleryPage(page)) = response.payload else { return Err(UnifyError::InvalidArgument("missing gallery page".into())); };
+        if page.items.len() > GALLERY_PAGE_SIZE || page.total as usize > GALLERY_MAX_ITEMS || page.albums.len() > GALLERY_MAX_ITEMS
+            || page.items.iter().any(|item| !valid_gallery_item(item)) || page.albums.iter().any(|album| album.len() > 128) {
+            return Err(UnifyError::InvalidArgument("invalid remote gallery page".into()));
+        }
+        self.mark_peer_reachable(peer_id);
+        Ok(page)
     }
 
     pub async fn send_notification(&self, peer_id: PeerId, notification: v1::NotificationEvent) -> Result<(), UnifyError> {

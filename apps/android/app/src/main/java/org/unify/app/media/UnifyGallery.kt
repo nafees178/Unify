@@ -1,69 +1,58 @@
 package org.unify.app.media
 
 import android.content.ContentResolver
-import android.content.ContentUris
+import android.provider.DocumentsContract
 import android.net.Uri
-import android.provider.MediaStore
+import android.graphics.Bitmap
+import android.os.Build
+import android.provider.OpenableColumns
+import android.util.Base64
+import android.util.Size
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.util.UUID
 
-data class LocalMediaItem(
-    val id: Long,
-    val contentUri: Uri,
-    val displayName: String,
-    val bucketName: String,
-    val sizeBytes: Long,
-    val dateAddedSec: Long,
-)
-
-/**
- * Real MediaStore gallery reader for M07 (uses authorized scoped access; no broad filesystem paths).
- */
 object UnifyGallery {
-    fun queryRecentPhotos(
-        resolver: ContentResolver,
-        limit: Int = 50,
-    ): List<LocalMediaItem> {
-        val projection = arrayOf(
-            MediaStore.Images.Media._ID,
-            MediaStore.Images.Media.DISPLAY_NAME,
-            MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
-            MediaStore.Images.Media.SIZE,
-            MediaStore.Images.Media.DATE_ADDED,
-        )
-        val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
-        val items = mutableListOf<LocalMediaItem>()
-        try {
-            resolver.query(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                projection,
-                null,
-                null,
-                sortOrder,
-            )?.use { cursor ->
-                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
-                val bucketCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
-                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
-                val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
-                while (cursor.moveToNext() && items.size < limit) {
-                    val id = cursor.getLong(idCol)
-                    items.add(
-                        LocalMediaItem(
-                            id = id,
-                            contentUri = ContentUris.withAppendedId(
-                                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                                id,
-                            ),
-                            displayName = cursor.getString(nameCol) ?: "photo.jpg",
-                            bucketName = cursor.getString(bucketCol) ?: "Unknown",
-                            sizeBytes = cursor.getLong(sizeCol),
-                            dateAddedSec = cursor.getLong(dateCol),
-                        ),
-                    )
+    /** Builds metadata only from the explicit document-picker selection. */
+    fun selectedCatalog(resolver: ContentResolver, uris: List<Uri>): JSONArray {
+        require(uris.size <= 500) { "Select up to 500 photos or videos" }
+        val items = JSONArray()
+        for (uri in uris.distinct()) {
+            val mime = resolver.getType(uri) ?: continue
+            if (!mime.startsWith("image/") && !mime.startsWith("video/")) continue
+            var name = "Selected media"
+            var size = 0L
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    name = cursor.getString(0) ?: name
+                    if (!cursor.isNull(1)) size = cursor.getLong(1).coerceAtLeast(0)
                 }
             }
-        } catch (_: SecurityException) {
-            // Permission not granted yet; caller shows rationale and photo picker fallback.
+            val modifiedAt = runCatching {
+                resolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else 0L
+                } ?: 0L
+            }.getOrDefault(0L)
+            val thumbnail = if (Build.VERSION.SDK_INT >= 29) runCatching {
+                val bitmap = resolver.loadThumbnail(uri, Size(144, 144), null)
+                try {
+                    val bytes = ByteArrayOutputStream()
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 60, bytes)
+                    Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP).takeIf { it.length <= 16_384 }.orEmpty()
+                } finally { bitmap.recycle() }
+            }.getOrDefault("") else ""
+            items.put(JSONObject().apply {
+                put("item_id", UUID.randomUUID().toString())
+                put("display_name", name.take(60))
+                put("album", "Selected media")
+                put("mime_type", mime)
+                put("size_bytes", size)
+                put("added_at_ms", modifiedAt)
+                put("thumbnail_jpeg_base64", thumbnail)
+            })
         }
         return items
     }
+
 }
