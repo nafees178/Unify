@@ -1,15 +1,23 @@
 # Unify — Current State
 
-Latest implemented work is on local `main`; exact distribution revision and hashes are in `AI/BUILD_INFO.json`. The 24-module scope is active and unfinished. This is a development handoff, with no GitHub release or push authorized.
+Latest implemented work is on local `main` at commit `91c6e9e` (not pushed). Exact distribution revision and SHA-256 hashes are in `AI/BUILD_INFO.json` and `AI/SHA256SUMS.txt`. The full 24-module scope remains active.
 
-## Implemented and evidenced
+## Completed in this redesign & repair checkpoint (`f0a5b7e` → `22b1484` → `91c6e9e`)
 
-- Symmetric authenticated PeerRuntime, Android NSD and QR/SAS pairing, persistent endpoint hints, heartbeat recovery, per-peer permissions and native execution already verified through earlier emulator/core tests.
-- Matching distribution command (`tools/build/build-distribution.ps1 -Verify`) builds Windows portable and Android debug APK and writes checksums and provenance. Native installer is outstanding.
-- Gallery restores authorized selected media across restarts and supports native document permissions, filters and multi-page selection. Backup scheduling and restart acceptance remain open.
-- Android SAF destination synchronization was exercised with a 2,097,183-byte file: copy, unchanged, keep-both conflict, unchanged conflict, revoke/deny, verified hashes. Windows and Android sending roles share the same core.
-- Communications includes per-peer contact browsing and native call/message offers requiring phone user approval. Core and UI/packaging evidence exists; actual native contacts and dialer/composer acceptance remains open.
-- Android screen capture uses MediaProjection foreground consent, MediaCodec AVC and a WebCodecs viewer over authenticated TLS. A 20-frame synthetic H.264 stream was transferred byte-for-byte and decoded. Real device screen mirroring remains to be validated.
-- Windows playback source and Android audio playback/microphone adapters use consent-scoped PCM transport. Native compilation and transport tests are distinct from audible playback, which remains unverified.
-
-See `IMPLEMENTATION_STATUS.md`, `REQUIREMENTS_LEDGER.json`, `TEST_RESULTS.md`, and `SESSION_HANDOFF.md` for evidence and exact remaining tasks. `docs/validation/PHYSICAL_DEVICE_TESTING.md` contains manual acceptance scenarios. OS-backed keys, true drivers, camera streaming, full sync/backup automation, complete UI/settings, and all production acceptance remain outstanding.
+- **Critical runtime fixes**:
+  - `apps/windows/src/lib/binaryIpc.ts` normalizes Tauri binary IPC responses (`ArrayBuffer`, `Uint8Array` with non-zero `byteOffset`, `number[]`) and validates media packet batches, fixing the `DataView` constructor error in `ScreenMirrorPanel.tsx` and `AudioStreamingPanel.tsx` (`6/6` Node unit tests passing).
+  - `UnifyMediaControl.kt` upgraded with `executeRemoteDetailed(...)` and `getCurrentSessionInfo(...)`, returning explicit failure codes (`permission_required`, `no_active_session`, `volume_fixed`, `action_unsupported`, `unknown_command`) instead of opaque booleans.
+  - `tools/test/smoke-android-app.ps1` migrated from `Start-Process` to `System.Diagnostics.Process` with async stdout/stderr capture to fix PowerShell 5.1 `$proc.ExitCode` handling.
+- **Windows desktop redesign (`lucide-react`, Dark/Light/System themes)**:
+  - Exact graphite/indigo palette (`#101318`, `#151820`, `#1D222C`, `#818CF8`, `#F1F5F9`, `#69D6A3`), zero exposed `M01`–`M24` module IDs in the UI.
+  - Device-first shell (`WORKSPACE`, `CONTINUITY`, `Settings`, search + request bell, `Ecosystem online` / `Local network · Encrypted` status bar), global `RequestCenterDrawer`, and dedicated views (`OverviewView`, `DevicesView`, `FilesView`, `GalleryPanel`, `MediaPlayerView`, `DisplayLayoutView`, `CommunicationsPanel`, `ClipboardView`, `NotificationsView`, `InboxView`, `ControlView`, `AutomationExtensionsView`, `SettingsView`).
+- **Android redesign**:
+  - Custom Material 3 `UnifyTheme.kt` matching the exact graphite/indigo design tokens.
+  - Adaptive `NavigationBar` (phones) / `NavigationRail` (tablets/landscape `≥ 600dp`), `My ecosystem` header with live status dot, and redesigned `HomeTab` with a 3×2 Quick Actions grid and zero technical IDs/ports/IPs on Home.
+- **Verification**:
+  - `binaryIpc.ts` unit tests: `6/6` passed.
+  - `cargo test -p unify-core --test p2p_ecosystem --locked`: `2/2` passed.
+  - Windows `pnpm build`, `cargo build --release`, and `tools/test/smoke-windows-desktop.ps1`: passed.
+  - Android `unify-ffi` (`arm64-v8a` & `x86_64`) and `assembleDebug`: passed.
+  - Matching distribution `tools/build/build-distribution.ps1`: built cleanly from `91c6e9e403d11b23875f1d196af19fae41c7513f`.
+  - Emulator visual check: `emulator-5554` showed a system `"Settings isn't responding"` ANR dialog (zero Unify crashes), so visual inspection of the latest APK on a clean emulator or physical device remains open.
