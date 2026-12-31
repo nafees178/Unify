@@ -172,16 +172,81 @@ export function AutomationView({ peers, getAutomationState, toggleRule, configur
   );
 }
 
-export function ExtensionsView() {
-  return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      <div className="empty-state">
-        <Blocks size={34} strokeWidth={1.5} />
-        <p className="empty-state-title">No extensions installed</p>
-        <p className="empty-state-desc">
-          Unify extensions run with explicit capability permissions and isolated execution. Drop verified plugin manifests into your Unify plugins folder to load them.
-        </p>
+export interface PluginEntry {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  author: string;
+  permissions: string[];
+  rejected_permissions: string[];
+  enabled: boolean;
+  manifest_path: string;
+  valid: boolean;
+  status: string;
+}
+
+export function ExtensionsView({
+  listPlugins,
+  setPluginEnabled,
+}: {
+  listPlugins: () => Promise<PluginEntry[]>;
+  setPluginEnabled: (id: string, enabled: boolean) => Promise<void>;
+}) {
+  const [plugins, setPlugins] = useState<PluginEntry[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  const refresh = async () => {
+    setLoading(true);
+    try {
+      setPlugins(await listPlugins());
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void refresh();
+  }, []);
+
+  if (!loading && plugins.length === 0) {
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+        <div className="empty-state">
+          <Blocks size={34} strokeWidth={1.5} />
+          <p className="empty-state-title">No extensions installed</p>
+          <p className="empty-state-desc">
+            Place validated <code>plugin.json</code> manifests inside <code>%LOCALAPPDATA%\Unify\plugins\&lt;id&gt;\</code>. Only scoped permissions (<code>events.read</code>, <code>notifications.send</code>, <code>inbox.write</code>, <code>health.read</code>, <code>files.metadata</code>) are accepted.
+          </p>
+        </div>
       </div>
+    );
+  }
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+      {plugins.map(p => (
+        <div key={p.id} className="card card-compact" style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+          <div className="row-icon"><Blocks size={18} /></div>
+          <div className="row-body">
+            <div className="row-title">{p.name} <span style={{ color: "var(--text-muted)", fontWeight: 400 }}>v{p.version}</span></div>
+            <div className="row-subtitle">{p.description || p.status}</div>
+            <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 3 }}>
+              Scopes: {p.permissions.length ? p.permissions.join(", ") : "none"}
+              {p.rejected_permissions.length ? ` · Blocked: ${p.rejected_permissions.join(", ")}` : ""}
+            </div>
+          </div>
+          <ToggleSwitch
+            checked={p.enabled}
+            label={`Toggle ${p.name}`}
+            onChange={async checked => {
+              if (!p.valid) return;
+              await setPluginEnabled(p.id, checked);
+              await refresh();
+            }}
+          />
+        </div>
+      ))}
     </div>
   );
 }

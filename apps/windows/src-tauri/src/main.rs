@@ -3,6 +3,8 @@
 #[cfg(windows)]
 mod audio_loopback;
 mod display_capture;
+mod dpapi;
+mod plugins;
 mod proximity_automation;
 mod remote_input;
 mod system_components;
@@ -627,6 +629,25 @@ async fn request_continuity_camera(
         .request_continuity_camera(parse_peer_id_hex(&peer_id_hex)?, width, height, fps, bitrate_kbps)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_plugins() -> Vec<plugins::PluginEntry> {
+    plugins::list_plugins()
+}
+
+#[tauri::command]
+fn set_plugin_enabled(plugin_id: String, enabled: bool) -> Result<(), String> {
+    plugins::set_plugin_enabled(&plugin_id, enabled)
+}
+
+#[tauri::command]
+fn get_security_status() -> serde_json::Value {
+    serde_json::json!({
+        "dpapi_available": dpapi::dpapi_available(),
+        "plugins_dir": plugins::plugins_dir().display().to_string(),
+        "tls_resumption_disabled": true,
+    })
 }
 
 #[tauri::command]
@@ -1273,6 +1294,9 @@ fn main() {
             configure_virtual_display_mode,
             request_continuity_camera,
             get_encoder_info,
+            list_plugins,
+            set_plugin_enabled,
+            get_security_status,
             check_system_components,
             refresh_system_components,
             install_system_component,

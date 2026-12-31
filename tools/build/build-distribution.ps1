@@ -51,9 +51,9 @@ try {
         git_commit = $commit; application_version = $config.version; android_version_code = $versionCode
         protocol_version = "$major.$minor"; build_timestamp = [DateTime]::UtcNow.ToString('o')
         artifacts = $hashes
-        verification = [ordered]@{ windows_launch = 'not_run'; android_launch = 'not_run' }
+        verification = [ordered]@{ windows_launch = 'not_run'; windows_stability = 'not_run'; android_launch = 'not_run' }
         runtime_dependencies = @('Windows x64 with Microsoft Edge WebView2 Runtime', 'Android API 29+ on arm64-v8a or x86_64')
-        known_limitations = @('Android debug signing; production signing pending', 'Windows installer tooling not included in this command', 'Physical device interoperability and advanced media/driver features remain pending')
+        known_limitations = @('Android debug signing; production signing pending', 'Windows installer tooling not included in this command', 'Physical 3-device LAN acceptance, WHQL virtual mic/camera/gamepad drivers pending')
     }
     $output = New-Item -ItemType Directory -Path AI -Force
     $hashes | ForEach-Object { "$($_.sha256)  $($_.filename)" } | Set-Content "$stage/SHA256SUMS.txt" -Encoding ascii
@@ -68,7 +68,13 @@ try {
             Expand-Archive $zip $extracted
             & "$root/tools/test/smoke-windows-desktop.ps1" -ExePath (Join-Path $extracted 'unify-desktop.exe')
             $info.verification.windows_launch = 'passed'
-        } catch { $info.verification.windows_launch = 'failed'; $failure += "Windows: $($_.Exception.Message)" }
+            & "$root/tools/test/smoke-windows-stability.ps1" -ExePath (Join-Path $extracted 'unify-desktop.exe') -DurationSeconds 30
+            $info.verification.windows_stability = 'passed'
+        } catch {
+            if ($info.verification.windows_launch -ne 'passed') { $info.verification.windows_launch = 'failed' }
+            else { $info.verification.windows_stability = 'failed' }
+            $failure += "Windows: $($_.Exception.Message)"
+        }
         try {
             Run-Native powershell @('-NoProfile','-ExecutionPolicy','Bypass','-File',"$root/tools/test/smoke-android-app.ps1",'-ApkPath',$apk,'-AdbPath',(Join-Path $AndroidSdk 'platform-tools/adb.exe'))
             $info.verification.android_launch = 'passed'

@@ -30,11 +30,18 @@ export interface SystemComponentsStatus {
   video_encoder?: string | null;
 }
 
+export interface SecurityStatus {
+  dpapi_available: boolean;
+  plugins_dir: string;
+  tls_resumption_disabled: boolean;
+}
+
 interface SettingsViewProps {
   theme: ThemeChoice;
   onThemeChange: (next: ThemeChoice) => void;
   runtime: RuntimeSnapshot | null;
   status: AgentStatus | null;
+  securityStatus?: SecurityStatus | null;
   localIps: string[];
   auditEvents: AuditEvent[];
   systemComponents: SystemComponentsStatus | null;
@@ -61,6 +68,7 @@ export function SettingsView({
   onThemeChange,
   runtime,
   status,
+  securityStatus,
   localIps,
   auditEvents,
   systemComponents,
@@ -236,6 +244,24 @@ export function SettingsView({
                 <div className="settings-row-desc">Numeric verification codes are automatically suppressed from clipboard send.</div>
               </div>
               <span className="pill ok">Enabled</span>
+            </div>
+            <div className="settings-row">
+              <div>
+                <div className="settings-row-title">Windows DPAPI secret protection</div>
+                <div className="settings-row-desc">OS-backed CryptProtectData encryption for local device credentials.</div>
+              </div>
+              <span className={`pill ${securityStatus?.dpapi_available ? "ok" : "warn"}`}>
+                {securityStatus == null ? "Checking…" : securityStatus.dpapi_available ? "Available" : "Unavailable"}
+              </span>
+            </div>
+            <div className="settings-row">
+              <div>
+                <div className="settings-row-title">TLS session resumption</div>
+                <div className="settings-row-desc">Disabled to enforce fresh mutual-TLS certificate verification per session.</div>
+              </div>
+              <span className={`pill ${securityStatus?.tls_resumption_disabled !== false ? "ok" : "warn"}`}>
+                {securityStatus?.tls_resumption_disabled !== false ? "Hardened" : "Default"}
+              </span>
             </div>
           </div>
         )}

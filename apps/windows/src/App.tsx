@@ -31,7 +31,7 @@ import { DisplayLayoutView } from "./components/views/DisplayLayoutView";
 import { MediaPlayerView } from "./components/views/MediaPlayerView";
 import { ControlView } from "./components/views/ControlView";
 import { AutomationView, ExtensionsView } from "./components/views/AutomationExtensionsView";
-import { SettingsView, type SystemComponentsStatus, type ThemeChoice } from "./components/views/SettingsView";
+import { SettingsView, type SecurityStatus, type SystemComponentsStatus, type ThemeChoice } from "./components/views/SettingsView";
 import { RequestCenterDrawer } from "./components/views/RequestCenterDrawer";
 
 interface NoteEntry {
@@ -74,6 +74,7 @@ export function App() {
   const [localIps, setLocalIps] = useState<string[]>([]);
   const [localBattery, setLocalBattery] = useState<{ percent: number; charging: boolean } | null>(null);
   const [systemComponents, setSystemComponents] = useState<SystemComponentsStatus | null>(null);
+  const [securityStatus, setSecurityStatus] = useState<SecurityStatus | null>(null);
   const [clipAutoSync, setClipAutoSync] = useState(() => {
     try { return localStorage.getItem(CLIP_AUTO_KEY) === "true"; } catch { return false; }
   });
@@ -176,6 +177,7 @@ export function App() {
   useEffect(() => {
     if (!agent.isTauri) return;
     agent.checkSystemComponents().then(setSystemComponents).catch(() => {});
+    agent.getSecurityStatus().then(setSecurityStatus).catch(() => {});
     const t = window.setTimeout(() => {
       agent.checkSystemComponents().then(setSystemComponents).catch(() => {});
     }, 3500);
@@ -530,7 +532,12 @@ export function App() {
           />
         );
       case "extensions":
-        return <ExtensionsView />;
+        return (
+          <ExtensionsView
+            listPlugins={agent.listPlugins}
+            setPluginEnabled={agent.setPluginEnabled}
+          />
+        );
       case "settings":
         return (
           <SettingsView
@@ -538,6 +545,7 @@ export function App() {
             onThemeChange={setTheme}
             runtime={runtime}
             status={agent.status}
+            securityStatus={securityStatus}
             localIps={localIps}
             auditEvents={auditEvents}
             systemComponents={systemComponents}

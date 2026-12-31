@@ -121,20 +121,24 @@ export function FilesView({
             ) : (
               <div className="list-stack">
                 {transfers.map(tx => {
-                  const pct = tx.total_bytes > 0 ? Math.round((tx.committed_bytes / tx.total_bytes) * 100) : 0;
+                  const pct = tx.total_bytes > 0 ? Math.min(100, Math.round((tx.committed_bytes / tx.total_bytes) * 100)) : 0;
                   const done = tx.state === "completed";
+                  const failed = tx.state === "failed" || tx.state === "cancelled" || tx.state === "rejected";
                   return (
                     <div key={tx.transfer_id} className="list-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
                       <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                        <div className={`row-icon ${done ? "ok" : ""}`}>
+                        <div className={`row-icon ${done ? "ok" : failed ? "warn" : ""}`}>
                           {done ? <CheckCircle2 size={17} /> : <FileUp size={17} />}
                         </div>
                         <div className="row-body">
                           <div className="row-title">{tx.file_name}</div>
                           <div className="row-subtitle">
-                            {tx.direction === "receive" ? "From" : "To"} {tx.peer_name} · {formatBytes(tx.committed_bytes)} / {formatBytes(tx.total_bytes)} · {tx.state} · {formatRelativeTime(tx.updated_at_ms)}
+                            {tx.direction === "receive" ? "From" : "To"} {tx.peer_name} · {formatBytes(tx.committed_bytes)} / {formatBytes(tx.total_bytes)} ({pct}%) · {tx.state} · {formatRelativeTime(tx.updated_at_ms)}
                           </div>
                         </div>
+                        <span className={`pill ${done ? "ok" : failed ? "warn" : "accent"}`}>
+                          {done ? "Verified" : failed ? tx.state : `${pct}%`}
+                        </span>
                         {tx.saved_path && (
                           <div style={{ display: "flex", gap: 6 }}>
                             <button type="button" className="btn btn-sm" onClick={() => void onOpenReceivedFile(tx.transfer_id, false)}>Open</button>
@@ -142,7 +146,7 @@ export function FilesView({
                           </div>
                         )}
                       </div>
-                      {!done && <ProgressBar value={pct} tone="accent" />}
+                      {!done && !failed && <ProgressBar value={pct} tone="accent" />}
                     </div>
                   );
                 })}

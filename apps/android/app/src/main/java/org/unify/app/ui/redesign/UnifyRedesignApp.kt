@@ -112,7 +112,7 @@ fun UnifyRedesignApp(
     val darkTheme = when (themeMode) {
         "light" -> false
         "dark" -> true
-        else -> true
+        else -> androidx.compose.foundation.isSystemInDarkTheme()
     }
 
     UnifyTheme(darkTheme = darkTheme) {
@@ -441,6 +441,29 @@ fun UnifyRedesignApp(
                                     galleryPerm.launch(perms)
                                 },
                                 onOpenRemoteManager = { subRoute = SubRoute.GalleryManager },
+                                onSendPhotos = { uris ->
+                                    val target = firstOnlinePc?.optString("peer_id")
+                                    if (target == null) {
+                                        notify("No online PC connected")
+                                    } else {
+                                        scope.launch(Dispatchers.IO) {
+                                            var sent = 0
+                                            for (uri in uris) {
+                                                runCatching {
+                                                    val name = context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                                                        if (c.moveToFirst()) c.getString(0) else null
+                                                    }?.takeIf { it.isNotBlank() } ?: "photo-${System.currentTimeMillis()}.jpg"
+                                                    val staged = java.io.File(context.cacheDir, "gal-${System.nanoTime()}-$name")
+                                                    UnifyDocuments.stageDocument(context.contentResolver, uri, staged)
+                                                    val res = UnifyCoreBridge.nativeSendFileToPeer(target, staged.absolutePath, name)
+                                                    staged.delete()
+                                                    if (!res.startsWith("error:")) sent++
+                                                }
+                                            }
+                                            withContext(Dispatchers.Main) { notify("Sent $sent photo(s)") }
+                                        }
+                                    }
+                                },
                             )
                         }
 
@@ -646,10 +669,11 @@ fun UnifyRedesignApp(
 
                         SubRoute.Appearance -> SubPageShell("Appearance", { subRoute = SubRoute.None }) {
                             UnifySettingsGroup {
-                                listOf("dark" to "Dark theme", "light" to "Light theme").forEachIndexed { idx, (key, label) ->
+                                val options = listOf("dark" to "Dark theme", "light" to "Light theme", "system" to "Match system")
+                                options.forEachIndexed { idx, (key, label) ->
                                     UnifySettingsRow(
                                         UnifyIcon.Sun, label,
-                                        showDivider = idx == 0,
+                                        showDivider = idx < options.lastIndex,
                                         trailingToggle = themeMode == key,
                                         onToggle = {
                                             themeMode = key

@@ -429,6 +429,36 @@ export function useUnifyAgent() {
     await invoke<void>("send_input_to_peer", { peerIdHex, action, dx, dy });
   };
 
+  const listPlugins = async () => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return [];
+    return invoke<Array<{
+      id: string;
+      name: string;
+      version: string;
+      description: string;
+      author: string;
+      permissions: string[];
+      rejected_permissions: string[];
+      enabled: boolean;
+      manifest_path: string;
+      valid: boolean;
+      status: string;
+    }>>("list_plugins");
+  };
+
+  const setPluginEnabled = async (pluginId: string, enabled: boolean) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return;
+    await invoke<void>("set_plugin_enabled", { pluginId, enabled });
+  };
+
+  const getSecurityStatus = async () => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    return invoke<{ dpapi_available: boolean; plugins_dir: string; tls_resumption_disabled: boolean }>("get_security_status");
+  };
+
   const getAutomationState = async () => {
     const invoke = getTauriInvoke();
     if (!invoke) return null;
@@ -715,6 +745,9 @@ export function useUnifyAgent() {
     getAutomationState,
     toggleAutomationRule,
     configureProximityLock,
+    listPlugins,
+    setPluginEnabled,
+    getSecurityStatus,
     getClipboardSequence,
     readClipboardText,
     applyClipboardText,
