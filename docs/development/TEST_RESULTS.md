@@ -1,13 +1,16 @@
 # Test and Build Evidence
 
-## Verified P0 Desktop Stability Test (Packaged `unify-desktop.exe` outside repo — `eebffca`)
-- **Command:** `tools/test/smoke-windows-desktop.ps1` + `tools/test/smoke-windows-stability.ps1 -DurationSeconds 30` on extracted `unify-desktop.exe` (`17,251,840` bytes) from `AI/unify-windows-x64-portable.zip` (SHA-256 `51df6bdfeba07a450a0ba83eb67f0cfc457ee5f4cf2f02bc61c9285c517ed7a4`).
+## Verified P0 Desktop Stability Test (Packaged `unify-desktop.exe` outside repo — `8fe6367`)
+- **Command:** `tools/test/smoke-windows-desktop.ps1` + `tools/test/smoke-windows-stability.ps1 -DurationSeconds 30` on extracted `unify-desktop.exe` (`17,253,888` bytes) from `AI/unify-windows-x64-portable.zip` (SHA-256 `e269bb6efbdb99f1c9b279df762cdcca5d20edca25d15deed612cebd83eac86d`).
 - **Results:**
   - `smoke-windows-desktop.ps1`: **PASS** (no dev server, DB & identity present).
   - Forbidden console children (`cmd.exe`, `powershell.exe`, `pwsh.exe`, `where.exe`, `pnputil.exe`, `signtool.exe`): **0**. `FfmpegProbes`: **0**.
   - `Not Responding` count: **0**.
-  - Samples: `t=4s` `34.7 MB / 0.30s / 442 handles` → `t=29s` `34.8 MB / 0.33s / 442 handles`.
+  - Samples: `t=4s` `36.8 MB / 0.22s / 464 handles` → `t=29s` `36.9 MB / 0.30s / 465 handles`.
   - Orphaned children after exit: **0**.
+- **Latest unit & integration tests:**
+  - `unify-desktop`: **7/7 passed** (includes `stylus_pressure_curve_shapes_mid_values`).
+  - `unify-core --test p2p_ecosystem`: **2/2 passed** (`three_peer_symmetric_ecosystem_phone_tablet_without_pc`, `persistent_peer_reconnects_after_restart_and_endpoint_change`).
 - **Android Emulator Verification (`032d856` — `AI/Unify-Android.apk`):**
   - `smoke-android-app.ps1`: **PASS** (`org.unify.app` foreground & alive, PID 2334, `mCurrentFocus=org.unify.app.MainActivity`, 0 crashes).
   - Rendered & visually inspected `AI/android-screenshots/`: `032d-phone-home-dark.png`, `032d-settings-dark.png`, `032d-appearance-light.png`, `032d-tablet-rail.png` (adaptive `UnifyTabletRail` verified).
