@@ -426,13 +426,13 @@ pub fn inspect_all_native() -> SystemComponentsReport {
             signature: if mic_installed {
                 "Verified Windows audio endpoint".into()
             } else {
-                "Optional: VirtualDrivers/Virtual-Audio-Driver (SignPath) or VB-CABLE (WHQL)".into()
+                "Recommended: VB-CABLE Pack 46 (v3.5.2.0, Microsoft WHQL-signed)".into()
             },
             compatibility: "Windows 10/11 x64 · In-app mic mode works without driver".into(),
             details: if mic_installed {
                 format!("Detected endpoint(s): {}", mic_matches.join(", "))
             } else {
-                "No virtual recording endpoint detected. In-app receiver remains available.".into()
+                "Install VB-CABLE independently from https://vb-audio.com/Cable/ (donationware, not bundled) and reboot once. In-app receiver remains available.".into()
             },
             installable: false,
             removable: false,

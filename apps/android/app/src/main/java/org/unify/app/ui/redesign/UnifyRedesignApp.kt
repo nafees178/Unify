@@ -56,6 +56,7 @@ import org.json.JSONObject
 import org.unify.app.media.UnifyCameraStreamService
 import org.unify.app.media.UnifyDisplayViewerActivity
 import org.unify.app.media.UnifyGallery
+import org.unify.app.media.UnifyGalleryBackup
 import org.unify.app.media.UnifyMediaControl
 import org.unify.app.media.UnifyScreenCaptureService
 import org.unify.app.scanner.UnifyScanner
@@ -302,20 +303,35 @@ fun UnifyRedesignApp(
                 Box(Modifier.weight(1f).fillMaxSize()) {
                     when (val r = subRoute) {
                         SubRoute.None -> when (currentTab) {
-                            UnifyNavTab.Home -> RedesignedHomeScreen(
-                                trustedPeers = trustedPeers,
-                                activeSessions = activeSessions,
-                                requestCount = requestCount,
-                                backupLabel = if (firstOnlinePc != null) "Ready for automatic backup" else "Waiting for PC",
-                                backupSubtitle = if (firstOnlinePc != null) "${firstOnlinePc.optString("name")} · Manage gallery scopes" else "Connect your PC to back up photos",
-                                onQrClick = { subRoute = SubRoute.QrPairing },
-                                onRequestsClick = { currentTab = UnifyNavTab.Activity },
-                                onAddDevice = { subRoute = SubRoute.QrPairing },
-                                onOpenDevice = { subRoute = SubRoute.DeviceDetail(it) },
-                                onQuickAction = ::routeAction,
-                                onStopSession = { UnifyCoreBridge.nativeStopMediaSession(it) },
-                                onManageBackup = { subRoute = SubRoute.Gallery },
-                            )
+                            UnifyNavTab.Home -> {
+                                val backupCfg = UnifyGalleryBackup.loadConfig(context)
+                                val backupLabel = when {
+                                    backupCfg.enabled && firstOnlinePc != null -> "Automatic backup on"
+                                    backupCfg.enabled -> "Waiting for PC"
+                                    firstOnlinePc != null -> "Ready for automatic backup"
+                                    else -> "Waiting for PC"
+                                }
+                                val backupSubtitle = when {
+                                    backupCfg.enabled && firstOnlinePc != null -> "Every ${backupCfg.intervalMinutes}m to ${backupCfg.peerName.ifBlank { firstOnlinePc.optString("name") }}"
+                                    backupCfg.enabled -> "Scheduled · Will run when PC connects"
+                                    firstOnlinePc != null -> "${firstOnlinePc.optString("name")} · Manage schedule & scopes"
+                                    else -> "Connect your PC to back up photos"
+                                }
+                                RedesignedHomeScreen(
+                                    trustedPeers = trustedPeers,
+                                    activeSessions = activeSessions,
+                                    requestCount = requestCount,
+                                    backupLabel = backupLabel,
+                                    backupSubtitle = backupSubtitle,
+                                    onQrClick = { subRoute = SubRoute.QrPairing },
+                                    onRequestsClick = { currentTab = UnifyNavTab.Activity },
+                                    onAddDevice = { subRoute = SubRoute.QrPairing },
+                                    onOpenDevice = { subRoute = SubRoute.DeviceDetail(it) },
+                                    onQuickAction = ::routeAction,
+                                    onStopSession = { UnifyCoreBridge.nativeStopMediaSession(it) },
+                                    onManageBackup = { subRoute = SubRoute.Gallery },
+                                )
+                            }
                             UnifyNavTab.Devices -> RedesignedDevicesListScreen(
                                 trustedPeers = trustedPeers,
                                 discoveredPeers = discoveredPeers,
@@ -428,6 +444,7 @@ fun UnifyRedesignApp(
                             val hasPerm = remember(mediaPermRefresh) { UnifyGallery.hasMediaStorePermission(context) }
                             RedesignedGalleryScreen(
                                 hasPermission = hasPerm,
+                                backupTargetPeerId = firstOnlinePc?.optString("peer_id"),
                                 backupTargetName = firstOnlinePc?.optString("name"),
                                 onBack = { subRoute = SubRoute.None },
                                 onRequestPermission = {
@@ -508,6 +525,23 @@ fun UnifyRedesignApp(
                             val target = trustedPeers.firstOrNull { it.optString("peer_id") == r.peerId } ?: firstOnlinePc
                             var text by remember { mutableStateOf(initialSharedText.orEmpty()) }
                             var paused by remember { mutableStateOf(prefs.getBoolean("private_clipboard", false)) }
+                            var clipHistory by remember {
+                                mutableStateOf(
+                                    runCatching {
+                                        val arr = JSONArray(prefs.getString("clip_history", "[]") ?: "[]")
+                                        (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+                                    }.getOrDefault(emptyList()),
+                                )
+                            }
+                            fun recordClip(value: String, targetName: String) {
+                                val next = listOf(
+                                    JSONObject().put("text", value.take(500)).put("target", targetName).put("ts", System.currentTimeMillis()),
+                                ) + clipHistory.take(19)
+                                clipHistory = next
+                                val arr = JSONArray()
+                                next.forEach { arr.put(it) }
+                                prefs.edit().putString("clip_history", arr.toString()).apply()
+                            }
                             UnifySettingsGroup {
                                 UnifySettingsRow(UnifyIcon.Lock, "Private pause", "Block incoming & outgoing clipboard", showDivider = false, trailingToggle = paused, onToggle = {
                                     paused = it
@@ -520,10 +554,23 @@ fun UnifyRedesignApp(
                             Spacer(Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(enabled = target != null && text.isNotBlank() && !paused, onClick = {
+                                    val trimmed = text.trim()
+                                    if (Regex("^\\d{6,8}$").matches(trimmed)) {
+                                        notify("Blocked: looks like a one-time code")
+                                        return@Button
+                                    }
                                     val pid = target!!.optString("peer_id")
+                                    val name = target.optString("name", "Device")
                                     scope.launch(Dispatchers.IO) {
-                                        val res = UnifyCoreBridge.nativeSendClipToPeer(pid, text)
-                                        withContext(Dispatchers.Main) { notify(if (res.startsWith("error:")) res else "Clipboard sent") }
+                                        val res = UnifyCoreBridge.nativeSendClipToPeer(pid, trimmed)
+                                        withContext(Dispatchers.Main) {
+                                            if (res.startsWith("error:")) notify(res)
+                                            else {
+                                                recordClip(trimmed, name)
+                                                text = ""
+                                                notify("Clipboard sent to $name")
+                                            }
+                                        }
                                     }
                                 }) { Text("Send") }
                                 OutlinedButton(onClick = {
@@ -531,31 +578,126 @@ fun UnifyRedesignApp(
                                     text = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
                                 }) { Text("Paste") }
                             }
+                            if (clipHistory.isNotEmpty()) {
+                                Spacer(Modifier.height(12.dp))
+                                UnifySectionHeader("Recent history", "Clear") {
+                                    clipHistory = emptyList()
+                                    prefs.edit().remove("clip_history").apply()
+                                }
+                                clipHistory.forEach { entry ->
+                                    val body = entry.optString("text")
+                                    UnifySurfaceCard {
+                                        Text(body, style = MaterialTheme.typography.bodyMedium, maxLines = 3)
+                                        Spacer(Modifier.height(4.dp))
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text("To ${entry.optString("target")}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            OutlinedButton(onClick = {
+                                                val cm = context.getSystemService(ClipboardManager::class.java)
+                                                cm?.setPrimaryClip(ClipData.newPlainText("Unify", body))
+                                                notify("Copied")
+                                            }) { Text("Copy") }
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         is SubRoute.Inbox -> SubPageShell("Personal inbox", { subRoute = SubRoute.None }) {
                             val target = trustedPeers.firstOrNull { it.optString("peer_id") == r.peerId } ?: firstOnlinePc
                             var note by remember { mutableStateOf("") }
+                            var query by remember { mutableStateOf("") }
+                            var history by remember {
+                                mutableStateOf(
+                                    runCatching {
+                                        val arr = JSONArray(prefs.getString("inbox_history", "[]") ?: "[]")
+                                        (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+                                    }.getOrDefault(emptyList()),
+                                )
+                            }
+                            fun recordInbox(body: String, kind: String, targetName: String) {
+                                val next = listOf(
+                                    JSONObject().put("body", body).put("kind", kind).put("target", targetName).put("ts", System.currentTimeMillis()),
+                                ) + history.take(29)
+                                history = next
+                                val arr = JSONArray()
+                                next.forEach { arr.put(it) }
+                                prefs.edit().putString("inbox_history", arr.toString()).apply()
+                            }
                             OutlinedTextField(note, { note = it }, label = { Text("Note or link URL") }, modifier = Modifier.fillMaxWidth())
                             Spacer(Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(enabled = target != null && note.isNotBlank(), onClick = {
                                     val pid = target!!.optString("peer_id")
+                                    val name = target.optString("name", "Device")
+                                    val body = note.trim()
                                     scope.launch(Dispatchers.IO) {
-                                        val res = UnifyCoreBridge.nativeSendNoteToPeer(pid, note)
+                                        val res = UnifyCoreBridge.nativeSendNoteToPeer(pid, body)
                                         withContext(Dispatchers.Main) {
                                             notify(if (res.startsWith("error:")) res else "Note delivered")
-                                            if (!res.startsWith("error:")) note = ""
+                                            if (!res.startsWith("error:")) {
+                                                recordInbox(body, "note", name)
+                                                note = ""
+                                            }
                                         }
                                     }
                                 }) { Text("Send note") }
-                                OutlinedButton(enabled = target != null && note.startsWith("http"), onClick = {
+                                OutlinedButton(enabled = target != null && note.trim().startsWith("http"), onClick = {
                                     val pid = target!!.optString("peer_id")
+                                    val name = target.optString("name", "Device")
+                                    val url = note.trim()
                                     scope.launch(Dispatchers.IO) {
-                                        val res = UnifyCoreBridge.nativeSendHandoffToPeer(pid, note)
-                                        withContext(Dispatchers.Main) { notify(if (res.startsWith("error:")) res else "Link offered") }
+                                        val res = UnifyCoreBridge.nativeSendHandoffToPeer(pid, url)
+                                        withContext(Dispatchers.Main) {
+                                            notify(if (res.startsWith("error:")) res else "Link offered")
+                                            if (!res.startsWith("error:")) {
+                                                recordInbox(url, "link", name)
+                                                note = ""
+                                            }
+                                        }
                                     }
                                 }) { Text("Hand off URL") }
+                            }
+                            if (history.isNotEmpty()) {
+                                Spacer(Modifier.height(12.dp))
+                                OutlinedTextField(query, { query = it }, label = { Text("Search sent items") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                UnifySectionHeader("Sent items", "Clear") {
+                                    history = emptyList()
+                                    prefs.edit().remove("inbox_history").apply()
+                                }
+                                val filtered = history.filter {
+                                    query.isBlank() || it.optString("body").contains(query, ignoreCase = true)
+                                }
+                                filtered.forEach { entry ->
+                                    val body = entry.optString("body")
+                                    val isLink = entry.optString("kind") == "link"
+                                    UnifySurfaceCard {
+                                        Text(body, style = MaterialTheme.typography.bodyMedium, maxLines = 3)
+                                        Spacer(Modifier.height(4.dp))
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text("${if (isLink) "Link" else "Note"} → ${entry.optString("target")}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                if (isLink) {
+                                                    OutlinedButton(onClick = {
+                                                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(body))) }
+                                                    }) { Text("Open") }
+                                                }
+                                                OutlinedButton(onClick = {
+                                                    val cm = context.getSystemService(ClipboardManager::class.java)
+                                                    cm?.setPrimaryClip(ClipData.newPlainText("Unify", body))
+                                                    notify("Copied")
+                                                }) { Text("Copy") }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
 

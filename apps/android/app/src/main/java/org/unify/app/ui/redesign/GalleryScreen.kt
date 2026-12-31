@@ -32,6 +32,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,6 +40,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,8 +52,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.unify.app.media.GalleryBackupConfig
 import org.unify.app.media.UnifyGallery
+import org.unify.app.media.UnifyGalleryBackup
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -71,6 +76,7 @@ private data class LocalPhotoThumb(
 @Composable
 fun RedesignedGalleryScreen(
     hasPermission: Boolean,
+    backupTargetPeerId: String? = null,
     backupTargetName: String?,
     onBack: () -> Unit,
     onRequestPermission: () -> Unit,
@@ -78,6 +84,7 @@ fun RedesignedGalleryScreen(
     onSendPhotos: (List<Uri>) -> Unit = {},
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var tab by remember { mutableIntStateOf(0) }
     var search by remember { mutableStateOf("") }
     var photos by remember { mutableStateOf<List<LocalPhotoThumb>>(emptyList()) }
@@ -86,6 +93,10 @@ fun RedesignedGalleryScreen(
     var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var previewItem by remember { mutableStateOf<LocalPhotoThumb?>(null) }
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var backupConfig by remember { mutableStateOf(UnifyGalleryBackup.loadConfig(context)) }
+    var backupHistory by remember { mutableStateOf(UnifyGalleryBackup.loadHistory(context)) }
+    var backupRunning by remember { mutableStateOf(false) }
+    val fmtTime = remember { SimpleDateFormat("MMM d, HH:mm", Locale.US) }
 
     LaunchedEffect(previewItem?.id) {
         val item = previewItem
@@ -396,15 +407,124 @@ fun RedesignedGalleryScreen(
 
                     2 -> {
                         UnifySurfaceCard {
-                            Text("Gallery sharing & backup", style = MaterialTheme.typography.titleMedium)
-                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("Automatic backup", style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        if (backupConfig.enabled) "Scheduled every ${backupConfig.intervalMinutes} min"
+                                        else "Paused · Back up new photos automatically",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = backupConfig.enabled,
+                                    enabled = !backupTargetPeerId.isNullOrBlank() || backupConfig.peerId.isNotBlank(),
+                                    onCheckedChange = { enabled ->
+                                        val next = backupConfig.copy(
+                                            enabled = enabled,
+                                            peerId = backupTargetPeerId ?: backupConfig.peerId,
+                                            peerName = backupTargetName ?: backupConfig.peerName,
+                                        )
+                                        backupConfig = next
+                                        UnifyGalleryBackup.saveAndApply(context, next)
+                                    },
+                                )
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("Wi-Fi only (unmetered)", style = MaterialTheme.typography.bodyMedium)
+                                Switch(
+                                    checked = backupConfig.wifiOnly,
+                                    onCheckedChange = { wifi ->
+                                        val next = backupConfig.copy(wifiOnly = wifi)
+                                        backupConfig = next
+                                        UnifyGalleryBackup.saveAndApply(context, next)
+                                    },
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("While charging only", style = MaterialTheme.typography.bodyMedium)
+                                Switch(
+                                    checked = backupConfig.chargingOnly,
+                                    onCheckedChange = { chg ->
+                                        val next = backupConfig.copy(chargingOnly = chg)
+                                        backupConfig = next
+                                        UnifyGalleryBackup.saveAndApply(context, next)
+                                    },
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(15L to "15m", 60L to "1h", 360L to "6h", 1440L to "24h").forEach { (mins, label) ->
+                                    val active = backupConfig.intervalMinutes == mins
+                                    if (active) {
+                                        Button(onClick = {}) { Text(label) }
+                                    } else {
+                                        OutlinedButton(onClick = {
+                                            val next = backupConfig.copy(intervalMinutes = mins)
+                                            backupConfig = next
+                                            UnifyGalleryBackup.saveAndApply(context, next)
+                                        }) { Text(label) }
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
                             Text(
-                                "Choose whether paired PCs can browse your entire accessible library, selected albums, or individual items. New photos in authorized scopes are included automatically.",
-                                style = MaterialTheme.typography.bodyMedium,
+                                "${UnifyGalleryBackup.manifestCount(context)} item(s) tracked for incremental deduplication.",
+                                style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Spacer(Modifier.height(10.dp))
-                            Button(onClick = onOpenRemoteManager) { Text("Configure sharing & backup") }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    enabled = !backupRunning && (!backupTargetPeerId.isNullOrBlank() || backupConfig.peerId.isNotBlank()),
+                                    onClick = {
+                                        val next = backupConfig.copy(
+                                            peerId = backupTargetPeerId ?: backupConfig.peerId,
+                                            peerName = backupTargetName ?: backupConfig.peerName,
+                                        )
+                                        backupConfig = next
+                                        UnifyGalleryBackup.saveAndApply(context, next)
+                                        backupRunning = true
+                                        scope.launch {
+                                            UnifyGalleryBackup.executeIncrementalBackup(context)
+                                            backupHistory = UnifyGalleryBackup.loadHistory(context)
+                                            backupRunning = false
+                                        }
+                                    },
+                                ) { Text(if (backupRunning) "Backing up…" else "Back up now") }
+                                OutlinedButton(onClick = onOpenRemoteManager) { Text("Sharing scopes") }
+                            }
+                        }
+                        if (backupHistory.isNotEmpty()) {
+                            Spacer(Modifier.height(8.dp))
+                            UnifySectionHeader("Backup history", "Clear") {
+                                UnifyGalleryBackup.clearHistory(context)
+                                backupHistory = emptyList()
+                            }
+                            backupHistory.forEach { run ->
+                                UnifySurfaceCard {
+                                    Text(run.status, style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        "${fmtTime.format(Date(run.timestampMs))} · ${run.copied} copied · ${run.skipped} skipped · ${run.failed} failed",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
