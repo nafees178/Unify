@@ -298,6 +298,27 @@ export function useUnifyAgent() {
     return invoke("get_local_health");
   };
 
+  const getVirtualDisplayStatus = async (): Promise<{
+    driver_pipe_present: boolean;
+    pipe_path: string;
+    status: string;
+    displays: Array<{
+      id: string;
+      name: string;
+      width: number;
+      height: number;
+      refresh_hz: number;
+      x: number;
+      y: number;
+      primary: boolean;
+      is_virtual: boolean;
+    }>;
+  } | null> => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    return invoke("get_virtual_display_status");
+  };
+
   const checkSystemComponents = async (): Promise<{
     virtual_display_driver: string;
     virtual_display_pipe: string;
@@ -553,6 +574,7 @@ export function useUnifyAgent() {
     clearPeerSyncDestination,
     syncFolderToPeer,
     getLocalHealth,
+    getVirtualDisplayStatus,
     checkSystemComponents,
     getClipboardSequence,
     readClipboardText,

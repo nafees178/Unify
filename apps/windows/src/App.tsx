@@ -472,6 +472,7 @@ export function App() {
           <DisplayLayoutView
             peers={trusted}
             sessions={runtime?.media_sessions ?? []}
+            getDisplayStatus={agent.getVirtualDisplayStatus}
             requestMirror={agent.requestScreenMirror}
             takePackets={agent.takeScreenPackets}
             stopSession={agent.stopMediaSession}

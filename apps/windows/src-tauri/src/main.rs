@@ -2,6 +2,7 @@
 
 #[cfg(windows)]
 mod audio_loopback;
+mod virtual_display;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -498,15 +499,21 @@ fn send_media_key(command: String) -> Result<bool, String> {
 }
 
 #[tauri::command]
+fn get_virtual_display_status() -> virtual_display::VirtualDisplayStatus {
+    virtual_display::get_status()
+}
+
+#[tauri::command]
+fn send_vdd_command(command: String) -> Result<String, String> {
+    virtual_display::send_vdd_command(&command)
+}
+
+#[tauri::command]
 fn check_system_components() -> serde_json::Value {
-    let vdd_pipe_present = if cfg!(target_os = "windows") {
-        std::path::Path::new(r"\\.\pipe\MTTVirtualDisplayPipe").exists()
-    } else {
-        false
-    };
+    let vdd_pipe_present = virtual_display::probe_vdd_pipe();
     serde_json::json!({
         "virtual_display_driver": if vdd_pipe_present { "detected" } else { "not_installed" },
-        "virtual_display_pipe": r"\\.\pipe\MTTVirtualDisplayPipe",
+        "virtual_display_pipe": virtual_display::VDD_NAMED_PIPE,
         "virtual_microphone": "not_installed",
         "virtual_camera": "not_installed",
         "virtual_gamepad": "not_installed",
@@ -1004,6 +1011,8 @@ fn main() {
             pick_and_send_files,
             open_received_file,
             send_media_key,
+            get_virtual_display_status,
+            send_vdd_command,
             check_system_components,
             get_clipboard_sequence,
             read_clipboard_text,

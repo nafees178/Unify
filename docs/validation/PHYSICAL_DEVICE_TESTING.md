@@ -1,24 +1,86 @@
-# Physical Device Validation — Current Development Build
+# Unify — Physical Device Testing Guide (Windows PC, Android Phone, Android Tablet)
 
-Download both artifacts from the same local `AI/BUILD_INFO.json` revision. Extract the full Windows portable ZIP and run `unify-desktop.exe`; install `Unify-Android.apk` on Android. Preserve the existing identity if upgrading from the same debug signing key. Use synthetic files and test contacts on a private LAN. No cloud account or legacy invitation JSON is required for the main peer flows.
+Use matching artifacts from the same `AI/BUILD_INFO.json` revision:
+- **Windows:** Extract [unify-windows-x64-portable.zip](../../AI/unify-windows-x64-portable.zip) outside the repo and run `unify-desktop.exe` (no dev server required).
+- **Android (phone & tablet):** Install [Unify-Android.apk](../../AI/Unify-Android.apk) on both devices.
 
-## Highest-priority tests to perform now
+> All status indicators below are truthful to the current implementation. Features marked **Incomplete / Driver pending** must not be expected to complete end-to-end yet.
 
-1. **Pairing and restart.** On Windows open Welcome / Pair and display its QR. On Android Home choose Scan Pairing QR or Choose Pairing QR Image. Compare the six-digit codes and confirm both. Repeat in reverse using Android Show My Pairing QR if available. On the same Wi-Fi verify Nearby discovery, no duplicate trusted cards, Android Home Available status and reconnection after closing/reopening both applications. Try manual IP fallback only if discovery fails. Repeat phone↔tablet with the PC offline.
-2. **Notes, clipboard, ring and URL.** Enable the incoming grant on the intended receiver for each feature. Send notes both ways. Clipboard: copy independent test text on one device, send, then paste into an independent app on receiver; keep Android foreground. Verify Private Pause denies updates. Find Device: ring the remote target, listen for actual sound/vibration, press Stop, check timeout. Offer a safe URL and verify Open Link and Decline, with no automatic browser launch. Toggle grants off and confirm denial.
-3. **Files.** Android Files → select recipient → Pick & Send Files, then Windows Transfer Center → send to Android. Try 2 MiB and 100 MiB files, verify history/progress and hashes, send the same filename twice to check preservation. On Android verify Open/Save copy. Persistent resume/manual approval/cancel are pending; an interrupted transfer should report failure, not success.
-4. **Gallery.** Android Tools → select PC → Select media to share. Choose synthetic photo and video documents. Windows Gallery & Files → Remote Gallery → Browse, filter by media and search, download originals and inspect Transfers. Repeat from another Android peer. Restart Android and try browsing the same selection, then Stop sharing and verify denial. Multiple named albums, scheduled backup and full video preview are pending.
-5. **Folder sync.** On either receiver use Folder synchronization → select source peer → Choose receive folder (Windows Gallery & Files or Android Files). Select an empty test directory via picker. On sender choose source folder containing nested synthetic documents → Synchronize selected folder. Repeat unchanged, then edit the same destination filename independently, modify source and rerun. Expect preserved destination original and conflict copy for the incoming version. Verify hashes and Stop receiving denial. Exercise Windows→Android, Android→Windows and Android→Android. Use files smaller than 512 MB for Android source staging. Scheduling and bidirectional revision reconciliation remain open.
-6. **Calls and contacts.** Android Tools → select PC → Communications → Allow contact browsing, approve Android READ_CONTACTS, then Allow call and message requests. Create a synthetic contact. Windows Communications → select phone → Browse contacts/search; select contact → Call or Message. Phone shows a request with Open dialer/Open composer and Decline; inspect the prefilled number/draft, then leave the native app without placing a call or sending SMS. Test background notification, grant off, decline and expiry. Reverse Android phone browsing where available.
-7. **Screen mirror.** Windows Display & Media → Mirror Android screen → select connected Android → choose 720p, 20 FPS, 2 Mbps → Request screen. On Android open Unify and Review screen sharing, approve Android's system capture prompt. Confirm the Windows canvas shows live motion as you scroll on Android. Try fullscreen, rotate device, inspect rendered-frame/dropped-frame counters and RTT. Press Stop on Windows and repeat with Android local Stop or OS screen sharing notification. Deny the system prompt and verify no capture. This is newly implemented and actual native screen acceptance remains open; use ordinary synthetic screens, not sensitive apps.
-8. **Windows audio → Android.** Android Tools → selected connected PC → Audio streaming → Listen to PC audio. Windows Media Controls or Display & Media → Audio streaming → Allow audio sharing. Play a short spoken or synthetic tone from a local source at comfortable volume. Confirm actual Android playback. Test mute/volume, Stop both ends, restart session, try 60/100/160 ms buffers. Default Windows render endpoint is captured. This is newly implemented; audible playback has not yet been verified.
-9. **Android microphone → Windows.** Windows Media Controls or Display & Media → Audio streaming → select phone → Request microphone. On Android Share microphone and approve OS RECORD_AUDIO. Speak a short test phrase or tap near device, verify actual Unify playback on Windows, test Android microphone gain/mute and Windows output mute/volume, Stop both ends, revoke peer and confirm capture ends. In-app playback is implemented; Windows system virtual microphone device is pending. Avoid sensitive audio and use headphones if possible to avoid feedback.
-10. **Notifications and health.** Android settings grant notification access, allowlist a synthetic source and opt in peer forwarding. Post synthetic update/dismiss and confirm in Windows in-app Notifications. Test disallowed source and sensitive code filter. Enable health report/share permissions then compare actual battery, charging/storage and stale state after disconnect.
+---
 
-## Reporting
+## 1. Pairing, Discovery & Reconnection
+- **Devices:** Windows PC + Android phone + Android tablet (same Wi-Fi).
+- **Status:** Implemented (automated core tests passed; physical 3-device LAN acceptance pending).
+- **Steps:**
+  1. Open Unify on Windows (`Overview` → **Add device**) to show the QR code.
+  2. On Android `Home`, scan or pick the QR image (or tap **Pair** on a nearby card).
+  3. Confirm the matching 6-digit code on **both** devices (Windows: top-right **Bell** button opens the global `Requests` drawer).
+  4. Restart both apps and confirm trusted devices reconnect automatically with **no duplicate** cards in Nearby.
+  5. Close Windows Unify and verify Phone ↔ Tablet still show connected and can send a note.
 
-For each test report source and target model/OS, artifact commit from `AI/BUILD_INFO.json`, which grant was enabled, expected vs observed effect, error text/screenshot and approximate file size/latency. For ring and audio distinguish actual audible output from a success acknowledgement. For screen mirror distinguish displayed moving frames from a connected session indicator. Physical failures do not require deleting paired identity or disabling OS protections.
+## 2. Screen Mirroring (Android → Windows)
+- **Devices:** Windows PC + Android phone/tablet.
+- **Status:** Implemented with `binaryIpc.ts` `DataView` fix (WebView2 live rendering pending physical test).
+- **Initiates:** Windows (`Devices` → select phone/tablet → **Mirror screen**, or `Displays` → **Mirror screen**).
+- **Approves:** Android (incoming request card + OS `MediaProjection` capture prompt).
+- **Expected:** Live moving screen renders on Windows with frame count, dropped-frame count, bitrate, and latency. Fullscreen works.
+- **Stop:** Press **Stop** on Windows or Android local Stop / OS screen-sharing notification.
+- **If it fails:** Note the exact error banner text (verify no `DataView` error occurs).
 
-## Deferred acceptance (implementation pending)
+## 3. Extended Windows Display (Windows → Tablet)
+- **Devices:** Windows PC + Android tablet.
+- **Component required:** Optional signed `VirtualDrivers/Virtual-Display-Driver` (per `ADR-0005`, named pipe `\\.\pipe\MTTVirtualDisplayPipe`).
+- **Status:** Real Win32 display enumeration & VDD pipe detection implemented (`Displays` & `Settings → System Components`). Driver installation and WGC/virtual-monitor capture pipeline pending.
+- **Check:** Open **Displays** to inspect your actual connected Windows monitors (real names, resolutions, refresh rates, primary/virtual flags). Open **Settings → System Components** to see truthful driver status.
 
-True extended monitor, virtual camera, virtual microphone device, universal input/controller/stylus migration, automatic notification replies, background clipboard workflow, document scanner improvements, proximity-lock live integration, hotspot policy, sandboxed plugins, live automation, full UI/settings and driver signing remain open. See `docs/development/IMPLEMENTATION_STATUS.md` and `REQUIREMENTS_LEDGER.json` for full remaining scope.
+## 4. Universal Clipboard (Auto-sync)
+- **Devices:** Windows PC + Android phone/tablet.
+- **Status:** App-level Win32 `GetClipboardSequenceNumber()` auto-sync implemented (`App.tsx`). Android background clipboard writes remain OS-restricted.
+- **Steps:**
+  1. On Windows, open `Clipboard`, select a target Android device, enable **Auto-sync PC copies**.
+  2. Switch to **Overview** or minimize Unify, then copy ordinary text in Notepad or a browser.
+  3. Confirm it auto-syncs without returning to `Clipboard` (history persists across restart).
+  4. Copy a 6-digit number (e.g., `123456`) and verify OTP filtering suppresses it.
+  5. Enable **Private pause** and confirm transfers are blocked.
+  6. Keep Unify closed/backgrounded on Android when sending from Windows and verify the clear OS restriction message reaches Windows instead of an opaque error.
+
+## 5. Full Gallery & Album Sharing (`MediaStore`)
+- **Devices:** Android phone/tablet → Windows PC.
+- **Status:** Implemented (3 scopes: entire accessible library, selected albums, selected individual items) with persisted `gallery_scopes`. Scheduled automatic backup pending.
+- **Steps:**
+  1. On Android `Tools` → `Gallery` → select PC → tap **Share entire accessible library** (or **Pick albums** to choose real bucket chips like `Camera`, `Screenshots`, `Downloads`).
+  2. Grant Android photo/video permission.
+  3. On Windows `Gallery`, select the phone/tablet and tap **Browse**.
+  4. Test album sidebar, date grouping, search, Photos/Videos filter, fullscreen preview modal, and multi-select **Download original**.
+  5. Take a new synthetic photo on Android, restart Unify, and verify `restoreSelections` picks up the new photo automatically.
+  6. Tap **Stop sharing my gallery** on Android and verify Windows can no longer browse.
+
+## 6. Remote Media Controls
+- **Devices:** Windows PC ↔ Android phone/tablet.
+- **Status:** Implemented with end-to-end detailed error propagation (`executeRemoteDetailed` → `nativeCompleteActionWithReason` → `peer_runtime.rs`).
+- **Steps:**
+  1. Open Windows `Media`, select your Android phone/tablet.
+  2. Test **Play/Pause**, **Previous**, **Next**, **Volume Up/Down**, **Mute**.
+  3. Test with Notification Access disabled on Android — verify Windows shows the specific `"Notification Access is required..."` message instead of `"receiving app could not execute the request"`.
+  4. Test with no active player — verify Windows shows `"No active media player session found..."`.
+
+## 7. Wireless Microphone (Android → Windows) & Audio Streaming (Windows → Android)
+- **Devices:** Windows PC + Android phone.
+- **Status:** Consent-scoped PCM transport implemented (`binaryIpc.ts` fix applied). Physical audible output and virtual recording endpoint pending.
+- **Mic steps:** Windows `Devices` → select phone → **Microphone** (or `Media` → **Request microphone**). Approve Android `RECORD_AUDIO` prompt. Confirm audible playback inside Unify on Windows, test gain/mute/buffer, press **Stop**.
+- **PC Audio steps:** Android `Tools` → select PC → **Listen to PC audio**. Windows top-right **Bell** (`Requests`) or `Media` → **Allow**. Confirm audible playback on Android and test volume/mute/Stop.
+
+## 8. File Sharing, Folder Sync, Contacts, Notifications, Inbox, Handoff, Find Device
+- **Files:** Windows `Files` → choose recipient → **Choose files** (or drag-and-drop). Verify progress bar, SHA-256 completion, Open/Folder actions.
+- **Folder Sync:** Windows `Files` → **Folder Sync & Backup** tab. Test nested folder copy, unchanged skip, and keep-both conflict copy.
+- **Calls / Contacts:** Windows `Calls` (`Contacts` / `Calls` / `Messages` tabs). Requires `READ_CONTACTS` and per-peer grants on Android; calls/SMS open native apps after phone confirmation.
+- **Notifications:** Enable Android Notification Access + app allowlist → verify live alerts in Windows `Notifications`.
+- **Inbox & Handoff:** Windows `Inbox` → send note or URL → verify Android receives note / offers `Open Link` or `Decline`.
+- **Find Device:** Windows `Devices` → select phone → **Find device** → verify real sound/vibration and Stop.
+
+## 9. Incomplete / Pending Hardware Features
+- **Remote Controller / Universal Mouse & Keyboard (`Control`):** UI shell complete; PeerRuntime input lease transport pending.
+- **Stylus Bridge:** Drawing pad & calibration UI pending Windows Ink bridge.
+- **Continuity Camera (Virtual Webcam):** Media Foundation virtual camera registration pending.
+- **Virtual Microphone / Virtual Gamepad:** Optional signed driver integration pending.
+- **Automation & Extensions:** Preview/dry-run templates only; sandboxed execution runtime pending.
