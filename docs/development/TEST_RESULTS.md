@@ -1,12 +1,12 @@
 # Test and Build Evidence
 
-## Verified P0 Desktop Stability Test (Packaged `unify-desktop.exe` outside repo — `7df4174`)
-- **Command:** `tools/test/smoke-windows-desktop.ps1` + `tools/test/smoke-windows-stability.ps1 -DurationSeconds 30` on extracted `unify-desktop.exe` (`17,337,856` bytes) from `AI/unify-windows-x64-portable.zip` (SHA-256 `83fc1910645ff62cbc34cd1e4a96fad9f6ea0e529119a2c70f2a82a18cf6ad5b`).
+## Verified P0 Desktop Stability Test (Packaged `unify-desktop.exe` outside repo — `d5224d5`)
+- **Command:** `tools/test/smoke-windows-desktop.ps1` + `tools/test/smoke-windows-stability.ps1 -DurationSeconds 30` on extracted `unify-desktop.exe` (`17,490,432` bytes) from `AI/unify-windows-x64-portable.zip` (SHA-256 `796d50e0b0e549bdeed064afa239cf2d0beafa66686ec6da4138ce9b75e8a028`).
 - **Results:**
   - `smoke-windows-desktop.ps1`: **PASS** (no dev server, DB & identity present).
   - Forbidden console children (`cmd.exe`, `powershell.exe`, `pwsh.exe`, `where.exe`, `pnputil.exe`, `signtool.exe`): **0**. `FfmpegProbes`: **0**.
   - `Not Responding` count: **0**.
-  - Samples: `t=4s` `34.8 MB / 0.14s / 444 handles` → `t=29s` `34.8 MB / 0.23s / 443 handles`.
+  - Samples: `t=4s` `37.1 MB / 0.22s / 474 handles` → `t=29s` `37.1 MB / 0.30s / 475 handles`.
   - Orphaned children after exit: **0**.
 - **Latest unit & integration tests:**
   - `unify-discovery`: **5/5 passed** (includes `live_adapter_enum_and_mdns_bind_smoke`: verified live on this PC that `vgate0` VPN is excluded, `Wi-Fi 192.168.0.103` is selected, and `SO_REUSEADDR` binds `0.0.0.0:5353`).
