@@ -1,5 +1,17 @@
 # Test and Build Evidence
 
+## Verified Matching Distribution & Regression Gate (`d4dffa1`)
+- **Distribution:** `tools/build/build-distribution.ps1 -AndroidSdk D:\AndroidStudio -JavaHome C:\Users\Nafees\.jdks\jbr-17.0.14` → **PASS** (`d4dffa11de301f7b85107f3c5af4707430f10a4a`).
+  - `AI/unify-windows-x64-portable.zip`: SHA-256 `d81756d4edfb8a5391ddbc67d67ef21e7d482da8c8e66f0c9e39430c18492c36` (`unify-desktop.exe`: `17,562,112` bytes).
+  - `AI/Unify-Android.apk`: SHA-256 `6cd7a31ac5b2e82c554f3eb3191721b0958a59c525a7e5c2a3dde6c28dc1a1c0`.
+- **Packaged Windows Stability (`smoke-windows-desktop.ps1` + 30s `smoke-windows-stability.ps1` outside repo on `d4dffa1`):**
+  - **PASS** — `NotResponding=0`, `ForbiddenChildren=0`, `FfmpegProbes=0`, `Orphans=0`.
+  - Opened real user persistent DB (`389,120` bytes) cleanly. Samples: `t=4s` `35.8 MB / 0.23s / 458 handles` → `t=29s` `36.2 MB / 0.36s / 459 handles`.
+- **Android Emulator Verification (`Medium_Phone_API_37.0` booted from `D:\AndroidAvd`):**
+  - `smoke-android-app.ps1` (`d4dffa1`): **PASS** (`org.unify.app` foreground & alive, PID `4723`, `logcat -b crash` clean).
+  - Visually inspected real rendered screenshots: `AI/android-screenshots/d4d-notifications-settings.png` (Notification Access, Forward all apps, Include previews, Interactive Control Accessibility) and `AI/android-screenshots/d4d-gamepad.png` (LT/LB/RB/RT, D-pad, Y/X/B/A, dual analog sticks L/R, Select/Home/Start).
+- **Automated Tests (`d4dffa1`):** `unify-desktop` **8/8 passed** (`0.35s`), Windows `tsc --noEmit && vite build` **PASS** (`415.04 kB`), Android `:app:compileDebugKotlin` & `assembleDebug` **BUILD SUCCESSFUL**.
+
 ## Verified Matching Distribution & Regression Gate (`25bd47e` / `8cf5875` / `3e901c5` / `f216fde`)
 - **Distribution:** `tools/build/build-distribution.ps1 -AndroidSdk D:\AndroidStudio -JavaHome C:\Users\Nafees\.jdks\jbr-17.0.14` → **PASS** (`25bd47e28c6dfdbb84f20da91dab828a73cb9f7d`).
   - `AI/unify-windows-x64-portable.zip`: SHA-256 `d7b21b45ee95f10b9874ac94a05c3caae0dc9193b75cf0306bf9146be81b80f6` (`unify-desktop.exe`: `17,519,104` bytes).
