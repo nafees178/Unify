@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Clipboard, Copy, RefreshCw, Send, ShieldAlert } from "lucide-react";
 import type { RuntimeSnapshot } from "../../hooks/useUnifyAgent";
-import { ToggleSwitch } from "../ui/Primitives";
+import { PermissionErrorNotice, ToggleSwitch } from "../ui/Primitives";
 
 export interface ClipboardHistoryEntry {
   text: string;
@@ -23,6 +23,7 @@ interface ClipboardViewProps {
   onReadLocal: () => Promise<string | null>;
   onApplyLocal: (text: string) => Promise<boolean | null>;
   onSendToPeer: (peerId: string, text: string) => Promise<string | null>;
+  onOpenDevicePermissions?: (peerId: string) => void;
 }
 
 export function ClipboardView({
@@ -39,6 +40,7 @@ export function ClipboardView({
   onReadLocal,
   onApplyLocal,
   onSendToPeer,
+  onOpenDevicePermissions,
 }: ClipboardViewProps) {
   const peers = runtime?.trusted_peers ?? [];
   const paused = runtime?.clipboard_paused ?? false;
@@ -141,7 +143,15 @@ export function ClipboardView({
             <Send size={14} /> {target ? `Send to ${selectedPeer?.name ?? "device"}` : "Copy locally"}
           </button>
         </div>
-        {(error || autoError) && <div className="alert danger">{error || autoError}</div>}
+        {(error || autoError) && (
+          <PermissionErrorNotice
+            message={error || autoError}
+            peerName={selectedPeer?.name}
+            featureHint="Receive clipboard"
+            onOpenPermissions={target && onOpenDevicePermissions ? () => onOpenDevicePermissions(target) : undefined}
+            onRetry={draft.trim() && !busy ? () => void handleSend() : undefined}
+          />
+        )}
         {(status || autoStatus) && <div className="alert ok">{status || autoStatus}</div>}
       </div>
 

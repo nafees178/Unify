@@ -438,6 +438,7 @@ export function App() {
             clearDestination={agent.clearPeerSyncDestination}
             syncToPeer={agent.syncFolderToPeer}
             runLocalBackup={agent.runOneWaySync}
+            onOpenDevicePermissions={handleSelectDevice}
           />
         );
       case "gallery":
@@ -464,6 +465,7 @@ export function App() {
             onReadLocal={agent.readClipboardText}
             onApplyLocal={agent.applyClipboardText}
             onSendToPeer={agent.sendClipToPeer}
+            onOpenDevicePermissions={handleSelectDevice}
           />
         );
       case "notifications":
@@ -525,6 +527,7 @@ export function App() {
             revokeLease={agent.revokeInputLease}
             setPressureCurve={agent.setStylusPressureCurve}
             sendInput={agent.sendInputToPeer}
+            onOpenDevicePermissions={handleSelectDevice}
           />
         );
       case "automation":

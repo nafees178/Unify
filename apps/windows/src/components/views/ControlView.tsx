@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Keyboard, MousePointer, PenTool, ShieldCheck, Square } from "lucide-react";
 import type { RuntimeTrustedPeer } from "../../hooks/useUnifyAgent";
+import { PermissionErrorNotice } from "../ui/Primitives";
 
 interface InputLeaseStatus {
   active: boolean;
@@ -17,11 +18,12 @@ interface ControlViewProps {
   revokeLease: () => Promise<InputLeaseStatus | null>;
   setPressureCurve: (curve: "soft" | "balanced" | "firm") => Promise<string>;
   sendInput: (peerId: string, action: string, dx: number, dy: number) => Promise<void>;
+  onOpenDevicePermissions?: (peerId: string) => void;
 }
 
 const PRESSURE_CURVE_KEY = "unify.stylus.pressure_curve.v1";
 
-export function ControlView({ peers, getLeaseStatus, grantLease, revokeLease, setPressureCurve, sendInput }: ControlViewProps) {
+export function ControlView({ peers, getLeaseStatus, grantLease, revokeLease, setPressureCurve, sendInput, onOpenDevicePermissions }: ControlViewProps) {
   const [target, setTarget] = useState(() => peers.find(p => p.online)?.peer_id ?? peers[0]?.peer_id ?? "");
   const [tab, setTab] = useState<"touchpad" | "stylus">("touchpad");
   const [lease, setLease] = useState<InputLeaseStatus | null>(null);
@@ -127,7 +129,14 @@ export function ControlView({ peers, getLeaseStatus, grantLease, revokeLease, se
         </select>
       </div>
 
-      {error && <div className="alert danger">{error}</div>}
+      {error && (
+        <PermissionErrorNotice
+          message={error}
+          peerName={selected?.name}
+          featureHint="Remote control & stylus"
+          onOpenPermissions={target && onOpenDevicePermissions ? () => onOpenDevicePermissions(target) : undefined}
+        />
+      )}
       {status && !error && <div className="alert ok">{status}</div>}
 
       {tab === "touchpad" ? (

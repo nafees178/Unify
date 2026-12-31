@@ -4,7 +4,7 @@ import type { RuntimeSnapshot } from "../../hooks/useUnifyAgent";
 import { LocalBackupPanel } from "../LocalBackupPanel";
 import { RemoteSyncPanel } from "../RemoteSyncPanel";
 import { formatBytes, formatRelativeTime } from "../ui/DeviceIcon";
-import { ProgressBar } from "../ui/Primitives";
+import { PermissionErrorNotice, ProgressBar } from "../ui/Primitives";
 
 interface FilesViewProps {
   runtime: RuntimeSnapshot | null;
@@ -16,6 +16,7 @@ interface FilesViewProps {
   clearDestination: (peerId: string) => Promise<void>;
   syncToPeer: (peerId: string, source: string) => Promise<{ copied_files: number; skipped_unchanged: number; copied_bytes: number; conflict_copies: number }>;
   runLocalBackup: (source: string, destination: string) => Promise<{ copied_files: number; skipped_unchanged: number; copied_bytes: number; conflict_copies: number } | null>;
+  onOpenDevicePermissions?: (peerId: string) => void;
 }
 
 export function FilesView({
@@ -28,6 +29,7 @@ export function FilesView({
   clearDestination,
   syncToPeer,
   runLocalBackup,
+  onOpenDevicePermissions,
 }: FilesViewProps) {
   const peers = runtime?.trusted_peers ?? [];
   const transfers = runtime?.transfers ?? [];
@@ -111,7 +113,15 @@ export function FilesView({
             </div>
           </div>
 
-          {error && <div className="alert danger" role="alert">{error}</div>}
+          {error && (
+            <PermissionErrorNotice
+              message={error}
+              peerName={selectedPeer?.name}
+              featureHint="Receive files"
+              onOpenPermissions={target && onOpenDevicePermissions ? () => onOpenDevicePermissions(target) : undefined}
+              onRetry={selectedPeer?.online && !busy ? () => void sendFiles() : undefined}
+            />
+          )}
           {status && <div className="alert ok" role="status">{status}</div>}
 
           <section>

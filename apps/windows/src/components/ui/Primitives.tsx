@@ -61,3 +61,55 @@ export function ProgressBar({
     </div>
   );
 }
+
+/**
+ * Actionable recovery banner replacing bare `ERROR_CODE_PERMISSION_REQUIRED` errors
+ * with which device grants the permission, a direct link to Device Details → Permissions,
+ * and an optional Retry button.
+ */
+export function PermissionErrorNotice({
+  message,
+  peerName,
+  featureHint,
+  onOpenPermissions,
+  onRetry,
+}: {
+  message: string;
+  peerName?: string;
+  featureHint: string;
+  onOpenPermissions?: () => void;
+  onRetry?: () => void;
+}) {
+  const isPerm = /permission_required|permission required|not authorized|grant/i.test(message);
+  if (!isPerm) {
+    return (
+      <div className="alert danger" role="alert" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+        <span>{message}</span>
+        {onRetry && <button type="button" className="btn btn-sm" onClick={onRetry}>Retry</button>}
+      </div>
+    );
+  }
+  return (
+    <div className="alert danger" role="alert" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      <div>
+        <strong>Permission required — {featureHint}.</strong>{" "}
+        <span>
+          Open <strong>Devices → {peerName || "target device"} → Device permissions</strong> on the receiving device to grant this Unify capability, then retry.
+        </span>
+      </div>
+      <div style={{ fontSize: 12, opacity: 0.85 }}>{message}</div>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        {onOpenPermissions && (
+          <button type="button" className="btn btn-sm btn-primary" onClick={onOpenPermissions}>
+            Open device permissions
+          </button>
+        )}
+        {onRetry && (
+          <button type="button" className="btn btn-sm" onClick={onRetry}>
+            Retry
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
