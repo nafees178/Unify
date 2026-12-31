@@ -6,6 +6,9 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.MediaStore
 import android.util.Size
+import android.widget.MediaController
+import android.widget.VideoView
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.ui.window.Dialog
@@ -563,16 +566,35 @@ fun RedesignedGalleryScreen(
                         .padding(vertical = 12.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    val bmp = previewBitmap
-                    if (bmp != null) {
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = item.name,
-                            contentScale = ContentScale.Fit,
+                    if (item.isVideo) {
+                        AndroidView(
                             modifier = Modifier.fillMaxSize(),
+                            factory = { ctx ->
+                                VideoView(ctx).apply {
+                                    val mc = MediaController(ctx)
+                                    mc.setAnchorView(this)
+                                    setMediaController(mc)
+                                    setVideoURI(item.uri)
+                                    setOnPreparedListener { mp ->
+                                        mp.isLooping = false
+                                        start()
+                                    }
+                                }
+                            },
+                            onRelease = { vv -> runCatching { vv.stopPlayback() } },
                         )
                     } else {
-                        UnifyGlyph(UnifyIcon.Gallery, Color(0xFF9CA3AF), 48.dp)
+                        val bmp = previewBitmap
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = item.name,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            UnifyGlyph(UnifyIcon.Gallery, Color(0xFF9CA3AF), 48.dp)
+                        }
                     }
                 }
                 Row(
