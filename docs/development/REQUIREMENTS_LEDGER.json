@@ -5,9 +5,9 @@
                         "id":  "M01",
                         "name":  "File sharing",
                         "maturity":  "L5",
-                        "implemented_scope":  "Authenticated bounded chunk staging, final SHA-256 verification, keep-both, history, spawn_blocking native pickers, exact per-file error reporting, PermissionErrorNotice with Open Device Permissions \u0026 Retry, and received-file actions",
+                        "implemented_scope":  "Authenticated 512 KiB pipelined sliding-window (8 in-flight) TLS 1.3 chunk streaming, persistent staging File handle with single sync_data() before atomic rename commit, final SHA-256 verification, keep-both, Android auto-export to public Downloads/Unify/ via MediaStore.Downloads, history, spawn_blocking native pickers, ACTION_SEND share sheet, exact per-file errors, PermissionErrorNotice",
                         "source":  "crates/unify-transfer/src/staging.rs; crates/unify-core/src/peer_runtime.rs; MainActivity.kt; App.tsx",
-                        "test_evidence":  "Ecosystem test; bidirectional emulator small file; 2 MiB sync payload; Windows build 8cf5875",
+                        "test_evidence":  "pipelined_16mib_file_transfer_throughput_and_integrity: 110.44 MiB/s (144.87 ms, loopback TLS 1.3 release); unify-core + unify-discovery 11/11; bidirectional emulator small file; 2 MiB sync payload; eb4937b packages verified",
                         "hardware_verification":  "pending",
                         "outstanding":  [
                                             {
@@ -71,9 +71,9 @@
                         "id":  "M02",
                         "name":  "Extended display",
                         "maturity":  "L4",
-                        "implemented_scope":  "VDD 26.12.3 installed (Secure Boot + HVCI ON), UTF-16LE pipe adapter, exact QueryDisplayConfig topology snapshot/restore, live RTX 4060 h264_nvenc capture/decode, offer_extended_display push flow (Windows source -\u003e Android viewer fixing ERROR_CODE_UNSUPPORTED), fullscreen Android MediaCodec viewer with actionable notification/dialog deep links and touch/stylus return",
+                        "implemented_scope":  "Verified MttVDD 26.12.3 (currently Status: OK, pipe True, Secure Boot + HVCI ON), removed mid-session RELOAD_DRIVER crash trigger (Code 43 / Event 10112), added pnputil /restart-device UAC recovery, UTF-16LE pipe adapter, SetDisplayConfig extend/restore, h264_nvenc-\u003eqsv-\u003emf-\u003elibx264 capture, offer_extended_display + Windows Allow \u0026 extend + auto-opening Android UnifyDisplayViewerActivity",
                         "source":  "virtual_display.rs; display_capture.rs; system_components.rs; DisplayLayoutView.tsx; UnifyDisplayViewerActivity.kt; media.rs",
-                        "test_evidence":  "VDD GETSETTINGS UTF-16LE ok; \\\\.\\DISPLAY27 1920x1080 extended; h264_nvenc 91,252 B decode exit 0; topology restored; real TLS E2E test extended_display_offer_registers_android_viewer_and_all_12_grants_work (0.10s); 30s zero-subprocess trace",
+                        "test_evidence":  "Live VDD check OK (pipe True); SetDisplayConfig + h264_nvenc 91,252B decode verify; extended_display_offer_registers_android_viewer_and_all_12_grants_work PASS; eb4937b Windows \u0026 Android emulator smoke PASS",
                         "hardware_verification":  "pending",
                         "outstanding":  [
                                             {
@@ -169,9 +169,9 @@
                         "id":  "M05",
                         "name":  "Notifications",
                         "maturity":  "L4",
-                        "implemented_scope":  "Authenticated opt-in forwarding, allowlist, update/dismissal records, filtering and in-app list",
+                        "implemented_scope":  "Authenticated opt-in forwarding, allowlist, VISIBILITY_PRIVATE preview fix, RemoteInput reply storage, update/dismissal records, dedicated Android Notification Settings, and pure-Win32 COM Start Menu AUMID shortcut (org.unify.desktop via win_toast.rs) for native Windows 11 toast banners \u0026 Action Center from portable ZIP",
                         "source":  "UnifyNotificationListener.kt; UnifyPeerService.kt; crates/unify-core/src/peer_runtime.rs",
-                        "test_evidence":  "Emulator notification forwarding, allowlist and dismissal evidence",
+                        "test_evidence":  "win_toast.rs unit tests (unify-desktop 8/8 PASS); Start Menu Unify.lnk verified present (True) after extracted Windows launch",
                         "hardware_verification":  "pending",
                         "outstanding":  [
                                             {
@@ -236,9 +236,9 @@
                         "id":  "M07",
                         "name":  "Gallery",
                         "maturity":  "L4",
-                        "implemented_scope":  "Authorized remote thumbnail catalog, filter/page search, one-shot original download, cross-page selection and persisted peer document grants with restart/revocation checks",
+                        "implemented_scope":  "Full MediaStore access + album/individual scopes, independent image/video caps (1000 each, GALLERY_MAX_ITEMS=2000, fixed 500-photo video cutoff), MediaMetadataRetriever video thumbnail fallback, local grid cap 250, 3-column photo/video grid with date groups/search/multi-select/fullscreen preview, auto-sync on connect, persistent WorkManager incremental backup, remote catalog \u0026 original download",
                         "source":  "UnifyGallery.kt; RemoteGalleryPanel.kt; GalleryPanel.tsx; crates/unify-core/src/peer_runtime.rs",
-                        "test_evidence":  "Emulator original/catalog both directions in earlier builds; latest durable selection build only",
+                        "test_evidence":  "Android compileDebugKotlin \u0026 assembleDebug PASS; API 37 emulator cold-launch smoke PASS (0 crashes); physical multi-video library test pending",
                         "hardware_verification":  "pending",
                         "outstanding":  [
                                             {
@@ -282,9 +282,9 @@
                         "id":  "M08",
                         "name":  "Screen mirroring",
                         "maturity":  "L4",
-                        "implemented_scope":  "MediaProjection, foreground consent/service, low-latency MediaCodec AVC hints, bounded ArrayBlockingQueue(4) sender thread with delta-frame drop, actionable Android Accept/Decline notification \u0026 global approval dialog, WebCodecs canvas (desynchronized, 4-10 ms pump, backlog 12), Low Latency/Balanced/High Quality presets, Queue metric, View-only/Interactive control toggle (honest Android OS restriction)",
+                        "implemented_scope":  "MediaProjection, foreground consent/service, low-latency MediaCodec AVC, bounded ArrayBlockingQueue(4) sender, WebCodecs canvas (desynchronized: true, balanced default preset, Queue metric), exact objectFit:contain letterbox coordinate mapping, single control bar (duplicate header toolbar removed), opt-in UnifyAccessibilityService (tap/swipe/scroll/Back/Home/Recents/text), Stop, fullscreen",
                         "source":  "UnifyScreenCaptureService.kt; ScreenMirrorPanel.tsx; crates/unify-core/src/peer_runtime/media.rs",
-                        "test_evidence":  "binaryIpc DataView test; ecosystem mirror packet test; Android compileDebugKotlin \u0026 assembleDebug; Windows build 8cf5875",
+                        "test_evidence":  "Windows tsc --noEmit \u0026\u0026 vite build PASS; Android assembleDebug PASS; physical interactive tap accuracy test pending",
                         "hardware_verification":  "pending",
                         "outstanding":  [
                                             {
@@ -438,9 +438,9 @@
                         "id":  "M14",
                         "name":  "Remote controller",
                         "maturity":  "L4",
-                        "implemented_scope":  "Authenticated PeerRuntime NativeAction::Input (input permission exposed on both Windows \u0026 Android), Win32 SendInput, visible lease \u0026 Release All, redesigned Android dotted RemoteControlScreen (Touchpad/Keyboard/Gamepad, sensitivity slider), ViGEmBus 1.22.0 staged \u0026 DigiCert-verified (uninstalled)",
+                        "implemented_scope":  "Pooled persistent TLS 1.3 input streams, 60 Hz coalesced mouse drag batching, Win32 SendInput, visible lease \u0026 Release All, redesigned Android dotted RemoteControlScreen (Touchpad/Keyboard/dual-stick Gamepad, emulator-verified), ViGEmBus 1.22.0 staged (uninstalled)",
                         "source":  "peer_runtime.rs; remote_input.rs; ControlView.tsx; RemoteControlScreen.kt",
-                        "test_evidence":  "Lease unit test passed; Android Remote control screenshot verified",
+                        "test_evidence":  "p2p_ecosystem PASS; unify-desktop 8/8 PASS; emulator d4d-gamepad.png inspected; physical input \u0026 gamepad driver pending",
                         "hardware_verification":  "pending",
                         "outstanding":  [
                                             {
@@ -571,9 +571,9 @@
                         "id":  "M22",
                         "name":  "Stylus",
                         "maturity":  "L4",
-                        "implemented_scope":  "Normalized pressure/tilt/eraser over PeerRuntime to Win32 CreateSyntheticPointerDevice(PT_PEN) with pointer fallback",
+                        "implemented_scope":  "Polished 340 dp Android drawing pad (UnifyStylusView: connected Path strokes, pressure bar, Undo/Clear, hover ring, contact-release) over pooled TLS 1.3 PeerRuntime into Win32 CreateSyntheticPointerDevice(PT_PEN) with persisted soft/balanced/firm pressure curve",
                         "source":  "UnifyStylusView.kt; remote_input.rs; UnifyDisplayViewerActivity.kt; ControlView.tsx",
-                        "test_evidence":  "Win32 \u0026 Android compilation; physical pen drawing pending",
+                        "test_evidence":  "stylus_pressure_curve_shapes_mid_values PASS; Android assembleDebug PASS; physical Windows Ink Paint/Krita acceptance pending",
                         "hardware_verification":  "pending",
                         "outstanding":  [
                                             {

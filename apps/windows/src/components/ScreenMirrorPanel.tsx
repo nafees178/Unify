@@ -28,7 +28,7 @@ export function ScreenMirrorPanel({ peers, sessions, request, packets, stop, sen
   const isCamera = mode === "camera";
   const androidPeers = peers.filter(peer => ["phone", "tablet", "android"].includes(peer.device_type));
   const [target, setTarget] = useState(() => androidPeers.find(p => p.online)?.peer_id ?? androidPeers[0]?.peer_id ?? "");
-  const [preset, setPreset] = useState<"low_latency" | "balanced" | "high_quality">("low_latency");
+  const [preset, setPreset] = useState<"low_latency" | "balanced" | "high_quality">("balanced");
   const [resolution, setResolution] = useState(720);
   const [fps, setFps] = useState(30);
   const [bitrate, setBitrate] = useState(2500);
@@ -149,39 +149,7 @@ export function ScreenMirrorPanel({ peers, sessions, request, packets, stop, sen
               : "Your phone or tablet will prompt for capture permission and show an active Stop control."}
           </p>
         </div>
-        {interactive && !isCamera && sendInput && live && (
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-          <button type="button" className="btn btn-sm" onClick={() => void sendInput(target, "back", 0, 0).catch(err => setControlNotice(String(err)))}>Back</button>
-          <button type="button" className="btn btn-sm" onClick={() => void sendInput(target, "home", 0, 0).catch(err => setControlNotice(String(err)))}>Home</button>
-          <button type="button" className="btn btn-sm" onClick={() => void sendInput(target, "recents", 0, 0).catch(err => setControlNotice(String(err)))}>Recents</button>
-          <input
-            className="input"
-            style={{ flex: 1, minWidth: 160 }}
-            placeholder="Type into focused Android field…"
-            value={mirrorText}
-            onChange={e => setMirrorText(e.target.value)}
-            onKeyDown={e => {
-              if (e.key === "Enter" && mirrorText) {
-                void sendInput(target, `text:${mirrorText}`, 0, 0).catch(err => setControlNotice(String(err)));
-                setMirrorText("");
-              }
-            }}
-          />
-          <button
-            type="button"
-            className="btn btn-sm btn-primary"
-            disabled={!mirrorText}
-            onClick={() => {
-              void sendInput(target, `text:${mirrorText}`, 0, 0).catch(err => setControlNotice(String(err)));
-              setMirrorText("");
-            }}
-          >
-            Type
-          </button>
-        </div>
-      )}
-
-      {sessionId && (
+        {sessionId && (
           <span className={`pill ${session?.state === "active" ? "ok" : session?.state === "failed" ? "danger" : "accent"}`}>
             <span className={`status-dot ${session?.state === "active" ? "online" : session?.state === "failed" ? "danger" : "paused"}`} />
             {session?.state === "active" ? "Live" : session?.state === "stopped" ? "Ended" : "Waiting for approval"}
