@@ -1265,8 +1265,8 @@ fun UnifyRedesignApp(
                                 val json = JSONObject()
                                     .put("x", pt.normX.toDouble()).put("y", pt.normY.toDouble())
                                     .put("pressure", pt.pressure.toDouble()).put("tilt_x", tiltDeg)
-                                    .put("tilt_y", 0).put("hover", false).put("eraser", pt.isEraser)
-                                    .put("contact", true).put("display_index", 0).toString()
+                                    .put("tilt_y", 0).put("hover", pt.hover).put("eraser", pt.isEraser)
+                                    .put("contact", pt.contact).put("display_index", 0).toString()
                                 scope.launch(Dispatchers.IO) { UnifyCoreBridge.nativeSendPeerInput(pid, "stylus:$json", 0, 0) }
                             }
                         }

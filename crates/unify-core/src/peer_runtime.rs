@@ -547,6 +547,9 @@ pub struct PeerRuntime {
     native_tx: mpsc::Sender<NativeActionRequest>,
     native_rx: Arc<Mutex<mpsc::Receiver<NativeActionRequest>>>,
     transfer_commit_lock: Arc<Mutex<()>>,
+    /// Persistent pooled mutual-TLS 1.3 streams reused for low-latency input & stylus commands
+    /// (avoids a full TCP+TLS handshake on every mouse move or pen sample).
+    input_streams: Arc<tokio::sync::Mutex<HashMap<PeerId, Arc<tokio::sync::Mutex<tokio_rustls::client::TlsStream<TcpStream>>>>>>,
 }
 
 impl PeerRuntime {
@@ -652,6 +655,7 @@ impl PeerRuntime {
             native_tx,
             native_rx: Arc::new(Mutex::new(native_rx)),
             transfer_commit_lock: Arc::new(Mutex::new(())),
+            input_streams: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         })
     }
 
@@ -2778,7 +2782,6 @@ impl PeerRuntime {
         if action.is_empty() || action.len() > 512 {
             return Err(UnifyError::InvalidArgument("invalid input command".into()));
         }
-        let mut tls = self.connect_trusted_peer(peer_id).await?;
         let env = v1::Envelope {
             protocol_major: PROTOCOL_MAJOR, protocol_minor: PROTOCOL_MINOR,
             message_id: OperationId::new().as_bytes().to_vec(),
@@ -2791,10 +2794,43 @@ impl PeerRuntime {
             })),
             ..Default::default()
         };
-        write_envelope(&mut tls, &env, MAX_FRAME_BYTES).await?;
-        Self::read_operation_result(&mut tls, &mut BytesMut::new(), &env).await?;
-        self.mark_peer_reachable(peer_id);
-        Ok(())
+
+        // Reuse a persistent mutual-TLS 1.3 connection per peer; reconnect cleanly once if stale.
+        for attempt in 0..2 {
+            let stream_arc = {
+                let mut pool = self.input_streams.lock().await;
+                if let Some(existing) = pool.get(&peer_id).cloned() {
+                    existing
+                } else {
+                    let fresh = self.connect_trusted_peer(peer_id).await?;
+                    let arc = Arc::new(tokio::sync::Mutex::new(fresh));
+                    pool.insert(peer_id, arc.clone());
+                    arc
+                }
+            };
+            let mut tls = stream_arc.lock().await;
+            let io_res = async {
+                write_envelope(&mut *tls, &env, MAX_FRAME_BYTES).await?;
+                Self::read_operation_result(&mut *tls, &mut BytesMut::new(), &env).await?;
+                Ok::<(), UnifyError>(())
+            }.await;
+            match io_res {
+                Ok(()) => {
+                    self.mark_peer_reachable(peer_id);
+                    return Ok(());
+                }
+                Err(err) => {
+                    drop(tls);
+                    // Only retry once on transport drop — never retry permission/policy rejections.
+                    let retryable = matches!(err, UnifyError::TransientIo(_) | UnifyError::Offline(_));
+                    self.input_streams.lock().await.remove(&peer_id);
+                    if !retryable || attempt == 1 {
+                        return Err(err);
+                    }
+                }
+            }
+        }
+        Err(UnifyError::Offline("input connection lost".into()))
     }
 
     pub async fn send_ring(&self, peer_id: PeerId, start: bool) -> Result<(), UnifyError> {

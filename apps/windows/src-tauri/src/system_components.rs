@@ -409,11 +409,12 @@ pub fn inspect_all_native() -> SystemComponentsReport {
             details: match (&vdd.driver_settings_reply, &encoder) {
                 (Some(s), Some(enc)) => format!("Pipe online ({s}) · Video encoder: {enc}"),
                 (Some(s), None) => format!("Pipe online ({s}) · ffmpeg encoder not found"),
+                (None, Some(enc)) if vdd.driver_version.is_some() => format!("Driver installed (v{}) but Windows disabled it (UMDF2 Code 43 / Event 10112). Click Install to restart it via UAC. · Encoder: {enc}", vdd.driver_version.as_deref().unwrap_or("")),
                 (None, Some(enc)) => format!("Pipe offline · Video encoder available: {enc}"),
                 (None, None) => "Pipe offline · Optional MIT-licensed upstream driver".into(),
             },
             installable: !vdd_ready,
-            removable: vdd.driver_pipe_present || vdd.virtual_monitor_available,
+            removable: vdd.driver_pipe_present || vdd.virtual_monitor_available || vdd.driver_version.is_some(),
         },
         ComponentInfo {
             id: "virtual_microphone".into(),
@@ -432,9 +433,9 @@ pub fn inspect_all_native() -> SystemComponentsReport {
             details: if mic_installed {
                 format!("Detected endpoint(s): {}", mic_matches.join(", "))
             } else {
-                "Install VB-CABLE independently from https://vb-audio.com/Cable/ (donationware, not bundled) and reboot once. In-app receiver remains available.".into()
+                "Click Install to run the verified staged WHQL VB-CABLE Pack 46 installer (or get it from https://vb-audio.com/Cable/) and reboot once. Then pick CABLE Input in Audio.".into()
             },
-            installable: false,
+            installable: !mic_installed,
             removable: false,
         },
         ComponentInfo {
@@ -501,14 +502,63 @@ pub fn inspect_all_native() -> SystemComponentsReport {
 #[cfg(target_os = "windows")]
 pub fn install_component(component_id: &str) -> Result<String, String> {
     use std::os::windows::process::CommandExt;
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(std::path::PathBuf::from));
+
+    if component_id == "virtual_microphone" {
+        let mut candidates = vec![
+            cwd.join("AI").join("driver-staging").join("vbcable").join("VBCABLE_Setup_x64.exe"),
+            cwd.join("..").join("AI").join("driver-staging").join("vbcable").join("VBCABLE_Setup_x64.exe"),
+        ];
+        if let Some(d) = exe_dir {
+            candidates.insert(0, d.join("VBCABLE_Setup_x64.exe"));
+        }
+        let setup = candidates
+            .into_iter()
+            .find(|p| p.exists())
+            .ok_or_else(|| "Download WHQL VB-CABLE Pack 46 from https://vb-audio.com/Cable/ and run VBCABLE_Setup_x64.exe as administrator, then reboot.".to_string())?;
+        let status = std::process::Command::new("powershell")
+            .creation_flags(0x0800_0000)
+            .args([
+                "-NoProfile",
+                "-Command",
+                &format!(
+                    "Start-Process -FilePath '{}' -Verb RunAs -Wait",
+                    setup.display().to_string().replace('\'', "''")
+                ),
+            ])
+            .status()
+            .map_err(|e| format!("Failed to request Windows UAC approval: {e}"))?;
+        if !status.success() {
+            return Err("VB-CABLE installation was cancelled or failed.".into());
+        }
+        return Ok("VB-CABLE installer finished. Reboot Windows once if prompted, then select CABLE Input in Audio.".into());
+    }
+
     if component_id != "virtual_display" {
         return Err(
             "This component requires an external signed installer package approved by the user."
                 .into(),
         );
     }
-    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(std::path::PathBuf::from));
+
+    // If MttVDD is already installed in Error / Code 43 state, restart ROOT\DISPLAY\0001 via UAC.
+    if virtual_display::detect_vdd_version().is_some() && !virtual_display::probe_vdd_pipe() {
+        let status = std::process::Command::new("powershell")
+            .creation_flags(0x0800_0000)
+            .args([
+                "-NoProfile",
+                "-Command",
+                "Start-Process pnputil -Verb RunAs -Wait -ArgumentList '/restart-device \"ROOT\\DISPLAY\\0001\"'",
+            ])
+            .status()
+            .map_err(|e| format!("Failed to request Windows administrator approval: {e}"))?;
+        if !status.success() {
+            return Err("Restarting Virtual Display Driver (Code 43) was cancelled or failed.".into());
+        }
+        return Ok("Restarted Virtual Display Driver (ROOT\\DISPLAY\\0001). Click Refresh to confirm pipe status.".into());
+    }
+
     let mut candidates = vec![
         cwd.join("tools").join("drivers").join("install-vdd.ps1"),
         cwd.join("..").join("tools").join("drivers").join("install-vdd.ps1"),
@@ -522,7 +572,7 @@ pub fn install_component(component_id: &str) -> Result<String, String> {
         .ok_or_else(|| "VDD installation script not found next to app distribution.".to_string())?;
     let staging = cwd.join("AI").join("driver-staging").join("vdd-x64");
     if !staging.exists() {
-        return Err("Download and verify VirtualDisplayDriver-x64.Driver.Only.zip before installing.".into());
+        return Err("Download and verify VirtualDisplayDriver-x64.Driver.Only.zip into AI/driver-staging/vdd-x64 before installing.".into());
     }
     let args = format!(
         "-NoProfile -ExecutionPolicy Bypass -File \"{}\" -DriverDir \"{}\"",

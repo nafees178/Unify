@@ -230,14 +230,36 @@ object UnifyGallery {
                         val name = (if (nameCol >= 0) cursor.getString(nameCol) else null) ?: "Media $mediaId"
                         val size = if (sizeCol >= 0 && !cursor.isNull(sizeCol)) cursor.getLong(sizeCol).coerceAtLeast(0) else 0L
                         val addedMs = if (dateCol >= 0 && !cursor.isNull(dateCol)) cursor.getLong(dateCol) * 1000L else 0L
-                        val thumb = if (Build.VERSION.SDK_INT >= 29) runCatching {
-                            val bitmap = resolver.loadThumbnail(contentUri, Size(144, 144), null)
-                            try {
-                                val bytes = ByteArrayOutputStream()
-                                bitmap.compress(Bitmap.CompressFormat.JPEG, 58, bytes)
-                                Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP).takeIf { it.length <= 16_384 }.orEmpty()
-                            } finally { bitmap.recycle() }
-                        }.getOrDefault("") else ""
+                        val thumb = runCatching {
+                            val isVideo = mime.startsWith("video/")
+                            var bitmap: Bitmap? = if (Build.VERSION.SDK_INT >= 29) {
+                                runCatching { resolver.loadThumbnail(contentUri, Size(128, 128), null) }.getOrNull()
+                            } else null
+                            if (bitmap == null && isVideo) {
+                                val retriever = android.media.MediaMetadataRetriever()
+                                try {
+                                    retriever.setDataSource(context, contentUri)
+                                    val raw = retriever.getFrameAtTime(1_000_000, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                                        ?: retriever.frameAtTime
+                                    if (raw != null) {
+                                        val scaled = Bitmap.createScaledBitmap(raw, 128, 128, true)
+                                        if (scaled != raw) raw.recycle()
+                                        bitmap = scaled
+                                    }
+                                } finally {
+                                    runCatching { retriever.release() }
+                                }
+                            }
+                            if (bitmap != null) {
+                                try {
+                                    val bytes = ByteArrayOutputStream()
+                                    bitmap.compress(Bitmap.CompressFormat.JPEG, 46, bytes)
+                                    Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP).takeIf { it.length <= 16_384 }.orEmpty()
+                                } finally {
+                                    bitmap.recycle()
+                                }
+                            } else ""
+                        }.getOrDefault("")
                         val itemId = UUID.nameUUIDFromBytes("$ns:$contentUri".toByteArray(Charsets.UTF_8)).toString()
                         sources[itemId] = contentUri
                         items.put(JSONObject().apply {

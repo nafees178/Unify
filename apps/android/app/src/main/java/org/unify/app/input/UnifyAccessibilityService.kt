@@ -68,13 +68,37 @@ class UnifyAccessibilityService : AccessibilityService() {
         return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
+    private fun performNormalizedSwipe(x1n: Int, y1n: Int, x2n: Int, y2n: Int): Boolean {
+        val dm = resources.displayMetrics
+        val x1 = (x1n.coerceIn(0, 1000) / 1000f) * dm.widthPixels
+        val y1 = (y1n.coerceIn(0, 1000) / 1000f) * dm.heightPixels
+        val x2 = (x2n.coerceIn(0, 1000) / 1000f) * dm.widthPixels
+        val y2 = (y2n.coerceIn(0, 1000) / 1000f) * dm.heightPixels
+        val path = Path().apply {
+            moveTo(x1, y1)
+            lineTo(x2, y2)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 180L)
+        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+    }
+
+    private fun findFirstEditable(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (node == null) return null
+        if (node.isEditable && node.isEnabled) return node
+        for (i in 0 until node.childCount) {
+            findFirstEditable(node.getChild(i))?.let { return it }
+        }
+        return null
+    }
+
     private fun performSetText(text: String): Boolean {
-        val focused = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
-        val current = focused.text?.toString().orEmpty()
+        val root = rootInActiveWindow ?: return false
+        val target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findFirstEditable(root) ?: return false
+        val current = target.text?.toString().orEmpty()
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, current + text)
         }
-        return focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
     companion object {
@@ -106,6 +130,14 @@ class UnifyAccessibilityService : AccessibilityService() {
             return when {
                 action == "tap" || action == "left_click" ->
                     svc.performNormalizedTap(dx, dy) to "Tap dispatched"
+                action.startsWith("swipe:") -> {
+                    val parts = action.removePrefix("swipe:").split(",").mapNotNull { it.toIntOrNull() }
+                    if (parts.size == 4) {
+                        svc.performNormalizedSwipe(parts[0], parts[1], parts[2], parts[3]) to "Swipe dispatched"
+                    } else {
+                        false to "Invalid swipe coordinates"
+                    }
+                }
                 action == "scroll" ->
                     svc.performScroll(dx, dy) to "Scroll dispatched"
                 action == "back" || action == "key:esc" ->

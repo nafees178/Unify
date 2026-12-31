@@ -47,7 +47,7 @@ class UnifyNotificationListener : NotificationListenerService() {
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
         if (looksLikeOtp(title) || looksLikeOtp(text)) return
         val prefs = getSharedPreferences("unify_prefs", Context.MODE_PRIVATE)
-        val previewAllowed = prefs.getBoolean("m05_preview_enabled", false) && item.notification.visibility == Notification.VISIBILITY_PUBLIC
+        val previewAllowed = prefs.getBoolean("m05_preview_enabled", false) && item.notification.visibility != Notification.VISIBILITY_SECRET
         forward(item, label, if (previewAllowed) title.take(120) else "New notification", if (previewAllowed) text.take(160) else "", false)
     }
 

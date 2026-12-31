@@ -566,9 +566,10 @@ pub fn ensure_custom_mode(width: u32, height: u32, refresh_hz: u32) -> Result<()
         "        <resolution>\n            <width>{width}</width>\n            <height>{height}</height>\n            <refresh_rate>{refresh_hz}</refresh_rate>\n        </resolution>\n    </resolutions>"
     );
     let updated = xml.replace("</resolutions>", &snippet);
-    if updated != xml && std::fs::write(path, updated).is_ok() {
-        let _ = send_vdd_command("RELOAD_DRIVER");
-        std::thread::sleep(std::time::Duration::from_millis(800));
+    if updated != xml {
+        // Persist the custom mode without issuing RELOAD_DRIVER mid-session, which can
+        // trigger UMDF2 host crashes (Event 10111/10112, Code 43) on MttVDD 26.12.3.
+        let _ = std::fs::write(path, updated);
     }
     Ok(())
 }

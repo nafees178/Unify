@@ -34,6 +34,8 @@ export function ScreenMirrorPanel({ peers, sessions, request, packets, stop, sen
   const [bitrate, setBitrate] = useState(2500);
   const [interactive, setInteractive] = useState(false);
   const [controlNotice, setControlNotice] = useState("");
+  const [mirrorText, setMirrorText] = useState("");
+  const dragStartRef = useRef<{ nx: number; ny: number } | null>(null);
   const [sessionId, setSessionId] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -147,7 +149,39 @@ export function ScreenMirrorPanel({ peers, sessions, request, packets, stop, sen
               : "Your phone or tablet will prompt for capture permission and show an active Stop control."}
           </p>
         </div>
-        {sessionId && (
+        {interactive && !isCamera && sendInput && live && (
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <button type="button" className="btn btn-sm" onClick={() => void sendInput(target, "back", 0, 0).catch(err => setControlNotice(String(err)))}>Back</button>
+          <button type="button" className="btn btn-sm" onClick={() => void sendInput(target, "home", 0, 0).catch(err => setControlNotice(String(err)))}>Home</button>
+          <button type="button" className="btn btn-sm" onClick={() => void sendInput(target, "recents", 0, 0).catch(err => setControlNotice(String(err)))}>Recents</button>
+          <input
+            className="input"
+            style={{ flex: 1, minWidth: 160 }}
+            placeholder="Type into focused Android field…"
+            value={mirrorText}
+            onChange={e => setMirrorText(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === "Enter" && mirrorText) {
+                void sendInput(target, `text:${mirrorText}`, 0, 0).catch(err => setControlNotice(String(err)));
+                setMirrorText("");
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            disabled={!mirrorText}
+            onClick={() => {
+              void sendInput(target, `text:${mirrorText}`, 0, 0).catch(err => setControlNotice(String(err)));
+              setMirrorText("");
+            }}
+          >
+            Type
+          </button>
+        </div>
+      )}
+
+      {sessionId && (
           <span className={`pill ${session?.state === "active" ? "ok" : session?.state === "failed" ? "danger" : "accent"}`}>
             <span className={`status-dot ${session?.state === "active" ? "online" : session?.state === "failed" ? "danger" : "paused"}`} />
             {session?.state === "active" ? "Live" : session?.state === "stopped" ? "Ended" : "Waiting for approval"}
@@ -243,13 +277,34 @@ export function ScreenMirrorPanel({ peers, sessions, request, packets, stop, sen
           ref={canvas}
           width={640}
           height={360}
-          style={{ display: rendered ? "block" : "none", width: "100%", maxHeight: "62vh", objectFit: "contain", cursor: interactive && !isCamera ? "pointer" : "default" }}
-          onClick={e => {
+          style={{ display: rendered ? "block" : "none", width: "100%", maxHeight: "62vh", objectFit: "contain", cursor: interactive && !isCamera ? "pointer" : "default", touchAction: "none" }}
+          onPointerDown={e => {
             if (!interactive || isCamera || !sendInput || !canvas.current || !selected?.online) return;
             const rect = canvas.current.getBoundingClientRect();
             const nx = Math.round(((e.clientX - rect.left) / rect.width) * 1000);
             const ny = Math.round(((e.clientY - rect.top) / rect.height) * 1000);
-            void sendInput(target, "tap", nx, ny).catch(err => setControlNotice(err instanceof Error ? err.message : String(err)));
+            dragStartRef.current = { nx, ny };
+            (e.currentTarget as HTMLCanvasElement).setPointerCapture(e.pointerId);
+          }}
+          onPointerUp={e => {
+            if (!interactive || isCamera || !sendInput || !canvas.current || !selected?.online || !dragStartRef.current) return;
+            const rect = canvas.current.getBoundingClientRect();
+            const nx = Math.round(((e.clientX - rect.left) / rect.width) * 1000);
+            const ny = Math.round(((e.clientY - rect.top) / rect.height) * 1000);
+            const start = dragStartRef.current;
+            dragStartRef.current = null;
+            const dist = Math.hypot(nx - start.nx, ny - start.ny);
+            if (dist < 18) {
+              void sendInput(target, "tap", nx, ny).catch(err => setControlNotice(err instanceof Error ? err.message : String(err)));
+            } else {
+              void sendInput(target, `swipe:${start.nx},${start.ny},${nx},${ny}`, 0, 0).catch(err => setControlNotice(err instanceof Error ? err.message : String(err)));
+            }
+          }}
+          onWheel={e => {
+            if (!interactive || isCamera || !sendInput || !selected?.online) return;
+            e.preventDefault();
+            const dy = e.deltaY > 0 ? -180 : 180;
+            void sendInput(target, "scroll", 0, dy).catch(err => setControlNotice(err instanceof Error ? err.message : String(err)));
           }}
         />
         {!rendered && (
@@ -261,6 +316,38 @@ export function ScreenMirrorPanel({ peers, sessions, request, packets, stop, sen
           </div>
         )}
       </div>
+
+      {interactive && !isCamera && sendInput && live && (
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <button type="button" className="btn btn-sm" onClick={() => void sendInput(target, "back", 0, 0).catch(err => setControlNotice(String(err)))}>Back</button>
+          <button type="button" className="btn btn-sm" onClick={() => void sendInput(target, "home", 0, 0).catch(err => setControlNotice(String(err)))}>Home</button>
+          <button type="button" className="btn btn-sm" onClick={() => void sendInput(target, "recents", 0, 0).catch(err => setControlNotice(String(err)))}>Recents</button>
+          <input
+            className="input"
+            style={{ flex: 1, minWidth: 160 }}
+            placeholder="Type into focused Android field…"
+            value={mirrorText}
+            onChange={e => setMirrorText(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === "Enter" && mirrorText) {
+                void sendInput(target, `text:${mirrorText}`, 0, 0).catch(err => setControlNotice(String(err)));
+                setMirrorText("");
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            disabled={!mirrorText}
+            onClick={() => {
+              void sendInput(target, `text:${mirrorText}`, 0, 0).catch(err => setControlNotice(String(err)));
+              setMirrorText("");
+            }}
+          >
+            Type
+          </button>
+        </div>
+      )}
 
       {sessionId && (
         <div style={{ display: "flex", gap: 16, flexWrap: "wrap", fontSize: 12.5, color: "var(--text-secondary)" }}>
