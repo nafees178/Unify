@@ -20,31 +20,31 @@ Implemented: Authenticated bounded chunk staging, final SHA-256 verification, ke
 
 ## M02 — Extended display
 
-Implemented: IddCx source/INF and frame IPC contracts; media transport usable as foundation.
+Implemented: VDD 26.12.3 installed (Secure Boot + HVCI ON), UTF-16LE `MTTVirtualDisplayPipe` adapter, exact `QueryDisplayConfig` topology snapshot/restore, live RTX 4060 `h264_nvenc` capture/decode, fullscreen Android `MediaCodec` viewer (`UnifyDisplayViewerActivity.kt`) with touch/stylus return.
 
-- [ ] `M02-R01` Functional virtual monitor lifecycle
-- [ ] `M02-R02` display modes, orientation, refresh, frame acquisition/encoding
-- [ ] `M02-R03` receiver rendering and touch/pen
-- [ ] `M02-R04` WDK build
-- [ ] `M02-R05` driver package
-- [ ] `M02-R06` signing, certification, hardware test
+- [x] `M02-R01` Functional virtual monitor lifecycle (verified `\\.\DISPLAY27`, restore checked)
+- [x] `M02-R02` display modes, orientation, refresh, frame acquisition/encoding (verified `h264_nvenc` 1080p capture/decode)
+- [ ] `M02-R03` physical tablet receiver rendering and touch/pen acceptance
+- [x] `M02-R04` reused upstream MIT SignPath-signed `MttVDD 26.12.3` (no custom WDK build needed per ADR-0005)
+- [x] `M02-R05` driver package & reproducible install/uninstall scripts (`tools/drivers/`)
+- [ ] `M02-R06` production WHQL (optional) & physical hardware acceptance
 
 ## M03 — Universal clipboard
 
-Implemented: Targeted native Windows/Android foreground text application, per-peer grant, Private Pause and filtering.
+Implemented: Targeted native Windows/Android foreground text application, app-level Win32 `GetClipboardSequenceNumber()` auto-sync across views/minimization, OTP filtering, per-peer grant, and Private Pause.
 
 - [ ] `M03-R01` Android actionable background queue
-- [ ] `M03-R02` Windows automatic monitoring
-- [ ] `M03-R03` direction, history, image/RTF support, loop suppression and independent app paste tests
+- [x] `M03-R02` Windows automatic monitoring (`App.tsx`)
+- [ ] `M03-R03` direction, image/RTF support, and independent app paste tests
 
 ## M04 — Universal input and layout
 
-Implemented: Geometry, adjacency and input lease contracts.
+Implemented: Geometry, adjacency, persisted layout editor, and authenticated `PeerRuntime` `NativeAction::Input` lease integration.
 
-- [ ] `M04-R01` PeerRuntime input integration
-- [ ] `M04-R02` interactive layout
-- [ ] `M04-R03` pointer/keyboard handoff
-- [ ] `M04-R04` lock/disconnect/emergency stop enforcement and OS-supported platform limits
+- [x] `M04-R01` PeerRuntime input integration (`NativeAction::Input`, `"input"` permission)
+- [x] `M04-R02` interactive layout (`DisplayLayoutView.tsx` persisted drag editor)
+- [ ] `M04-R03` pointer/keyboard cross-edge handoff
+- [ ] `M04-R04` physical lock/disconnect/emergency stop verification and OS limits
 
 ## M05 — Notifications
 
@@ -151,10 +151,10 @@ Implemented: Targeted ring/Stop, timeout and native execution result, Android vi
 
 ## M18 — Proximity lock
 
-Implemented: Warning/debounce/cooldown lock-only contract; Windows adapter.
+Implemented: Warning/debounce/cooldown lock-only contract, live `PeerEvent` presence monitor and Win32 `LockWorkStation()` adapter (`proximity_automation.rs`).
 
-- [ ] `M18-R01` Real supported presence feed, false-positive handling, warnings/lock integration
-- [ ] `M18-R02` no auto-unlock
+- [x] `M18-R01` Supported presence feed, debounce/cooldown, warnings/lock integration
+- [x] `M18-R02` strict lock-only policy (no auto-unlock)
 
 ## M19 — Document scanner
 

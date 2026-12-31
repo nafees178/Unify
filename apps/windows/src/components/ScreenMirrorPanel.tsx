@@ -9,6 +9,7 @@ interface Props {
   request: (peerId: string, width: number, height: number, fps: number, bitrateKbps: number) => Promise<string>;
   packets: (sessionId: string) => Promise<ArrayBuffer>;
   stop: (sessionId: string) => Promise<void>;
+  mode?: "mirror" | "camera";
 }
 
 function avcCodec(data: Uint8Array): string | undefined {
@@ -22,7 +23,8 @@ function avcCodec(data: Uint8Array): string | undefined {
   return undefined;
 }
 
-export function ScreenMirrorPanel({ peers, sessions, request, packets, stop }: Props) {
+export function ScreenMirrorPanel({ peers, sessions, request, packets, stop, mode = "mirror" }: Props) {
+  const isCamera = mode === "camera";
   const androidPeers = peers.filter(peer => ["phone", "tablet", "android"].includes(peer.device_type));
   const [target, setTarget] = useState(() => androidPeers.find(p => p.online)?.peer_id ?? androidPeers[0]?.peer_id ?? "");
   const [resolution, setResolution] = useState(720);
@@ -37,7 +39,7 @@ export function ScreenMirrorPanel({ peers, sessions, request, packets, stop }: P
   const operations = useRef({ packets, stop });
   operations.current = { packets, stop };
   const selected = peers.find(peer => peer.peer_id === target);
-  const session = sessions.find(entry => entry.session_id === sessionId && entry.direction === "viewer");
+  const session = sessions.find(entry => entry.session_id === sessionId && entry.direction === "viewer" && entry.kind === (isCamera ? "android_camera" : "android_mirror"));
   const ended = session?.state === "stopped" || session?.state === "failed";
   const decoderAvailable = typeof VideoDecoder !== "undefined" && window.isSecureContext;
 
@@ -129,9 +131,11 @@ export function ScreenMirrorPanel({ peers, sessions, request, packets, stop }: P
     <div className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }} aria-live="polite">
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
         <div>
-          <h3 className="section-heading">Screen mirroring</h3>
+          <h3 className="section-heading">{isCamera ? "Continuity camera" : "Screen mirroring"}</h3>
           <p className="page-subtitle" style={{ fontSize: 13 }}>
-            Your phone or tablet will prompt for capture permission and show an active Stop control.
+            {isCamera
+              ? "Stream live H.264 video from your phone or tablet camera over encrypted LAN."
+              : "Your phone or tablet will prompt for capture permission and show an active Stop control."}
           </p>
         </div>
         {sessionId && (
@@ -173,7 +177,7 @@ export function ScreenMirrorPanel({ peers, sessions, request, packets, stop }: P
 
         {!live ? (
           <button type="button" className="btn btn-primary" disabled={busy || !selected?.online || !decoderAvailable} onClick={() => void start()}>
-            <MonitorPlay size={14} /> Mirror screen
+            <MonitorPlay size={14} /> {isCamera ? "Start webcam" : "Mirror screen"}
           </button>
         ) : (
           <button type="button" className="btn btn-danger" onClick={() => { void stop(sessionId); setSessionId(""); setRendered(0); }}>

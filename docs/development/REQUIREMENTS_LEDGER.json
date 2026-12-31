@@ -70,10 +70,10 @@
     {
       "id": "M02",
       "name": "Extended display",
-      "maturity": "L1",
-      "implemented_scope": "IddCx source/INF and frame IPC contracts; media transport usable as foundation",
-      "source": "native/windows/iddcx-driver; crates/unify-core/src/peer_runtime/media.rs",
-      "test_evidence": "Source/contract evidence only",
+      "maturity": "L4",
+      "implemented_scope": "VDD 26.12.3 installed (Secure Boot + HVCI ON), UTF-16LE pipe adapter, exact QueryDisplayConfig topology snapshot/restore, live RTX 4060 h264_nvenc capture/decode, fullscreen Android MediaCodec viewer with touch/stylus return",
+      "source": "virtual_display.rs; display_capture.rs; system_components.rs; DisplayLayoutView.tsx; UnifyDisplayViewerActivity.kt; media.rs",
+      "test_evidence": "VDD GETSETTINGS UTF-16LE ok; \\\\.\\DISPLAY27 1920x1080 extended; h264_nvenc 91,252 B decode exit 0; topology restored; 30s zero-subprocess trace",
       "hardware_verification": "pending",
       "outstanding": [
         {
@@ -112,9 +112,9 @@
       "id": "M03",
       "name": "Universal clipboard",
       "maturity": "L4",
-      "implemented_scope": "Targeted native Windows/Android foreground text application, per-peer grant, Private Pause and filtering",
-      "source": "crates/unify-core/src/peer_runtime.rs; UnifyPeerService.kt; apps/windows/src-tauri/src/main.rs",
-      "test_evidence": "Core permission/pause tests and emulator foreground copy",
+      "implemented_scope": "Targeted native Windows/Android foreground text, app-level Win32 GetClipboardSequenceNumber() auto-sync across views/minimization, OTP filter, per-peer grant, Private Pause",
+      "source": "crates/unify-core/src/peer_runtime.rs; App.tsx; ClipboardView.tsx; UnifyRedesignApp.kt",
+      "test_evidence": "Core permission/pause tests, emulator foreground copy, Win32 build",
       "hardware_verification": "pending",
       "outstanding": [
         {
@@ -137,10 +137,10 @@
     {
       "id": "M04",
       "name": "Universal input and layout",
-      "maturity": "L2",
-      "implemented_scope": "Geometry, adjacency and input lease contracts",
-      "source": "crates/unify-input-session/src/lib.rs",
-      "test_evidence": "Math/lease contract tests",
+      "maturity": "L4",
+      "implemented_scope": "Geometry, adjacency, persisted layout editor, and authenticated PeerRuntime NativeAction::Input lease integration",
+      "source": "crates/unify-input-session/src/lib.rs; peer_runtime.rs; remote_input.rs; DisplayLayoutView.tsx",
+      "test_evidence": "Input lease unit test passed; math/lease contracts",
       "hardware_verification": "pending",
       "outstanding": [
         {
@@ -348,10 +348,10 @@
     {
       "id": "M10",
       "name": "Continuity camera",
-      "maturity": "L1",
-      "implemented_scope": "Virtual camera registration/controller skeleton and shared media transport",
-      "source": "native/windows/virtual-camera; crates/unify-core/src/peer_runtime/media.rs",
-      "test_evidence": "Native skeleton previously built",
+      "maturity": "L3",
+      "implemented_scope": "android_camera session type, Camera2->MediaCodec H.264 FGS, Android Camera screen, Windows live H.264 viewer, SetupAPI detection in System Components",
+      "source": "media.rs; UnifyCameraStreamService.kt; ScreenMirrorPanel.tsx; system_components.rs",
+      "test_evidence": "Native compilation and SetupAPI check; Media Foundation COM webcam pending",
       "hardware_verification": "pending",
       "outstanding": [
         {
@@ -437,10 +437,10 @@
     {
       "id": "M14",
       "name": "Remote controller",
-      "maturity": "L2",
-      "implemented_scope": "Legacy native controller and contracts",
-      "source": "crates/unify-input-session; crates/unify-win-agent/src/win_native.rs; MainActivity.kt",
-      "test_evidence": "Contract/legacy build tests",
+      "maturity": "L4",
+      "implemented_scope": "Authenticated PeerRuntime NativeAction::Input, Win32 SendInput, visible lease & Release All, redesigned dotted Android Touchpad/Keyboard/Gamepad, ViGEmBus 1.22.0 staged & DigiCert-verified",
+      "source": "peer_runtime.rs; remote_input.rs; ControlView.tsx; RemoteControlScreen.kt",
+      "test_evidence": "Lease unit test passed; Android Remote control screenshot verified",
       "hardware_verification": "pending",
       "outstanding": [
         {
@@ -501,10 +501,10 @@
     {
       "id": "M18",
       "name": "Proximity lock",
-      "maturity": "L2",
-      "implemented_scope": "Warning/debounce/cooldown lock-only contract; Windows adapter",
-      "source": "crates/unify-features/src/r5.rs; native/windows/adapters",
-      "test_evidence": "Contract tests",
+      "maturity": "L4",
+      "implemented_scope": "Warning/debounce/cooldown lock-only contract, live PeerEvent presence monitor and Win32 LockWorkStation() adapter; no auto-unlock",
+      "source": "proximity_automation.rs; AutomationExtensionsView.tsx",
+      "test_evidence": "Win32 compilation and contract tests",
       "hardware_verification": "pending",
       "outstanding": [
         {
@@ -522,10 +522,10 @@
     {
       "id": "M19",
       "name": "Document scanner",
-      "maturity": "L2",
-      "implemented_scope": "Image-to-multipage PDF helper and picker UI; some legacy transfer references",
-      "source": "UnifyScanner.kt; MainActivity.kt",
-      "test_evidence": "Build evidence",
+      "maturity": "L3",
+      "implemented_scope": "Local multipage PDF generation (PdfDocument) wired directly to authenticated PeerRuntime send",
+      "source": "UnifyScanner.kt; UnifyRedesignApp.kt",
+      "test_evidence": "Android build verified",
       "hardware_verification": "pending",
       "outstanding": [
         {
@@ -570,10 +570,10 @@
     {
       "id": "M22",
       "name": "Stylus",
-      "maturity": "L2",
-      "implemented_scope": "Pressure/tilt normalized samples and Android stylus surface",
-      "source": "UnifyStylusView.kt; crates/unify-features/src/r5.rs",
-      "test_evidence": "Contract tests",
+      "maturity": "L4",
+      "implemented_scope": "Normalized pressure/tilt/eraser over PeerRuntime to Win32 CreateSyntheticPointerDevice(PT_PEN) with pointer fallback",
+      "source": "UnifyStylusView.kt; remote_input.rs; UnifyDisplayViewerActivity.kt; ControlView.tsx",
+      "test_evidence": "Win32 & Android compilation; physical pen drawing pending",
       "hardware_verification": "pending",
       "outstanding": [
         {
@@ -602,10 +602,10 @@
     {
       "id": "M24",
       "name": "Automation",
-      "maturity": "L2",
-      "implemented_scope": "DAG validation, dry-run templates and execution contracts",
-      "source": "crates/unify-automation/src/lib.rs; App.tsx",
-      "test_evidence": "Contract tests only",
+      "maturity": "L4",
+      "implemented_scope": "DAG validation, dry-run templates, and live PeerEvent-driven rule engine (toggle, cooldown, run counter, history)",
+      "source": "crates/unify-automation/src/lib.rs; proximity_automation.rs; AutomationExtensionsView.tsx",
+      "test_evidence": "Contract tests and Windows build",
       "hardware_verification": "pending",
       "outstanding": [
         {

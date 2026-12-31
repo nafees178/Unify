@@ -47,6 +47,7 @@ interface DisplayLayoutViewProps {
   ) => Promise<{ session_id: string; encoder: string; monitor: RealDisplayInfo }>;
   stopExtendedDisplay: (sessionId?: string) => Promise<void>;
   requestMirror: (peerId: string, width: number, height: number, fps: number, bitrateKbps: number) => Promise<string>;
+  requestCamera: (peerId: string, width: number, height: number, fps: number, bitrateKbps: number) => Promise<string>;
   takePackets: (sessionId: string) => Promise<ArrayBuffer>;
   stopSession: (sessionId: string) => Promise<void>;
 }
@@ -82,6 +83,7 @@ export function DisplayLayoutView({
   startExtendedDisplay,
   stopExtendedDisplay,
   requestMirror,
+  requestCamera,
   takePackets,
   stopSession,
 }: DisplayLayoutViewProps) {
@@ -334,6 +336,16 @@ export function DisplayLayoutView({
         request={requestMirror}
         packets={takePackets}
         stop={stopSession}
+      />
+
+      {/* Continuity Camera (Android -> Windows live H.264 feed) */}
+      <ScreenMirrorPanel
+        peers={peers}
+        sessions={sessions}
+        request={requestCamera}
+        packets={takePackets}
+        stop={stopSession}
+        mode="camera"
       />
     </div>
   );

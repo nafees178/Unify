@@ -58,6 +58,7 @@ import org.unify.app.media.UnifyDisplayViewerActivity
 import org.unify.app.media.UnifyGallery
 import org.unify.app.media.UnifyMediaControl
 import org.unify.app.media.UnifyScreenCaptureService
+import org.unify.app.scanner.UnifyScanner
 import org.unify.app.audio.UnifyAudioSessionService
 import org.unify.app.service.UnifyPeerService
 import org.unify.app.storage.UnifyDocuments
@@ -178,6 +179,22 @@ fun UnifyRedesignApp(
                     }
                 }
                 withContext(Dispatchers.Main) { notify("Sent $sent file(s)") }
+            }
+        }
+        val scanPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            val target = firstOnlinePc?.optString("peer_id") ?: return@rememberLauncherForActivityResult
+            if (uris.isEmpty()) return@rememberLauncherForActivityResult
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    val pdf = UnifyScanner.exportImagesToPdf(context, uris)
+                    val res = UnifyCoreBridge.nativeSendFileToPeer(target, pdf.absolutePath, pdf.name)
+                    pdf.delete()
+                    withContext(Dispatchers.Main) {
+                        notify(if (res.startsWith("error:")) res else "Sent ${uris.size}-page PDF scan")
+                    }
+                }.onFailure { err ->
+                    withContext(Dispatchers.Main) { notify("Scan PDF failed: ${err.message}") }
+                }
             }
         }
         val captureOffer = remember { mutableStateOf<JSONObject?>(null) }
@@ -617,9 +634,13 @@ fun UnifyRedesignApp(
                             UnifySurfaceCard {
                                 Text("Scan documents to PDF", style = MaterialTheme.typography.titleMedium)
                                 Spacer(Modifier.height(4.dp))
-                                Text("Select document photos to bundle into a clean multipage PDF and send to your paired PC.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("Select document photos to bundle into a local multipage PDF and send directly to your paired PC over encrypted LAN.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Spacer(Modifier.height(10.dp))
-                                Button({ filePicker.launch(arrayOf("image/*")) }) { Text("Select pages & send") }
+                                Button(
+                                    enabled = firstOnlinePc != null,
+                                    onClick = { scanPicker.launch(arrayOf("image/*")) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) { Text("Select pages, export PDF & send") }
                             }
                         }
 

@@ -556,6 +556,12 @@ export function useUnifyAgent() {
     return invoke<void>("approve_windows_audio", { sessionId });
   };
 
+  const requestContinuityCamera = async (peerIdHex: string, width: number, height: number, fps: number, bitrateKbps: number) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) throw new Error("Unify desktop runtime unavailable");
+    return invoke<string>("request_continuity_camera", { peerIdHex, width, height, fps, bitrateKbps });
+  };
+
   const requestScreenMirror = async (peerIdHex: string, width: number, height: number, fps: number, bitrateKbps: number) => {
     const invoke = getTauriInvoke();
     if (!invoke) throw new Error("Unify desktop runtime unavailable");
@@ -668,6 +674,7 @@ export function useUnifyAgent() {
     requestWirelessMicrophone,
     approveWindowsAudio,
     requestScreenMirror,
+    requestContinuityCamera,
     takeScreenPackets,
     stopMediaSession,
     browseContacts,

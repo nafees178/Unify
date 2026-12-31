@@ -21,7 +21,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -69,6 +71,7 @@ fun RedesignedGalleryScreen(
 ) {
     val context = LocalContext.current
     var tab by remember { mutableIntStateOf(0) }
+    var search by remember { mutableStateOf("") }
     var photos by remember { mutableStateOf<List<LocalPhotoThumb>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
 
@@ -158,6 +161,32 @@ fun RedesignedGalleryScreen(
             Text("Gallery", style = MaterialTheme.typography.headlineLarge)
             Text("Browse and back up your photos.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(42.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(11.dp))
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                UnifyGlyph(UnifyIcon.Search, MaterialTheme.colorScheme.onSurfaceVariant, 17.dp)
+                BasicTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    modifier = Modifier.weight(1f),
+                    decorationBox = { inner ->
+                        if (search.isEmpty()) Text("Search photos or albums", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        inner()
+                    },
+                )
+            }
+
             UnifySegmentedTabs(listOf("Photos", "Albums", "Backup"), tab) { tab = it }
 
             if (!hasPermission) {
@@ -182,14 +211,18 @@ fun RedesignedGalleryScreen(
                     onAction = onOpenRemoteManager,
                 )
 
+                val filteredPhotos = remember(photos, search) {
+                    val q = search.trim().lowercase()
+                    if (q.isEmpty()) photos else photos.filter { it.name.lowercase().contains(q) || it.bucket.lowercase().contains(q) }
+                }
                 when (tab) {
                     0 -> {
                         if (loading) {
                             Text("Loading photos…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        } else if (photos.isEmpty()) {
-                            Text("No photos or videos found on this device.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else if (filteredPhotos.isEmpty()) {
+                            Text("No photos or videos match your filter.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         } else {
-                            photos.groupBy { it.dateGroup }.forEach { (group, items) ->
+                            filteredPhotos.groupBy { it.dateGroup }.forEach { (group, items) ->
                                 UnifySectionHeader(group, "${items.size}", null)
                                 items.chunked(3).forEach { row ->
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -238,7 +271,7 @@ fun RedesignedGalleryScreen(
                     }
 
                     1 -> {
-                        val albums = remember(photos) { photos.groupBy { it.bucket } }
+                        val albums = remember(filteredPhotos) { filteredPhotos.groupBy { it.bucket } }
                         albums.entries.forEach { (album, items) ->
                             val cover = items.firstOrNull { it.thumb != null }?.thumb
                             Row(

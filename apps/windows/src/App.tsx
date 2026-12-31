@@ -492,6 +492,7 @@ export function App() {
             startExtendedDisplay={agent.startExtendedDisplay}
             stopExtendedDisplay={agent.stopExtendedDisplay}
             requestMirror={agent.requestScreenMirror}
+            requestCamera={agent.requestContinuityCamera}
             takePackets={agent.takeScreenPackets}
             stopSession={agent.stopMediaSession}
           />
