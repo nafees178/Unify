@@ -1,3 +1,5 @@
+mod media;
+pub use media::{MediaSessionView, MediaPacketView};
 use bytes::BytesMut;
 use chrono::Utc;
 use rand::RngCore;
@@ -109,6 +111,7 @@ pub fn supported_features_for_pair(local_type: &str, remote_type: &str) -> Vec<S
     let local_is_android = matches!(local_type, "phone" | "tablet" | "android");
     let remote_is_android = matches!(remote_type, "phone" | "tablet" | "android");
 
+    if remote_is_android { features.push("android_screen_mirror".into()); }
     if remote_is_android { features.extend(["browse_contacts".to_string(), "communication_offer".to_string()]); }
     if local_is_win && remote_is_android {
         features.push("receive_notifications".to_string());
@@ -196,6 +199,7 @@ pub struct RuntimeSnapshot {
     pub pending_pairings: Vec<PendingPairingView>,
     pub pending_handoffs: Vec<PendingHandoffView>,
     pub pending_communications: Vec<PendingCommunicationView>,
+    pub media_sessions: Vec<MediaSessionView>,
     pub forwarded_notifications: Vec<ForwardedNotificationView>,
     pub transfers: Vec<TransferHistoryView>,
     pub trusted_peers: Vec<TrustedPeerView>,
@@ -503,6 +507,7 @@ struct SharedState {
     local_health: Option<v1::HealthSnapshot>,
     gallery_catalogs: HashMap<PeerId, Vec<v1::GalleryItem>>,
     pending_communications: HashMap<String, (PeerId, v1::CommunicationOffer)>,
+    media: media::MediaHub,
     seen_communication_offers: HashMap<String, i64>,
     incoming_gallery_downloads: HashMap<(PeerId, Vec<u8>), GalleryDownloadGrant>,
     outgoing_gallery_downloads: HashMap<(PeerId, Vec<u8>), GalleryDownloadGrant>,
@@ -626,6 +631,7 @@ impl PeerRuntime {
                 local_health: None,
                 gallery_catalogs: HashMap::new(),
                 pending_communications: HashMap::new(),
+                media: media::MediaHub::default(),
                 seen_communication_offers: HashMap::new(),
                 incoming_gallery_downloads: HashMap::new(),
                 outgoing_gallery_downloads: HashMap::new(),
@@ -1099,6 +1105,7 @@ impl PeerRuntime {
         st.peer_rtt.clear();
         st.gallery_catalogs.clear();
         st.pending_communications.clear();
+        st.media.stop_all();
         for (_, id) in st.incoming_gallery_downloads.keys() { let _ = st.db.update_file_transfer(id, None, "interrupted", None); }
         st.incoming_gallery_downloads.clear();
         st.outgoing_gallery_downloads.clear();
@@ -1119,6 +1126,7 @@ impl PeerRuntime {
                 st.connected_peers.clear();
                 st.peer_rtt.clear();
                 st.pending_communications.clear();
+        st.media.stop_all();
             }
             st.local_port
         };
@@ -1201,6 +1209,7 @@ impl PeerRuntime {
             pending_pairings,
             pending_handoffs: visible_handoffs(&st),
             pending_communications: visible_communications(&st),
+            media_sessions: st.media.views(),
             forwarded_notifications: visible_notifications(&st),
             transfers: st.db.recent_file_transfers().unwrap_or_default().into_iter().map(|record| TransferHistoryView {
                 transfer_id: hex::encode(record.transfer_id), peer_name: st.db.get_peer(&record.peer_id).ok().flatten().map(|p| p.alias.unwrap_or(p.reported_name)).unwrap_or_else(|| "Device".into()),
@@ -1278,6 +1287,7 @@ impl PeerRuntime {
         st.last_health_send.remove(peer_id);
         st.gallery_catalogs.remove(peer_id);
         st.pending_communications.retain(|_, (sender, _)| sender != peer_id);
+        st.media.stop_peer(*peer_id);
         let cancelled: Vec<_> = st.incoming_gallery_downloads.keys().filter(|(peer, _)| peer == peer_id).cloned().collect();
         for key in cancelled {
             st.incoming_gallery_downloads.remove(&key);
@@ -1634,6 +1644,12 @@ impl PeerRuntime {
             addr: remote_addr.clone(),
         });
 
+        if let Some(v1::envelope::Payload::MediaStreamOpen(open)) = first.payload.clone() {
+            if first.protocol_major != PROTOCOL_MAJOR || first.recipient_id != self.local_peer_id().as_bytes() {
+                return Err(UnifyError::Untrusted("media stream target mismatch".into()));
+            }
+            return self.receive_media_stream(&mut tls, &mut buf, sender_id, first.message_id, open).await;
+        }
         let mut request = first;
         loop {
             let correlation = request.message_id.clone();
@@ -1876,6 +1892,10 @@ impl PeerRuntime {
                     let _ = st.db.record_audit(Some(&sender_id), "m13.handoff", "offer_received", "pending_user_approval", None);
                 }
                 let _ = self.event_tx.send(PeerEvent::HandoffReceived { from_peer: sender_id.to_hex(), url });
+                self.write_pending_approval(stream, local_id, sender_id, env.message_id).await?;
+            }
+            Some(v1::envelope::Payload::MediaRequest(request)) => {
+                self.register_media_request(sender_id, request)?;
                 self.write_pending_approval(stream, local_id, sender_id, env.message_id).await?;
             }
             Some(v1::envelope::Payload::ContactQuery(query)) => {
@@ -2302,7 +2322,7 @@ impl PeerRuntime {
             return Err(UnifyError::Untrusted("operation response did not match request".into()));
         }
         let result = response.result.as_ref().ok_or_else(|| UnifyError::InvalidArgument("missing operation result".into()))?;
-        if result.status == v1::ResultStatus::PendingApproval as i32 && matches!(request.payload, Some(v1::envelope::Payload::HandoffOffer(_) | v1::envelope::Payload::CommunicationOffer(_))) { return Ok(response); }
+        if result.status == v1::ResultStatus::PendingApproval as i32 && matches!(request.payload, Some(v1::envelope::Payload::HandoffOffer(_) | v1::envelope::Payload::CommunicationOffer(_) | v1::envelope::Payload::MediaRequest(_))) { return Ok(response); }
         if result.status != v1::ResultStatus::Ok as i32 {
             let detail = format!("remote operation rejected: {}", result.redacted_context);
             return Err(match v1::ErrorCode::try_from(result.error_code).ok() {

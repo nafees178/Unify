@@ -360,6 +360,31 @@ message CommunicationOffer {
   int64 expires_at_ms = 5;
 }
 
+// Real-time, session-scoped media on the authenticated peer transport.
+message MediaRequest {
+  bytes media_id = 1;
+  string kind = 2;
+  string codec = 3;
+  uint32 width = 4;
+  uint32 height = 5;
+  uint32 fps = 6;
+  uint32 bitrate_kbps = 7;
+  int64 expires_at_ms = 8;
+}
+message MediaStreamOpen {
+  bytes media_id = 1;
+  string codec = 2;
+  uint32 width = 3;
+  uint32 height = 4;
+}
+message MediaPacket {
+  bytes media_id = 1;
+  uint64 sequence = 2;
+  uint64 timestamp_us = 3;
+  bool key_frame = 4;
+  bytes encoded = 5;
+}
+
 // Top-level Envelope per §5.1
 message Envelope {
   uint32 protocol_major = 1;
@@ -412,5 +437,8 @@ message Envelope {
     ContactQuery contact_query = 50;
     ContactPage contact_page = 51;
     CommunicationOffer communication_offer = 52;
+    MediaRequest media_request = 53;
+    MediaStreamOpen media_stream_open = 54;
+    MediaPacket media_packet = 55;
   }
 }
