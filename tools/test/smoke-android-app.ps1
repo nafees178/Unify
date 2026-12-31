@@ -27,9 +27,12 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
+adb shell am force-stop $PackageName
+if ($LASTEXITCODE -ne 0) { throw "Could not stop the previous app instance" }
 adb logcat -b crash -c
 Write-Host "Launching $Activity..."
 adb shell am start -W -n $Activity
+if ($LASTEXITCODE -ne 0) { throw "Android launch failed" }
 Start-Sleep -Seconds $WaitSeconds
 
 $pidOut = (adb shell pidof $PackageName 2>$null)
