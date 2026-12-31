@@ -1126,7 +1126,7 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeMediaSessionState(
     } else {
         String::new()
     };
-    jstring_from(&mut env, &out)
+    return_jstring(&mut env, out)
 }
 
 #[unsafe(no_mangle)]
@@ -1138,7 +1138,7 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeMediaSessionError(
     } else {
         String::new()
     };
-    jstring_from(&mut env, &out)
+    return_jstring(&mut env, out)
 }
 
 /// Sends an authenticated remote controller / stylus command over `PeerRuntime`.
