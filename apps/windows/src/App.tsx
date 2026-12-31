@@ -318,6 +318,8 @@ export function App() {
             onRing={async (peerId, start) => { await agent.sendRingToPeer(peerId, start); }}
             onPublishHealth={async peerId => { await agent.publishHealth(peerId); }}
             onSendNote={async (peerId, body) => { await agent.sendNoteToPeer(peerId, body); }}
+            onRequestMirror={async peerId => { await agent.requestScreenMirror(peerId, 1280, 720, 20, 2000); }}
+            onRequestMic={async peerId => { await agent.requestWirelessMicrophone(peerId); }}
             onRevoke={async peerId => { await agent.revokePeer(peerId); }}
             showAddModal={showAddModal}
             onSetShowAddModal={setShowAddModal}

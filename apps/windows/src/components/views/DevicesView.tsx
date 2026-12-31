@@ -9,6 +9,8 @@ import {
   FolderSync,
   HeartPulse,
   Image as ImageIcon,
+  Mic,
+  MonitorPlay,
   Plus,
   QrCode,
   Send,
@@ -33,6 +35,8 @@ interface DevicesViewProps {
   onRing: (peerId: string, start: boolean) => Promise<void>;
   onPublishHealth: (peerId: string) => Promise<void>;
   onSendNote: (peerId: string, body: string) => Promise<void>;
+  onRequestMirror: (peerId: string) => Promise<void>;
+  onRequestMic: (peerId: string) => Promise<void>;
   onRevoke: (peerId: string) => Promise<void>;
   showAddModal: boolean;
   onSetShowAddModal: (show: boolean) => void;
@@ -59,6 +63,8 @@ export function DevicesView({
   onRing,
   onPublishHealth,
   onSendNote,
+  onRequestMirror,
+  onRequestMic,
   onRevoke,
   showAddModal,
   onSetShowAddModal,
@@ -159,10 +165,44 @@ export function DevicesView({
         {actionStatus && <div className="alert ok">{actionStatus}</div>}
 
         {/* Quick actions for this device */}
-        <div className="quick-grid" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))" }}>
+        <div className="quick-grid" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(130px, 1fr))" }}>
           <button type="button" className="quick-tile" onClick={() => onNavigate("files")}><FileUp size={20} />Files</button>
           <button type="button" className="quick-tile" onClick={() => onNavigate("gallery")}><ImageIcon size={20} />Gallery</button>
           <button type="button" className="quick-tile" onClick={() => onNavigate("clipboard")}><Clipboard size={20} />Clipboard</button>
+          <button
+            type="button"
+            className="quick-tile"
+            disabled={!selectedPeer.online}
+            onClick={async () => {
+              setActionStatus(""); setActionError("");
+              try {
+                await onRequestMirror(selectedPeer.peer_id);
+                setActionStatus(`Screen-sharing request sent to ${selectedPeer.name}.`);
+                onNavigate("displays");
+              } catch (e) {
+                setActionError(e instanceof Error ? e.message : String(e));
+              }
+            }}
+          >
+            <MonitorPlay size={20} />Mirror screen
+          </button>
+          <button
+            type="button"
+            className="quick-tile"
+            disabled={!selectedPeer.online}
+            onClick={async () => {
+              setActionStatus(""); setActionError("");
+              try {
+                await onRequestMic(selectedPeer.peer_id);
+                setActionStatus(`Microphone request sent to ${selectedPeer.name}.`);
+                onNavigate("media");
+              } catch (e) {
+                setActionError(e instanceof Error ? e.message : String(e));
+              }
+            }}
+          >
+            <Mic size={20} />Microphone
+          </button>
           <button type="button" className="quick-tile" onClick={() => onNavigate("files")}><FolderSync size={20} />Sync</button>
           <button type="button" className="quick-tile" onClick={() => onNavigate("notifications")}><Bell size={20} />Alerts</button>
         </div>
