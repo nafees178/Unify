@@ -252,6 +252,7 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendFile(
                     chunk_size: DEFAULT_CHUNK_SIZE as u32,
                     bulk_grant_token: vec![],
                     gallery_download_id: vec![],
+                    sync_transfer_id: vec![],
                 })),
                 ..Default::default()
             };
@@ -990,6 +991,20 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendFileToPeer(
             .block_on(rt.send_file(id, std::path::Path::new(&path), &name))
             .map_err(|e| e.to_string())?;
         Ok(format!("ok:file_sent ({bytes} bytes)"))
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSyncStagedFile(
+    mut env: JNIEnv, _class: JClass, peer: JString, path: JString, relative: JString,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let id = parse_peer_id(&jstr(&mut env, peer)?)?;
+        let path = jstr(&mut env, path)?;
+        let relative_path = jstr(&mut env, relative)?;
+        let outcome = runtime().block_on(active_peer_rt()?.sync_staged_file(id, std::path::Path::new(&path), relative_path)).map_err(|e| e.to_string())?;
+        Ok(format!("ok:{outcome:?}"))
     })();
     return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
 }

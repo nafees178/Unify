@@ -215,6 +215,8 @@ impl Database {
             params![peer_id.as_bytes().as_slice()],
         )
         .map_err(|e| UnifyError::TransientIo(format!("revoke update failed: {e}")))?;
+        tx.execute("DELETE FROM resource_roots WHERE lower(hex(root_id)) IN (SELECT resource_id FROM grants WHERE peer_id=?1 AND scope='m09.sync.receive')", params![peer_id.as_bytes().as_slice()])
+            .map_err(|e| UnifyError::TransientIo(e.to_string()))?;
         tx.execute(
             "DELETE FROM grants WHERE peer_id = ?1",
             params![peer_id.as_bytes().as_slice()],
@@ -422,6 +424,25 @@ impl Database {
                 .map_err(|e| UnifyError::TransientIo(e.to_string()))?;
         }
         tx.commit().map_err(|e| UnifyError::TransientIo(e.to_string()))
+    }
+
+    /// Atomically replace the receive-folder resource and its peer-scoped grant.
+    pub fn set_sync_destination(&self, peer_id: &PeerId, encrypted_root: Option<&[u8]>) -> Result<(), UnifyError> {
+        let peer = self.get_peer(peer_id)?.filter(|peer| peer.trust_state == TrustState::Trusted)
+            .ok_or_else(|| UnifyError::Untrusted("peer is not trusted".into()))?;
+        let tx = self.conn.unchecked_transaction().map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        tx.execute("DELETE FROM resource_roots WHERE lower(hex(root_id)) IN (SELECT resource_id FROM grants WHERE peer_id=?1 AND scope='m09.sync.receive')", params![peer_id.as_bytes().as_slice()]).map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        tx.execute("DELETE FROM grants WHERE peer_id=?1 AND scope='m09.sync.receive'", params![peer_id.as_bytes().as_slice()]).map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        if let Some(encrypted) = encrypted_root {
+            let root = OperationId::new();
+            tx.execute("INSERT INTO resource_roots(root_id, owner_local, type, platform_handle_encrypted, rights, label) VALUES (?1, 1, 'filesystem', ?2, 'write_keep_both', 'Selected folder')", params![root.as_bytes().as_slice(), encrypted]).map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+            tx.execute("INSERT INTO grants(grant_id, peer_id, scope, resource_id, operations, approved_at, epoch) VALUES (?1, ?2, 'm09.sync.receive', ?3, 'receive', ?4, ?5)", params![OperationId::new().as_bytes().as_slice(), peer_id.as_bytes().as_slice(), hex::encode(root.as_bytes()), Utc::now().timestamp_millis(), peer.grant_epoch.0 as i64]).map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        }
+        tx.commit().map_err(|e| UnifyError::TransientIo(e.to_string()))
+    }
+
+    pub fn sync_destination(&self, peer_id: &PeerId) -> Result<Option<Vec<u8>>, UnifyError> {
+        self.conn.query_row("SELECT r.platform_handle_encrypted FROM resource_roots r JOIN grants g ON lower(hex(r.root_id))=g.resource_id JOIN peers p ON p.peer_id=g.peer_id WHERE g.peer_id=?1 AND g.scope='m09.sync.receive' AND g.operations='receive' AND g.epoch=p.grant_epoch AND p.trust_state='trusted' AND (g.expires_at IS NULL OR g.expires_at>?2) AND r.owner_local=1 AND r.type='filesystem' AND r.rights='write_keep_both'", params![peer_id.as_bytes().as_slice(), Utc::now().timestamp_millis()], |row| row.get(0)).optional().map_err(|e| UnifyError::TransientIo(e.to_string()))
     }
 
     pub fn has_active_grant(

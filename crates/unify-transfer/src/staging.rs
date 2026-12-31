@@ -104,6 +104,22 @@ impl StagedFileWriter {
         expected_file_sha256: &[u8; 32],
         policy: CollisionPolicy,
     ) -> Result<Option<PathBuf>, UnifyError> {
+        let temp_path = self.verify_staged(expected_file_sha256)?;
+        let Some(final_path) = resolve_destination(destination_root, relative_path, policy)? else {
+            let _ = fs::remove_file(&temp_path);
+            return Ok(None);
+        };
+        if let Some(parent) = final_path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| UnifyError::TransientIo(format!("create dest parent failed: {e}")))?;
+        }
+        fs::rename(&temp_path, &final_path)
+            .map_err(|e| UnifyError::TransientIo(format!("atomic rename commit failed: {e}")))?;
+        Ok(Some(final_path))
+    }
+
+    /// Return the private staging path only after all chunks and the whole hash verify.
+    pub fn verify_staged(self, expected_file_sha256: &[u8; 32]) -> Result<PathBuf, UnifyError> {
         if !self.missing_chunks().is_empty() {
             return Err(UnifyError::IntegrityFailed("cannot commit with missing chunks".into()));
         }
@@ -130,17 +146,7 @@ impl StagedFileWriter {
             return Err(UnifyError::IntegrityFailed("whole-file SHA-256 mismatch".into()));
         }
 
-        let Some(final_path) = resolve_destination(destination_root, relative_path, policy)? else {
-            let _ = fs::remove_file(&self.temp_path);
-            return Ok(None);
-        };
-        if let Some(parent) = final_path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| UnifyError::TransientIo(format!("create dest parent failed: {e}")))?;
-        }
-        fs::rename(&self.temp_path, &final_path)
-            .map_err(|e| UnifyError::TransientIo(format!("atomic rename commit failed: {e}")))?;
-        Ok(Some(final_path))
+        Ok(self.temp_path)
     }
 }
 

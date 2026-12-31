@@ -3,6 +3,7 @@ import { useUnifyAgent, type AuditEvent } from "./hooks/useUnifyAgent";
 import { QrCodeCard } from "./components/QrCodeCard";
 import { GalleryPanel } from "./components/GalleryPanel";
 import { LocalBackupPanel } from "./components/LocalBackupPanel";
+import { RemoteSyncPanel } from "./components/RemoteSyncPanel";
 import { WINDOWS_ROUTES, type CapabilityStatus } from "./routes/routes";
 
 interface NoteEntry {
@@ -927,6 +928,7 @@ export function App() {
         )}
 
         {current.id === "gallery" && <GalleryPanel peers={agent.runtimeState?.trusted_peers ?? []} browse={agent.browseGallery} download={agent.downloadGalleryItem} />}
+        {current.id === "gallery" && <RemoteSyncPanel peers={agent.runtimeState?.trusted_peers ?? []} chooseFolder={agent.chooseSyncFolder} configureDestination={agent.choosePeerSyncDestination} clearDestination={agent.clearPeerSyncDestination} sync={agent.syncFolderToPeer} />}
 
         {current.id === "gallery" && (
           <section className="card" aria-live="polite">

@@ -29,6 +29,7 @@ import org.unify.app.alarm.UnifyAlarm
 import org.unify.app.MainActivity
 import org.unify.app.discovery.UnifyDiscovery
 import org.unify.app.media.UnifyGallery
+import org.unify.app.storage.UnifyDocuments
 import org.unify.bridge.UnifyCoreBridge
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -290,7 +291,7 @@ class UnifyPeerService : Service() {
             val uri = UnifyGallery.originalUri(job.peer, job.item) ?: error("Gallery selection was removed")
             val file = File.createTempFile("gallery-", ".original", cacheDir)
             staged = file
-            UnifyGallery.stageOriginal(contentResolver, uri, file)
+            UnifyDocuments.stageDocument(contentResolver, uri, file)
             val result = UnifyCoreBridge.nativeSendGalleryFile(job.peer, job.item, job.download, file.absolutePath)
             if (result.startsWith("error:")) _lastError.value = result
         } catch (e: Exception) {

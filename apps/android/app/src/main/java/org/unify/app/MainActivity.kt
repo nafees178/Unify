@@ -69,6 +69,7 @@ import org.unify.app.audio.UnifyMicCapture
 import org.unify.app.comms.UnifyComms
 import org.unify.app.discovery.UnifyDiscovery
 import org.unify.app.ui.RemoteGalleryPanel
+import org.unify.app.ui.FolderSyncPanel
 import org.unify.app.media.UnifyMediaControl
 import org.unify.app.network.UnifyHotspot
 import org.unify.app.notifications.UnifyNotificationListener
@@ -733,6 +734,9 @@ private fun TransferTab(
                 Text(if (sending) "Sending…" else "Pick & Send Files")
             }
         }
+    }
+    androidx.compose.runtime.key(activePeerId) {
+        FolderSyncPanel(activePeerId, trustedPeersList.firstOrNull { it.first == activePeerId }?.second, onStatus)
     }
     Text("Transfer history", style = MaterialTheme.typography.titleMedium)
     if (transfers.length() == 0) Text("No transfers yet.")

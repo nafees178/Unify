@@ -181,23 +181,48 @@ fn safe_destination_parent(root: &Path, relative: &Path) -> Result<PathBuf, Unif
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CopyOutcome { Unchanged, Copied, ConflictCopy }
 
-/// Verify the staged bytes and publish without replacing an existing destination.
-/// A deterministic conflict copy also makes subsequent runs incremental.
-pub fn copy_verified_into_folder(source: &Path, destination_root: &Path, entry: &SyncEntry) -> Result<CopyOutcome, UnifyError> {
+fn destination_path(destination_root: &Path, entry: &SyncEntry) -> Result<PathBuf, UnifyError> {
     let relative = sanitize_relative_path(&entry.path_key)?;
     if relative.to_string_lossy().replace('\\', "/") != entry.path_key { return Err(UnifyError::InvalidArgument("filename changes during path sanitization".into())); }
     let root = destination_root.canonicalize().map_err(|e| UnifyError::TransientIo(e.to_string()))?;
     let parent = safe_destination_parent(&root, &relative)?;
-    let original = parent.join(relative.file_name().ok_or_else(|| UnifyError::InvalidArgument("invalid backup filename".into()))?);
+    Ok(parent.join(relative.file_name().ok_or_else(|| UnifyError::InvalidArgument("invalid backup filename".into()))?))
+}
+
+fn candidate_path(original: &Path, entry: &SyncEntry, index: usize) -> PathBuf {
+    if index == 0 { return original.to_path_buf(); }
     let signature: String = entry.content_hash[..8].iter().map(|byte| format!("{byte:02x}")).collect();
     let stem = original.file_stem().unwrap_or_default().to_string_lossy();
     let extension = original.extension().map(|ext| format!(".{}", ext.to_string_lossy())).unwrap_or_default();
+    let name = if index == 1 { format!("{stem} (conflict {signature}){extension}") } else { format!("{stem} (conflict {signature}-{index}){extension}") };
+    original.with_file_name(name)
+}
+
+pub fn matching_destination(destination_root: &Path, entry: &SyncEntry) -> Result<Option<PathBuf>, UnifyError> {
+    let original = destination_path(destination_root, entry)?;
+    for index in 0..10_000 {
+        let target = candidate_path(&original, entry, index);
+        match fs::symlink_metadata(&target) {
+            Ok(metadata) if !is_link(&metadata) && metadata.is_file() && hash_file(&target)? == (entry.content_hash, entry.size_bytes) => return Ok(Some(target)),
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(UnifyError::TransientIo(error.to_string())),
+        }
+    }
+    Err(UnifyError::Quota("too many backup conflict copies".into()))
+}
+
+/// Verify the staged bytes and publish without replacing an existing destination.
+/// A deterministic conflict copy also makes subsequent runs incremental.
+pub fn copy_verified_into_folder(source: &Path, destination_root: &Path, entry: &SyncEntry) -> Result<(CopyOutcome, PathBuf), UnifyError> {
+    let original = destination_path(destination_root, entry)?;
+    let parent = original.parent().ok_or_else(|| UnifyError::InvalidArgument("invalid backup destination".into()))?;
     let mut staged = None;
     for index in 0..10_000 {
-        let target = if index == 0 { original.clone() } else if index == 1 { parent.join(format!("{stem} (conflict {signature}){extension}")) } else { parent.join(format!("{stem} (conflict {signature}-{index}){extension}")) };
+        let target = candidate_path(&original, entry, index);
         match fs::symlink_metadata(&target) {
             Ok(metadata) => {
-                if !is_link(&metadata) && metadata.is_file() && hash_file(&target)? == (entry.content_hash, entry.size_bytes) { return Ok(CopyOutcome::Unchanged); }
+                if !is_link(&metadata) && metadata.is_file() && hash_file(&target)? == (entry.content_hash, entry.size_bytes) { return Ok((CopyOutcome::Unchanged, target)); }
                 continue;
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -213,7 +238,7 @@ pub fn copy_verified_into_folder(source: &Path, destination_root: &Path, entry: 
             staged = Some(temp);
         }
         match staged.take().expect("backup staged").persist_noclobber(&target) {
-            Ok(_) => return Ok(if index == 0 { CopyOutcome::Copied } else { CopyOutcome::ConflictCopy }),
+            Ok(_) => return Ok((if index == 0 { CopyOutcome::Copied } else { CopyOutcome::ConflictCopy }, target)),
             Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => { staged = Some(error.file); }
             Err(error) => return Err(UnifyError::TransientIo(error.error.to_string())),
         }
@@ -236,7 +261,7 @@ pub fn execute_one_way_sync(src_root: &Path, dst_root: &Path) -> Result<SyncRepo
     let mut report = SyncReport { skipped_unchanged: src_map.len().saturating_sub(to_copy.len()), ..Default::default() };
     for entry in &to_copy {
         let src_path = src_root.join(&entry.path_key);
-        match copy_verified_into_folder(&src_path, &dst_root, entry)? {
+        match copy_verified_into_folder(&src_path, &dst_root, entry)?.0 {
             CopyOutcome::Unchanged => report.skipped_unchanged += 1,
             outcome => {
                 report.copied_files += 1;

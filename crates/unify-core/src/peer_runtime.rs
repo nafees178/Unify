@@ -16,6 +16,7 @@ use unify_db::{Database, PeerRecord};
 use unify_identity::{derive_sas_code, LocalIdentity};
 use unify_protocol::{v1, MAX_FRAME_BYTES, PROTOCOL_MAJOR, PROTOCOL_MINOR};
 use unify_transfer::{staging::StagedFileWriter, sanitize_relative_path, sha256_bytes, CollisionPolicy};
+use unify_sync::{CopyOutcome, SyncEntry, SyncReport};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use unify_transport::{
@@ -90,6 +91,7 @@ pub struct TrustedPeerView {
     pub allowed_native_actions: Vec<String>,
     pub health: Option<HealthView>,
     pub rtt_ms: Option<u64>,
+    pub sync_destination: Option<String>,
 }
 
 /// Truthful capability matrix derived from local & remote device types.
@@ -293,6 +295,24 @@ struct IncomingFile {
     expected_hash: [u8; 32],
     total_bytes: u64,
     requested_gallery: bool,
+    sync_destination: Option<PathBuf>,
+}
+
+struct SyncTransferGrant {
+    destination: PathBuf,
+    entry: SyncEntry,
+    expires_at_ms: i64,
+}
+
+const SYNC_MAX_FILE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+
+fn validate_sync_entry(entry: &SyncEntry) -> Result<(), UnifyError> {
+    if entry.path_key.len() > 1024 || entry.size_bytes > SYNC_MAX_FILE_BYTES { return Err(UnifyError::Quota("sync file exceeds supported limits".into())); }
+    let relative = sanitize_relative_path(&entry.path_key)?;
+    if relative.to_string_lossy().replace('\\', "/") != entry.path_key || relative.components().any(|part| part.as_os_str() == ".unify-staging") {
+        return Err(UnifyError::InvalidArgument("invalid sync relative path".into()));
+    }
+    Ok(())
 }
 
 struct GalleryDownloadGrant {
@@ -356,6 +376,16 @@ fn load_route(identity: &LocalIdentity, peer_id: PeerId, encrypted: &[u8]) -> Op
     let endpoint = std::str::from_utf8(plain).ok()?.parse::<std::net::SocketAddr>().ok()?;
     if endpoint.ip().is_unspecified() || endpoint.ip().is_multicast() || endpoint.port() == 0 { return None; }
     Some(endpoint.to_string())
+}
+
+fn sync_destination(st: &SharedState, peer_id: PeerId) -> Option<PathBuf> {
+    let encrypted = st.db.sync_destination(&peer_id).ok().flatten()?;
+    let nonce: [u8; 12] = encrypted.get(..12)?.try_into().ok()?;
+    let mut sealed = encrypted.get(12..)?.to_vec();
+    let plain = local_record_key(&st.identity, b"encrypted sync destination").ok()?.open_in_place(aead::Nonce::assume_unique_for_key(nonce), aead::Aad::from(peer_id.as_bytes()), &mut sealed).ok()?;
+    let path = PathBuf::from(std::str::from_utf8(plain).ok()?);
+    if !path.is_dir() || path.canonicalize().ok()? != path { return None; }
+    Some(path)
 }
 
 fn handoff_aad(peer_id: PeerId, activity_id: &[u8]) -> Vec<u8> {
@@ -422,6 +452,7 @@ struct SharedState {
     gallery_catalogs: HashMap<PeerId, Vec<v1::GalleryItem>>,
     incoming_gallery_downloads: HashMap<(PeerId, Vec<u8>), GalleryDownloadGrant>,
     outgoing_gallery_downloads: HashMap<(PeerId, Vec<u8>), GalleryDownloadGrant>,
+    incoming_sync_grants: HashMap<(PeerId, Vec<u8>), SyncTransferGrant>,
     last_health_send: HashMap<PeerId, i64>,
     pending_pairings: HashMap<String, PendingApproval>,
     incoming_files: HashMap<(PeerId, Vec<u8>), Arc<Mutex<Option<IncomingFile>>>>,
@@ -437,6 +468,7 @@ impl SharedState {
             let _ = self.db.update_file_transfer(&key.1, None, "expired", None);
         }
         self.outgoing_gallery_downloads.retain(|_, grant| grant.expires_at_ms > now);
+        self.incoming_sync_grants.retain(|_, grant| grant.expires_at_ms > now);
     }
 }
 
@@ -541,6 +573,7 @@ impl PeerRuntime {
                 gallery_catalogs: HashMap::new(),
                 incoming_gallery_downloads: HashMap::new(),
                 outgoing_gallery_downloads: HashMap::new(),
+                incoming_sync_grants: HashMap::new(),
                 last_health_send: HashMap::new(),
                 pending_pairings: HashMap::new(),
                 incoming_files: HashMap::new(),
@@ -693,6 +726,23 @@ impl PeerRuntime {
         items.sort_by(|a, b| b.added_at_ms.cmp(&a.added_at_ms).then_with(|| a.item_id.cmp(&b.item_id)));
         st.outgoing_gallery_downloads.retain(|(peer, _), _| *peer != peer_id);
         st.gallery_catalogs.insert(peer_id, items);
+        Ok(())
+    }
+
+    /// Set or remove the local folder a specific peer may synchronize into.
+    pub fn set_sync_destination(&self, peer_id: PeerId, destination: Option<&Path>) -> Result<(), UnifyError> {
+        let mut st = self.inner.lock().unwrap();
+        let encrypted = if let Some(path) = destination {
+            let path = path.canonicalize().map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+            if !path.is_dir() { return Err(UnifyError::InvalidArgument("sync destination must be a folder".into())); }
+            let mut nonce = [0u8; 12];
+            rand::thread_rng().fill_bytes(&mut nonce);
+            let mut sealed = path.to_str().ok_or_else(|| UnifyError::InvalidArgument("unsupported folder path".into()))?.as_bytes().to_vec();
+            local_record_key(&st.identity, b"encrypted sync destination")?.seal_in_place_append_tag(aead::Nonce::assume_unique_for_key(nonce), aead::Aad::from(peer_id.as_bytes()), &mut sealed).map_err(|_| UnifyError::TransientIo("sync destination encryption failed".into()))?;
+            Some([nonce.as_slice(), sealed.as_slice()].concat())
+        } else { None };
+        st.db.set_sync_destination(&peer_id, encrypted.as_deref())?;
+        st.incoming_sync_grants.retain(|(peer, _), _| *peer != peer_id);
         Ok(())
     }
 
@@ -942,6 +992,7 @@ impl PeerRuntime {
         for (_, id) in st.incoming_gallery_downloads.keys() { let _ = st.db.update_file_transfer(id, None, "interrupted", None); }
         st.incoming_gallery_downloads.clear();
         st.outgoing_gallery_downloads.clear();
+        st.incoming_sync_grants.clear();
         st.pending_native_actions.clear();
         let _ = self.event_tx.send(PeerEvent::StateChanged {
             mode: AvailabilityMode::Offline,
@@ -1013,6 +1064,7 @@ impl PeerRuntime {
                     allowed_native_actions,
                     health,
                     rtt_ms: st.connected_peers.get(&p.peer_id).filter(|seen| Utc::now().timestamp_millis() - **seen < 45_000).and_then(|_| st.peer_rtt.get(&p.peer_id).copied()),
+                    sync_destination: sync_destination(&st, p.peer_id).map(|path| path.to_string_lossy().into_owned()),
                     supported_features,
                 }
             })
@@ -1119,6 +1171,7 @@ impl PeerRuntime {
             let _ = st.db.update_file_transfer(&key.1, None, "cancelled", None);
         }
         st.outgoing_gallery_downloads.retain(|(peer, _), _| peer != peer_id);
+        st.incoming_sync_grants.retain(|(peer, _), _| peer != peer_id);
         st.peer_endpoints.remove(peer_id);
         st.route_last_saved.remove(peer_id);
         let _ = st.db.record_audit(
@@ -1712,6 +1765,33 @@ impl PeerRuntime {
                 let _ = self.event_tx.send(PeerEvent::HandoffReceived { from_peer: sender_id.to_hex(), url });
                 self.write_pending_handoff(stream, local_id, sender_id, env.message_id).await?;
             }
+            Some(v1::envelope::Payload::SyncProbe(probe)) => {
+                if probe.transfer_id.len() != 16 { return Err(UnifyError::InvalidArgument("invalid sync transfer ID".into())); }
+                let content_hash = probe.content_hash.as_slice().try_into().map_err(|_| UnifyError::InvalidArgument("invalid sync content hash".into()))?;
+                let entry = SyncEntry { path_key: probe.relative_path, content_hash, size_bytes: probe.size_bytes };
+                validate_sync_entry(&entry)?;
+                let destination = sync_destination(&self.inner.lock().unwrap(), sender_id).ok_or_else(|| UnifyError::PermissionRequired("choose a receive folder for this peer".into()))?;
+                let checked_root = destination.clone();
+                let checked_entry = entry.clone();
+                let needed = tokio::task::spawn_blocking(move || unify_sync::matching_destination(&checked_root, &checked_entry).map(|matched| matched.is_none())).await.map_err(|_| UnifyError::TransientIo("folder comparison interrupted".into()))??;
+                {
+                    let mut st = self.inner.lock().unwrap();
+                    if sync_destination(&st, sender_id).as_ref() != Some(&destination) { return Err(UnifyError::PermissionRequired("sync destination changed".into())); }
+                    if needed {
+                        st.incoming_sync_grants.retain(|_, grant| grant.expires_at_ms > now);
+                        if st.incoming_sync_grants.len() >= 64 { return Err(UnifyError::Busy("sync comparison queue full".into())); }
+                        st.incoming_sync_grants.insert((sender_id, probe.transfer_id), SyncTransferGrant { destination, entry, expires_at_ms: now + 5 * 60 * 1000 });
+                    }
+                }
+                let reply = v1::Envelope {
+                    protocol_major: PROTOCOL_MAJOR, protocol_minor: PROTOCOL_MINOR,
+                    sender_id: local_id.as_bytes().to_vec(), recipient_id: sender_id.as_bytes().to_vec(), correlation_id: env.message_id,
+                    module_id: "m09.sync".into(), message_kind: v1::MessageKind::Ack as i32, schema_version: 1,
+                    result: Some(v1::WireResult { status: v1::ResultStatus::Ok as i32, ..Default::default() }),
+                    payload: Some(v1::envelope::Payload::SyncProbeResult(v1::SyncProbeResult { needed })), ..Default::default()
+                };
+                write_envelope(stream, &reply, MAX_FRAME_BYTES).await?;
+            }
             Some(v1::envelope::Payload::GalleryDownload(download)) => {
                 if download.download_id.len() != 16 { return Err(UnifyError::InvalidArgument("invalid gallery download ID".into())); }
                 let key = (sender_id, download.download_id.clone());
@@ -1831,7 +1911,8 @@ impl PeerRuntime {
             }
             Some(v1::envelope::Payload::TransferOffer(offer)) => {
                 let safe_rel = sanitize_relative_path(&offer.label)?;
-                if offer.transfer_id.len() != 16 || offer.item_count != 1 || safe_rel.components().count() != 1 || safe_rel == Path::new(".unify-staging") {
+                let requested_sync = !offer.sync_transfer_id.is_empty();
+                if offer.transfer_id.len() != 16 || offer.item_count != 1 || (!requested_sync && safe_rel.components().count() != 1) || safe_rel == Path::new(".unify-staging") || (requested_sync && !offer.gallery_download_id.is_empty()) {
                     return Err(UnifyError::InvalidArgument("invalid single-file transfer offer".into()));
                 }
                 let expected_hash: [u8; 32] = offer.manifest_hash.as_slice().try_into()
@@ -1841,12 +1922,19 @@ impl PeerRuntime {
                     let mut st = self.inner.lock().unwrap();
                     let peer = st.db.get_peer(&sender_id)?.ok_or_else(|| UnifyError::Untrusted("unknown peer".into()))?;
                     let requested_gallery = !offer.gallery_download_id.is_empty();
-                    let file_name = safe_rel.to_string_lossy().into_owned();
+                    let file_name = safe_rel.to_string_lossy().replace('\\', "/");
+                    let authorized_sync_root = if requested_sync {
+                        let grant = st.incoming_sync_grants.get(&key).ok_or_else(|| UnifyError::PermissionRequired("sync transfer must be compared first".into()))?;
+                        if offer.sync_transfer_id != offer.transfer_id || grant.expires_at_ms <= now || grant.entry.path_key != file_name || grant.entry.content_hash != expected_hash || grant.entry.size_bytes != offer.total_bytes || sync_destination(&st, sender_id).as_ref() != Some(&grant.destination) {
+                            return Err(UnifyError::PermissionRequired("sync transfer differs from the authorized comparison".into()));
+                        }
+                        Some(grant.destination.clone())
+                    } else { None };
                     if requested_gallery {
                         if offer.gallery_download_id != offer.transfer_id || !st.incoming_gallery_downloads.get(&key).is_some_and(|grant| grant.matches_file(&file_name, offer.total_bytes, now)) {
                             return Err(UnifyError::PermissionRequired("gallery original was not requested or the request expired".into()));
                         }
-                    } else if !native_permission(&st.db, &peer, "files")? { return Err(UnifyError::PermissionRequired("allow incoming files on receiving device".into())); }
+                    } else if !requested_sync && !native_permission(&st.db, &peer, "files")? { return Err(UnifyError::PermissionRequired("allow incoming files on receiving device".into())); }
                     if st.incoming_files.contains_key(&key) {
                         return Err(UnifyError::Conflict("transfer already active".into()));
                     }
@@ -1865,8 +1953,9 @@ impl PeerRuntime {
                         st.db.begin_file_transfer(&id, &sender_id, "received", &file_name, offer.total_bytes, &expected_hash)?;
                         id
                     };
+                    if requested_sync { st.incoming_sync_grants.remove(&key); }
                     st.incoming_files.insert(key, Arc::new(Mutex::new(Some(IncomingFile {
-                        writer, record_id, file_name, expected_hash, total_bytes: offer.total_bytes, requested_gallery,
+                        writer, record_id, file_name, expected_hash, total_bytes: offer.total_bytes, requested_gallery, sync_destination: authorized_sync_root,
                     }))));
                 }
                 self.write_ack(stream, local_id, sender_id, env.message_id).await?;
@@ -1880,8 +1969,12 @@ impl PeerRuntime {
                 let entry = { let st = self.inner.lock().unwrap();
                     let peer = st.db.get_peer(&sender_id)?.ok_or_else(|| UnifyError::Untrusted("unknown peer".into()))?;
                     let entry = st.incoming_files.get(&(sender_id, chunk.transfer_id)).cloned().ok_or_else(|| UnifyError::NotFound("unknown transfer".into()))?;
-                    let requested = entry.lock().unwrap().as_ref().is_some_and(|file| file.requested_gallery);
-                    if !requested && !native_permission(&st.db, &peer, "files")? { return Err(UnifyError::PermissionRequired("file permission withdrawn".into())); }
+                    let guard = entry.lock().unwrap();
+                    let file = guard.as_ref().ok_or_else(|| UnifyError::NotFound("transfer already closed".into()))?;
+                    if let Some(root) = &file.sync_destination {
+                        if sync_destination(&st, sender_id).as_ref() != Some(root) { return Err(UnifyError::PermissionRequired("sync destination withdrawn".into())); }
+                    } else if !file.requested_gallery && !native_permission(&st.db, &peer, "files")? { return Err(UnifyError::PermissionRequired("file permission withdrawn".into())); }
+                    drop(guard);
                     entry
                 };
                 let (record_id, committed, total) = tokio::task::spawn_blocking(move || {
@@ -1900,8 +1993,12 @@ impl PeerRuntime {
                     let key = (sender_id, commit.transfer_id);
                     let entry = st.incoming_files.get(&key).cloned()
                         .ok_or_else(|| UnifyError::NotFound("unknown transfer".into()))?;
-                    let requested = entry.lock().unwrap().as_ref().is_some_and(|file| file.requested_gallery);
-                    if !requested && !native_permission(&st.db, &peer, "files")? { return Err(UnifyError::PermissionRequired("file permission withdrawn".into())); }
+                    let guard = entry.lock().unwrap();
+                    let incoming = guard.as_ref().ok_or_else(|| UnifyError::NotFound("transfer already closed".into()))?;
+                    if let Some(root) = &incoming.sync_destination {
+                        if sync_destination(&st, sender_id).as_ref() != Some(root) { return Err(UnifyError::PermissionRequired("sync destination withdrawn".into())); }
+                    } else if !incoming.requested_gallery && !native_permission(&st.db, &peer, "files")? { return Err(UnifyError::PermissionRequired("file permission withdrawn".into())); }
+                    drop(guard);
                     st.incoming_files.remove(&key);
                     (entry, st.receive_dir.clone())
                 };
@@ -1914,11 +2011,20 @@ impl PeerRuntime {
                     }
                     let size = file.total_bytes;
                     let _commit_guard = commit_lock.lock().unwrap();
-                    let path = file.writer.verify_and_commit(&receive_dir, &file.file_name, &file.expected_hash, CollisionPolicy::KeepBoth)?
-                        .ok_or_else(|| UnifyError::Conflict("transfer destination not committed".into()))?;
-                    Ok::<_, UnifyError>((path, size))
+                    let (path, sync_outcome) = if let Some(destination) = file.sync_destination {
+                        let staged = file.writer.verify_staged(&file.expected_hash)?;
+                        let entry = SyncEntry { path_key: file.file_name, content_hash: file.expected_hash, size_bytes: size };
+                        let result = unify_sync::copy_verified_into_folder(&staged, &destination, &entry);
+                        let _ = fs::remove_file(&staged);
+                        let (outcome, path) = result?;
+                        (path, Some(outcome))
+                    } else {
+                        (file.writer.verify_and_commit(&receive_dir, &file.file_name, &file.expected_hash, CollisionPolicy::KeepBoth)?
+                            .ok_or_else(|| UnifyError::Conflict("transfer destination not committed".into()))?, None)
+                    };
+                    Ok::<_, UnifyError>((path, size, sync_outcome))
                 }).await.map_err(|_| UnifyError::TransientIo("transfer verification interrupted".into()))?;
-                let (path, size) = match result {
+                let (path, size, sync_outcome) = match result {
                     Ok(value) => value,
                     Err(error) => { let _ = self.inner.lock().unwrap().db.update_file_transfer(&record_id, None, "failed", None); return Err(error); }
                 };
@@ -1932,7 +2038,16 @@ impl PeerRuntime {
                 let _ = self.event_tx.send(PeerEvent::FileReceived {
                     from_peer: sender_id.to_hex(), file_name, saved_path: path.to_string_lossy().into_owned(), bytes: size,
                 });
-                self.write_ack(stream, local_id, sender_id, env.message_id).await?;
+                if let Some(outcome) = sync_outcome {
+                    let reply = v1::Envelope {
+                        protocol_major: PROTOCOL_MAJOR, protocol_minor: PROTOCOL_MINOR,
+                        sender_id: local_id.as_bytes().to_vec(), recipient_id: sender_id.as_bytes().to_vec(), correlation_id: env.message_id,
+                        module_id: "m09.sync".into(), message_kind: v1::MessageKind::Ack as i32, schema_version: 1,
+                        result: Some(v1::WireResult { status: v1::ResultStatus::Ok as i32, ..Default::default() }),
+                        payload: Some(v1::envelope::Payload::SyncCommitResult(v1::SyncCommitResult { conflict_copy: outcome == CopyOutcome::ConflictCopy, unchanged: outcome == CopyOutcome::Unchanged })), ..Default::default()
+                    };
+                    write_envelope(stream, &reply, MAX_FRAME_BYTES).await?;
+                } else { self.write_ack(stream, local_id, sender_id, env.message_id).await?; }
             }
             _ => return Err(UnifyError::Unsupported("operation not implemented by this peer".into())),
         }
@@ -2323,7 +2438,57 @@ impl PeerRuntime {
         if grant.item_id != item_id || !grant.matches_file(&grant.file_name, size, Utc::now().timestamp_millis()) {
             return Err(UnifyError::PermissionRequired("selected media changed or expired".into()));
         }
-        self.send_file_inner(peer_id, file_path, &grant.file_name, Some((download_id, item_id.to_string()))).await
+        self.send_file_inner(peer_id, file_path, &grant.file_name, Some((download_id, item_id.to_string())), None).await.map(|(bytes, _)| bytes)
+    }
+
+    /// Compare a single source entry against the peer's locally authorized folder.
+    pub async fn sync_file_to_peer(&self, peer_id: PeerId, source: &Path, entry: SyncEntry) -> Result<CopyOutcome, UnifyError> {
+        validate_sync_entry(&entry)?;
+        let transfer_id = OperationId::new().as_bytes().to_vec();
+        let mut tls = self.connect_trusted_peer(peer_id).await?;
+        let env = v1::Envelope {
+            protocol_major: PROTOCOL_MAJOR, protocol_minor: PROTOCOL_MINOR,
+            message_id: OperationId::new().as_bytes().to_vec(),
+            sender_id: self.local_peer_id().as_bytes().to_vec(), recipient_id: peer_id.as_bytes().to_vec(),
+            module_id: "m09.sync".into(), message_kind: v1::MessageKind::Request as i32, schema_version: 1,
+            payload: Some(v1::envelope::Payload::SyncProbe(v1::SyncProbe { transfer_id: transfer_id.clone(), relative_path: entry.path_key.clone(), content_hash: entry.content_hash.to_vec(), size_bytes: entry.size_bytes })), ..Default::default()
+        };
+        write_envelope(&mut tls, &env, MAX_FRAME_BYTES).await?;
+        let reply = Self::read_operation_result(&mut tls, &mut BytesMut::new(), &env).await?;
+        let Some(v1::envelope::Payload::SyncProbeResult(probe)) = reply.payload else { return Err(UnifyError::InvalidArgument("missing sync comparison".into())); };
+        drop(tls);
+        if !probe.needed { return Ok(CopyOutcome::Unchanged); }
+        self.send_file_inner(peer_id, source, &entry.path_key, None, Some((transfer_id, entry.content_hash, entry.size_bytes))).await?.1.ok_or_else(|| UnifyError::InvalidArgument("missing sync commit result".into()))
+    }
+
+    pub async fn sync_staged_file(&self, peer_id: PeerId, source: &Path, relative_path: String) -> Result<CopyOutcome, UnifyError> {
+        let path = source.to_path_buf();
+        let (content_hash, size_bytes) = tokio::task::spawn_blocking(move || unify_sync::hash_file(&path)).await.map_err(|_| UnifyError::TransientIo("source hashing interrupted".into()))??;
+        self.sync_file_to_peer(peer_id, source, SyncEntry { path_key: relative_path, content_hash, size_bytes }).await
+    }
+
+    pub async fn sync_folder_to_peer(&self, peer_id: PeerId, root: &Path) -> Result<SyncReport, UnifyError> {
+        let root = root.canonicalize().map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        if !root.is_dir() { return Err(UnifyError::InvalidArgument("sync source must be a folder".into())); }
+        let scan_root = root.clone();
+        let manifest = tokio::task::spawn_blocking(move || unify_sync::scan_directory(&scan_root)).await.map_err(|_| UnifyError::TransientIo("source folder scan interrupted".into()))??;
+        if manifest.len() > 10_000 { return Err(UnifyError::Quota("select a source folder with at most 10,000 files".into())); }
+        let mut report = SyncReport::default();
+        for entry in manifest.into_values() {
+            validate_sync_entry(&entry)?;
+            let source = root.join(&entry.path_key).canonicalize().map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+            if !source.starts_with(&root) { return Err(UnifyError::PermissionRequired("sync source escaped selected folder".into())); }
+            let size = entry.size_bytes;
+            match self.sync_file_to_peer(peer_id, &source, entry).await? {
+                CopyOutcome::Unchanged => report.skipped_unchanged += 1,
+                outcome => {
+                    report.copied_files += 1;
+                    report.copied_bytes += size;
+                    if outcome == CopyOutcome::ConflictCopy { report.conflict_copies += 1; }
+                }
+            }
+        }
+        Ok(report)
     }
 
     pub async fn send_notification(&self, peer_id: PeerId, notification: v1::NotificationEvent) -> Result<(), UnifyError> {
@@ -2391,10 +2556,10 @@ impl PeerRuntime {
         file_path: &Path,
         display_name: &str,
     ) -> Result<u64, UnifyError> {
-        self.send_file_inner(peer_id, file_path, display_name, None).await
+        self.send_file_inner(peer_id, file_path, display_name, None, None).await.map(|(bytes, _)| bytes)
     }
 
-    async fn send_file_inner(&self, peer_id: PeerId, file_path: &Path, display_name: &str, gallery: Option<(Vec<u8>, String)>) -> Result<u64, UnifyError> {
+    async fn send_file_inner(&self, peer_id: PeerId, file_path: &Path, display_name: &str, gallery: Option<(Vec<u8>, String)>, sync: Option<(Vec<u8>, [u8; 32], u64)>) -> Result<(u64, Option<CopyOutcome>), UnifyError> {
         let safe_name = sanitize_relative_path(display_name)?
             .to_string_lossy()
             .into_owned();
@@ -2410,9 +2575,12 @@ impl PeerRuntime {
             hasher.update(&buffer[..n]);
         }
         let file_hash = hasher.finalize();
+        if let Some((_, expected, size)) = &sync {
+            if file_hash.as_slice() != expected || total != *size { return Err(UnifyError::IntegrityFailed("sync source changed after comparison".into())); }
+        }
         file.seek(std::io::SeekFrom::Start(0)).await.map_err(|e| UnifyError::TransientIo(format!("seek file failed: {e}")))?;
         let local_id = self.local_peer_id();
-        let transfer_id = gallery.as_ref().map(|(id, _)| id.clone()).unwrap_or_else(|| OperationId::new().as_bytes().to_vec());
+        let transfer_id = gallery.as_ref().map(|(id, _)| id.clone()).or_else(|| sync.as_ref().map(|(id, _, _)| id.clone())).unwrap_or_else(|| OperationId::new().as_bytes().to_vec());
         self.inner.lock().unwrap().db.begin_file_transfer(&transfer_id, &peer_id, "sent", &safe_name, total, &file_hash)?;
         let result = async {
         if let Some((_, item)) = &gallery { self.ensure_gallery_shared(peer_id, item)?; }
@@ -2437,6 +2605,7 @@ impl PeerRuntime {
                 chunk_size: CHUNK as u32,
                 bulk_grant_token: Vec::new(),
                 gallery_download_id: gallery.as_ref().map(|(id, _)| id.clone()).unwrap_or_default(),
+                sync_transfer_id: sync.as_ref().map(|(id, _, _)| id.clone()).unwrap_or_default(),
             })),
             ..Default::default()
         };
@@ -2494,12 +2663,16 @@ impl PeerRuntime {
             ..Default::default()
         };
         write_envelope(&mut tls, &commit, MAX_FRAME_BYTES).await?;
-        Self::read_operation_result(&mut tls, &mut buf, &commit).await?;
+        let response = Self::read_operation_result(&mut tls, &mut buf, &commit).await?;
+        let outcome = if sync.is_some() {
+            let Some(v1::envelope::Payload::SyncCommitResult(result)) = response.payload else { return Err(UnifyError::InvalidArgument("missing sync commit outcome".into())); };
+            Some(if result.unchanged { CopyOutcome::Unchanged } else if result.conflict_copy { CopyOutcome::ConflictCopy } else { CopyOutcome::Copied })
+        } else { None };
         self.mark_peer_reachable(peer_id);
-        Ok::<_, UnifyError>(total)
+        Ok::<_, UnifyError>((total, outcome))
         }.await;
         let state = if result.is_ok() { "completed" } else { "failed" };
-        self.inner.lock().unwrap().db.update_file_transfer(&transfer_id, result.as_ref().ok().copied(), state, None)?;
+        self.inner.lock().unwrap().db.update_file_transfer(&transfer_id, result.as_ref().ok().map(|(bytes, _)| *bytes), state, None)?;
         result
     }
 }

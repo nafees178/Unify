@@ -26,6 +26,7 @@ unify-discovery.workspace = true
 unify-features.workspace = true
 unify-identity.workspace = true
 unify-protocol.workspace = true
+unify-sync.workspace = true
 unify-transfer.workspace = true
 unify-transport.workspace = true
 unify-types.workspace = true
@@ -33,4 +34,3 @@ unify-types.workspace = true
 [dev-dependencies]
 unify-automation.workspace = true
 unify-plugin-host.workspace = true
-unify-sync.workspace = true

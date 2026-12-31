@@ -4242,6 +4242,7 @@ dependencies = [
  "unify-features",
  "unify-identity",
  "unify-protocol",
+ "unify-sync",
  "unify-transfer",
  "unify-transport",
  "unify-types",

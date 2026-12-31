@@ -11,14 +11,12 @@ import android.util.Size
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
-import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 object UnifyGallery {
     data class SelectedCatalog(val items: JSONArray, val sources: Map<String, Uri>)
 
-    private const val MAX_ORIGINAL_BYTES = 512L * 1024 * 1024
     private val selectedSources = ConcurrentHashMap<String, Map<String, Uri>>()
 
     fun replaceSharedSources(peerId: String, sources: Map<String, Uri>) {
@@ -30,22 +28,6 @@ object UnifyGallery {
     }
 
     fun originalUri(peerId: String, itemId: String): Uri? = selectedSources[peerId]?.get(itemId)
-
-    fun stageOriginal(resolver: ContentResolver, uri: Uri, file: File) {
-        resolver.openInputStream(uri)?.use { input ->
-            file.outputStream().use { output ->
-                val buffer = ByteArray(64 * 1024)
-                var total = 0L
-                while (true) {
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    total += count
-                    require(total <= MAX_ORIGINAL_BYTES) { "Original exceeds the 512 MB transfer limit" }
-                    output.write(buffer, 0, count)
-                }
-            }
-        } ?: error("The selected original is no longer accessible")
-    }
 
     /** Builds metadata only from the explicit document-picker selection. */
     fun selectedCatalog(resolver: ContentResolver, uris: List<Uri>): SelectedCatalog {

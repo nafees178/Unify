@@ -167,6 +167,7 @@ message TransferOffer {
   bytes bulk_grant_token = 7;
   // Set only for an original explicitly requested by the authenticated receiver.
   bytes gallery_download_id = 8;
+  bytes sync_transfer_id = 9;
 }
 
 message TransferItemMeta {
@@ -277,6 +278,23 @@ message GalleryDownload {
   bytes download_id = 2;
 }
 
+// M09: compare only the proposed path/hash against the authorized destination.
+message SyncProbe {
+  bytes transfer_id = 1;
+  string relative_path = 2;
+  bytes content_hash = 3;
+  uint64 size_bytes = 4;
+}
+
+message SyncProbeResult {
+  bool needed = 1;
+}
+
+message SyncCommitResult {
+  bool conflict_copy = 1;
+  bool unchanged = 2;
+}
+
 // M20 Personal Inbox / Notes
 message NoteSend {
   bytes message_id = 1;
@@ -366,5 +384,8 @@ message Envelope {
     GalleryQuery gallery_query = 44;
     GalleryPage gallery_page = 45;
     GalleryDownload gallery_download = 46;
+    SyncProbe sync_probe = 47;
+    SyncProbeResult sync_probe_result = 48;
+    SyncCommitResult sync_commit_result = 49;
   }
 }

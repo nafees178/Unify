@@ -80,6 +80,7 @@ export interface RuntimeTrustedPeer {
   allowed_native_actions: string[];
   health: { battery_percent: number | null; charging: boolean | null; storage_free_bytes: number | null; storage_total_bytes: number | null; sampled_at_ms: number; stale_after_ms: number } | null;
   rtt_ms: number | null;
+  sync_destination: string | null;
 }
 
 export interface RuntimeSnapshot {
@@ -237,6 +238,27 @@ export function useUnifyAgent() {
     const invoke = getTauriInvoke();
     if (!invoke) throw new Error("Unify desktop runtime unavailable");
     return invoke<string | null>("choose_sync_folder", { destination });
+  };
+
+  const choosePeerSyncDestination = async (peerIdHex: string) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) throw new Error("Unify desktop runtime unavailable");
+    const result = await invoke<boolean>("choose_peer_sync_destination", { peerIdHex });
+    await refreshRuntime();
+    return result;
+  };
+
+  const clearPeerSyncDestination = async (peerIdHex: string) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) throw new Error("Unify desktop runtime unavailable");
+    await invoke<void>("clear_peer_sync_destination", { peerIdHex });
+    await refreshRuntime();
+  };
+
+  const syncFolderToPeer = async (peerIdHex: string, sourceDir: string) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) throw new Error("Unify desktop runtime unavailable");
+    return invoke<{ copied_files: number; skipped_unchanged: number; copied_bytes: number; conflict_copies: number }>("sync_folder_to_peer", { peerIdHex, sourceDir });
   };
 
   const getLocalHealth = async (): Promise<{
@@ -434,6 +456,9 @@ export function useUnifyAgent() {
     listAuditEvents,
     runOneWaySync,
     chooseSyncFolder,
+    choosePeerSyncDestination,
+    clearPeerSyncDestination,
+    syncFolderToPeer,
     getLocalHealth,
     readClipboardText,
     applyClipboardText,

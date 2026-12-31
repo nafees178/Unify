@@ -330,6 +330,7 @@ async fn run_demo_send(
                     chunk_size: DEFAULT_CHUNK_SIZE as u32,
                     bulk_grant_token: vec![],
                     gallery_download_id: vec![],
+                    sync_transfer_id: vec![],
                 })),
                 ..Default::default()
             };

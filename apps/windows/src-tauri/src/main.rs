@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use tauri::State;
@@ -367,6 +367,27 @@ async fn choose_sync_folder(app: tauri::AppHandle, destination: bool) -> Result<
         Some(selected) => Ok(Some(selected.into_path().map_err(|e| e.to_string())?.to_string_lossy().into_owned())),
         None => Ok(None),
     }
+}
+
+#[tauri::command]
+async fn choose_peer_sync_destination(app: tauri::AppHandle, state: State<'_, AppState>, peer_id_hex: String) -> Result<bool, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let peer = parse_peer_id_hex(&peer_id_hex)?;
+    let Some(selected) = app.dialog().file().set_title("Allow this device to synchronize into folder").blocking_pick_folder() else { return Ok(false); };
+    let path = selected.into_path().map_err(|e| e.to_string())?;
+    state.peer_rt.set_sync_destination(peer, Some(&path)).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+#[tauri::command]
+fn clear_peer_sync_destination(state: State<'_, AppState>, peer_id_hex: String) -> Result<(), String> {
+    state.peer_rt.set_sync_destination(parse_peer_id_hex(&peer_id_hex)?, None).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn sync_folder_to_peer(state: State<'_, AppState>, peer_id_hex: String, source_dir: String) -> Result<serde_json::Value, String> {
+    let report = state.peer_rt.sync_folder_to_peer(parse_peer_id_hex(&peer_id_hex)?, Path::new(&source_dir)).await.map_err(|e| e.to_string())?;
+    serde_json::to_value(report).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -905,6 +926,9 @@ fn main() {
             stop_host_agent,
             run_one_way_sync,
             choose_sync_folder,
+            choose_peer_sync_destination,
+            clear_peer_sync_destination,
+            sync_folder_to_peer,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Unify desktop application");

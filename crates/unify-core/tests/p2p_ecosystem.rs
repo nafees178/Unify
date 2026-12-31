@@ -77,6 +77,35 @@ async fn three_peer_symmetric_ecosystem_phone_tablet_without_pc() {
     assert!(phone.snapshot().transfers.iter().all(|t| t.state == "completed"));
     assert!(phone.send_file(tablet.local_peer_id(), &sample_file, "../escape.txt").await.is_err());
 
+    // Cross-device sync requires a separately authorized destination, not file auto-accept.
+    let source_folder = base.join("sync-source");
+    let target_folder = base.join("sync-target");
+    fs::create_dir_all(source_folder.join("nested")).unwrap();
+    fs::create_dir_all(&target_folder).unwrap();
+    fs::write(source_folder.join("nested/data.txt"), b"synchronized source").unwrap();
+    fs::write(target_folder.join("keep.txt"), b"keep this").unwrap();
+    tablet.set_native_permission(phone.local_peer_id(), "files", false).unwrap();
+    assert!(phone.sync_folder_to_peer(tablet.local_peer_id(), &source_folder).await.is_err());
+    tablet.set_sync_destination(phone.local_peer_id(), Some(&target_folder)).unwrap();
+    let first = phone.sync_folder_to_peer(tablet.local_peer_id(), &source_folder).await.unwrap();
+    assert_eq!(first.copied_files, 1);
+    assert_eq!(fs::read(target_folder.join("nested/data.txt")).unwrap(), b"synchronized source");
+    assert_eq!(phone.sync_folder_to_peer(tablet.local_peer_id(), &source_folder).await.unwrap().skipped_unchanged, 1);
+    fs::write(source_folder.join("nested/data.txt"), b"source update").unwrap();
+    fs::write(target_folder.join("nested/data.txt"), b"target update").unwrap();
+    let changed = phone.sync_folder_to_peer(tablet.local_peer_id(), &source_folder).await.unwrap();
+    assert_eq!(changed.copied_files, 1);
+    assert_eq!(changed.conflict_copies, 1);
+    assert_eq!(fs::read(target_folder.join("nested/data.txt")).unwrap(), b"target update");
+    assert_eq!(fs::read(target_folder.join("keep.txt")).unwrap(), b"keep this");
+    let target_entries = unify_sync::scan_directory(&target_folder).unwrap();
+    let conflict = target_entries.keys().find(|path| path.starts_with("nested/data (conflict ")).unwrap();
+    assert_eq!(fs::read(target_folder.join(conflict)).unwrap(), b"source update");
+    assert_eq!(phone.sync_folder_to_peer(tablet.local_peer_id(), &source_folder).await.unwrap().skipped_unchanged, 1);
+    tablet.set_sync_destination(phone.local_peer_id(), None).unwrap();
+    assert!(phone.sync_folder_to_peer(tablet.local_peer_id(), &source_folder).await.is_err());
+    tablet.set_native_permission(phone.local_peer_id(), "files", true).unwrap();
+
     let gallery: Vec<_> = (0..35).map(|i| unify_protocol::v1::GalleryItem {
         item_id: format!("photo-{i}"), display_name: format!("Photo {i}.jpg"), album: "Selected".into(),
         mime_type: "image/jpeg".into(), size_bytes: 1000, added_at_ms: i, ..Default::default()
@@ -323,6 +352,12 @@ async fn persistent_peer_reconnects_after_restart_and_endpoint_change() {
     tablet.set_native_permission(phone.local_peer_id(), "handoff", true).unwrap();
     phone.send_handoff_url(tablet_id, "https://example.com/persist").await.unwrap();
     let handoff_id = tablet.snapshot().pending_handoffs[0].activity_id.clone();
+    let sync_target = base.join("persisted-target");
+    fs::create_dir_all(&sync_target).unwrap();
+    tablet.set_sync_destination(phone.local_peer_id(), Some(&sync_target)).unwrap();
+    let encrypted_target = unify_db::Database::open(&tablet_db).unwrap().sync_destination(&phone.local_peer_id()).unwrap().unwrap();
+    let clear_target = sync_target.canonicalize().unwrap().to_string_lossy().into_owned();
+    assert!(!encrypted_target.windows(clear_target.len()).any(|bytes| bytes == clear_target.as_bytes()));
 
     // Restart BOTH devices; Tablet binds a DIFFERENT port (simulating IP/port change)
     phone.stop().await;
@@ -335,6 +370,7 @@ async fn persistent_peer_reconnects_after_restart_and_endpoint_change() {
     assert_eq!(phone2.snapshot().trusted_peers[0].last_endpoint.as_deref(), Some(format!("127.0.0.1:{tablet_port_1}").as_str()));
     assert!(!phone2.snapshot().trusted_peers[0].online);
     assert_eq!(tablet2.handoff_url(&handoff_id).unwrap(), "https://example.com/persist");
+    assert_eq!(tablet2.snapshot().trusted_peers[0].sync_destination.as_deref(), Some(clear_target.as_str()));
     tablet2.resolve_handoff(&handoff_id, false).unwrap();
     let _ = phone2.start("127.0.0.1:0").await.unwrap();
     let tablet_port_2 = tablet2.start("127.0.0.1:0").await.unwrap();
@@ -361,6 +397,11 @@ async fn persistent_peer_reconnects_after_restart_and_endpoint_change() {
     tablet2.set_native_permission(phone2.local_peer_id(), "health", true).unwrap();
     phone2.update_local_health(Some(75), false, None);
     phone2.send_note(tablet_id, "survived restart and port change").await.unwrap();
+    let sync_source = base.join("persisted-source");
+    fs::create_dir_all(&sync_source).unwrap();
+    fs::write(sync_source.join("persist.txt"), b"persistent sync destination").unwrap();
+    assert_eq!(phone2.sync_folder_to_peer(tablet_id, &sync_source).await.unwrap().copied_files, 1);
+    assert_eq!(fs::read(sync_target.join("persist.txt")).unwrap(), b"persistent sync destination");
     tokio::time::timeout(Duration::from_secs(25), async {
         loop {
             if tablet2.snapshot().trusted_peers[0].health.as_ref().is_some_and(|h| h.battery_percent == Some(75)) { break; }
