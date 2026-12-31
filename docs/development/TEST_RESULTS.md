@@ -1,12 +1,12 @@
 # Test and Build Evidence
 
-## Verified P0 Desktop Stability Test (Packaged `unify-desktop.exe` outside repo — `32e9ffb`)
-- **Command:** `tools/test/smoke-windows-desktop.ps1` + `tools/test/smoke-windows-stability.ps1 -DurationSeconds 30` on extracted `unify-desktop.exe` (`17,251,840` bytes) from `AI/unify-windows-x64-portable.zip` (SHA-256 `5d867a555100887ee838228f7dc5e6ce8e7095a38128c9ce320f1255d2946a2d`).
+## Verified P0 Desktop Stability Test (Packaged `unify-desktop.exe` outside repo — `eebffca`)
+- **Command:** `tools/test/smoke-windows-desktop.ps1` + `tools/test/smoke-windows-stability.ps1 -DurationSeconds 30` on extracted `unify-desktop.exe` (`17,251,840` bytes) from `AI/unify-windows-x64-portable.zip` (SHA-256 `51df6bdfeba07a450a0ba83eb67f0cfc457ee5f4cf2f02bc61c9285c517ed7a4`).
 - **Results:**
   - `smoke-windows-desktop.ps1`: **PASS** (no dev server, DB & identity present).
   - Forbidden console children (`cmd.exe`, `powershell.exe`, `pwsh.exe`, `where.exe`, `pnputil.exe`, `signtool.exe`): **0**. `FfmpegProbes`: **0**.
   - `Not Responding` count: **0**.
-  - Samples: `t=4s` `36.6 MB / 0.22s / 462 handles` → `t=29s` `36.7 MB / 0.30s / 464 handles`.
+  - Samples: `t=4s` `34.7 MB / 0.30s / 442 handles` → `t=29s` `34.8 MB / 0.33s / 442 handles`.
   - Orphaned children after exit: **0**.
 - **Android Emulator Verification (`032d856` — `AI/Unify-Android.apk`):**
   - `smoke-android-app.ps1`: **PASS** (`org.unify.app` foreground & alive, PID 2334, `mCurrentFocus=org.unify.app.MainActivity`, 0 crashes).

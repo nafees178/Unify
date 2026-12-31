@@ -40,7 +40,7 @@ Use matching artifacts from the same `AI/BUILD_INFO.json` revision:
   4. Click **Stop & Release All** on Windows to revoke the lease and release any held buttons/keys immediately.
 
 ## 5. Wireless Microphone & Audio Streaming
-- **Status:** In-app consent-scoped 48 kHz PCM transport implemented. System virtual recording endpoint (**Virtual Audio Driver 25.7.14** / **VB-CABLE**) was **not** installed system-wide (awaiting separate approval; non-WHQL kernel `.sys` caveat documented in `BLOCKERS.md`).
+- **Status:** In-app consent-scoped 48 kHz PCM transport implemented. **WHQL-signed `VB-CABLE Pack 46` (v3.5.2.0, `Microsoft Windows Hardware Compatibility Publisher`, SHA-256 `bc44e8974191a5a2427d6c979e2dab08dbb09925f3f435dfa2f0ba3e45b6eb90`)** was downloaded & verified in `AI/driver-staging/vbcable/` (not bundled due to donationware license terms and not installed yet per owner choice). Non-WHQL `Virtual Audio Driver 25.7.14` is also staged but not installed.
 - **Mic steps:** Windows `Devices` → **Microphone** (or `Media` → **Request microphone**), approve Android `RECORD_AUDIO`.
 - **PC Audio steps:** Android `Tools` → **Listen to PC audio**, approve in Windows top-right **Bell** (`Requests`) or `Media`.
 
