@@ -19,7 +19,8 @@ foreach ($t in $targets) {
     Set-Item "Env:$($t.CcEnv)" (Join-Path $ndkBin $t.Clang)
     Set-Item "Env:$($t.ArEnv)" (Join-Path $ndkBin "llvm-ar.exe")
     Set-Item "Env:$($t.LinkerEnv)" (Join-Path $ndkBin $t.Clang)
-    cargo build -p unify-ffi --target $t.Rust --release
+    cargo build --locked -p unify-ffi --target $t.Rust --release
+    if ($LASTEXITCODE -ne 0) { throw "Android FFI build failed for $($t.Rust)" }
     $destDir = "apps\android\core-bridge\src\main\jniLibs\$($t.Abi)"
     New-Item -ItemType Directory -Force -Path $destDir | Out-Null
     Copy-Item "target\$($t.Rust)\release\libunify_ffi.so" -Destination (Join-Path $destDir "libunify_ffi.so") -Force
