@@ -1117,6 +1117,30 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeMediaSessionActive
     0
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeMediaSessionState(
+    mut env: JNIEnv, _class: JClass, session: JString,
+) -> jstring {
+    let out = if let (Ok(rt), Ok(id)) = (active_peer_rt(), jstr(&mut env, session)) {
+        rt.media_session_state(&id).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    jstring_from(&mut env, &out)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeMediaSessionError(
+    mut env: JNIEnv, _class: JClass, session: JString,
+) -> jstring {
+    let out = if let (Ok(rt), Ok(id)) = (active_peer_rt(), jstr(&mut env, session)) {
+        rt.media_session_error(&id).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    jstring_from(&mut env, &out)
+}
+
 /// Sends an authenticated remote controller / stylus command over `PeerRuntime`.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendPeerInput(

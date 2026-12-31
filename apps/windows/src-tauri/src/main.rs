@@ -2,6 +2,7 @@
 
 #[cfg(windows)]
 mod audio_loopback;
+mod bitstream;
 mod display_capture;
 mod dpapi;
 mod plugins;
@@ -656,6 +657,85 @@ async fn uninstall_system_component(state: State<'_, AppState>, component_id: St
 }
 
 #[tauri::command]
+fn get_display_session_diagnostics(state: State<'_, AppState>, session_id: Option<String>) -> serde_json::Value {
+    let media = state.peer_rt.snapshot().media_sessions;
+    let active = session_id
+        .as_deref()
+        .and_then(|id| media.iter().find(|s| s.session_id == id).cloned())
+        .or_else(|| media.into_iter().find(|s| s.kind == "windows_display"));
+    serde_json::json!({
+        "session": active,
+        "capture": display_capture::get_diagnostics(),
+        "virtual_display": virtual_display::get_status(),
+    })
+}
+
+async fn coordinate_extended_display_start(
+    peer_rt: PeerRuntime,
+    tokio_handle: tokio::runtime::Handle,
+    session_id: String,
+    width: u32,
+    height: u32,
+    fps: u32,
+    bitrate_kbps: u32,
+    orientation: u32,
+    wait_for_viewer_ready: bool,
+) -> Result<(String, virtual_display::DisplayInfo), String> {
+    if wait_for_viewer_ready {
+        display_capture::set_diagnostic_phase(&session_id, "waiting_viewer_ready", None);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            if peer_rt.is_media_viewer_ready(&session_id) {
+                break;
+            }
+            if !peer_rt.media_session_alive(&session_id) {
+                let err = peer_rt
+                    .media_session_error(&session_id)
+                    .unwrap_or_else(|| "Android viewer closed, declined, or expired before ready.".into());
+                display_capture::set_diagnostic_phase(&session_id, "failed", Some(err.clone()));
+                return Err(err);
+            }
+            if std::time::Instant::now() >= deadline {
+                let err = "Timed out waiting for Android extended-display viewer readiness.".to_string();
+                peer_rt.fail_media_session(&session_id, err.clone());
+                display_capture::set_diagnostic_phase(&session_id, "failed", Some(err.clone()));
+                return Err(err);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+        }
+    }
+
+    display_capture::set_diagnostic_phase(&session_id, "activating_virtual_monitor", None);
+    let monitor = tokio::task::spawn_blocking(move || {
+        virtual_display::activate_extended_display(width.clamp(640, 3840), height.clamp(480, 2160), fps.clamp(15, 60), orientation)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| {
+        peer_rt.fail_media_session(&session_id, e.clone());
+        display_capture::set_diagnostic_phase(&session_id, "failed", Some(e.clone()));
+        e
+    })?;
+
+    let encoder = display_capture::start_display_stream(
+        peer_rt.clone(),
+        tokio_handle,
+        session_id.clone(),
+        monitor.clone(),
+        fps.clamp(15, 60),
+        bitrate_kbps.clamp(500, 20_000),
+        true,
+    )
+    .map_err(|e| {
+        let _ = virtual_display::deactivate_extended_display();
+        peer_rt.fail_media_session(&session_id, e.clone());
+        display_capture::set_diagnostic_phase(&session_id, "failed", Some(e.clone()));
+        e
+    })?;
+    Ok((encoder, monitor))
+}
+
+#[tauri::command]
 async fn start_extended_display(
     state: State<'_, AppState>,
     peer_id_hex: String,
@@ -665,37 +745,46 @@ async fn start_extended_display(
     bitrate_kbps: u32,
     orientation: u32,
 ) -> Result<serde_json::Value, String> {
-    let monitor = tokio::task::spawn_blocking(move || {
-        virtual_display::activate_extended_display(width, height, fps, orientation)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
+    // Check driver availability before sending an offer to Android, without altering topology yet!
+    if !virtual_display::probe_vdd_pipe() {
+        return Err("Virtual Display Driver is not running (named pipe unavailable). Open Settings > System Components to install or restart it.".into());
+    }
     let peer = parse_peer_id_hex(&peer_id_hex)?;
+    let clamped_fps = fps.clamp(15, 60);
+    let clamped_br = bitrate_kbps.clamp(500, 20_000);
+    // 1. Send authenticated offer FIRST — do NOT mutate Windows display topology on PendingApproval!
     let session_id = state
         .peer_rt
-        .offer_extended_display(peer, monitor.width, monitor.height, fps.clamp(15, 60), bitrate_kbps.clamp(500, 20_000))
+        .offer_extended_display(peer, width.clamp(640, 3840), height.clamp(480, 2160), clamped_fps, clamped_br)
         .await
-        .map_err(|e| {
-            let _ = virtual_display::deactivate_extended_display();
-            unify_core::PeerRuntime::classify_error(&e)
-        })?;
-    let encoder = display_capture::start_display_stream(
-        state.peer_rt.clone(),
-        state.tokio_rt.handle().clone(),
-        session_id.clone(),
-        monitor.clone(),
-        fps.clamp(15, 60),
-        bitrate_kbps.clamp(500, 20_000),
-        true,
-    )
-    .map_err(|e| {
-        let _ = virtual_display::deactivate_extended_display();
-        e
-    })?;
+        .map_err(|e| unify_core::PeerRuntime::classify_error(&e))?;
+
+    display_capture::set_diagnostic_phase(&session_id, "waiting_viewer_ready", None);
+
+    // 2. Spawn coordinated lifecycle task that waits for Android surface+decoder ready ack
+    //    before activating the virtual monitor and starting capture.
+    let rt = state.peer_rt.clone();
+    let handle = state.tokio_rt.handle().clone();
+    let sid = session_id.clone();
+    state.tokio_rt.spawn(async move {
+        let _ = coordinate_extended_display_start(
+            rt,
+            handle,
+            sid,
+            width,
+            height,
+            clamped_fps,
+            clamped_br,
+            orientation,
+            true,
+        )
+        .await;
+    });
+
     Ok(serde_json::json!({
         "session_id": session_id,
-        "encoder": encoder,
-        "monitor": monitor,
+        "state": "waiting_viewer_ready",
+        "encoder": display_capture::get_cached_encoder().unwrap_or_else(|| "auto".into()),
     }))
 }
 
@@ -1165,24 +1254,19 @@ async fn approve_windows_display(
     if !pending {
         return Err("Extended display request expired or was cancelled.".into());
     }
-    let monitor = tokio::task::spawn_blocking(move || {
-        virtual_display::activate_extended_display(width.clamp(640, 3840), height.clamp(480, 2160), fps.clamp(15, 60), 0)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-    display_capture::start_display_stream(
+    let (encoder, _monitor) = coordinate_extended_display_start(
         state.peer_rt.clone(),
         state.tokio_rt.handle().clone(),
         session_id,
-        monitor,
-        fps.clamp(15, 60),
-        bitrate_kbps.clamp(500, 20_000),
-        true,
+        width,
+        height,
+        fps,
+        bitrate_kbps,
+        0,
+        false,
     )
-    .map_err(|e| {
-        let _ = virtual_display::deactivate_extended_display();
-        e
-    })
+    .await?;
+    Ok(encoder)
 }
 
 #[tauri::command]
@@ -1477,6 +1561,7 @@ fn main() {
             send_vdd_command,
             start_extended_display,
             stop_extended_display,
+            get_display_session_diagnostics,
             configure_virtual_display_mode,
             request_continuity_camera,
             get_encoder_info,

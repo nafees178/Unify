@@ -115,6 +115,8 @@ object UnifyCoreBridge {
     external fun nativeSendScreenPacket(session: String, sequence: Long, timestamp: Long, key: Int, data: ByteArray): Int
     external fun nativeStopMediaSession(session: String)
     external fun nativeMediaSessionActive(session: String): Int
+    external fun nativeMediaSessionState(session: String): String
+    external fun nativeMediaSessionError(session: String): String
     external fun nativeSendPeerInput(peerIdHex: String, action: String, dx: Int, dy: Int): String
     external fun nativeRequestExtendedDisplay(peerIdHex: String, width: Int, height: Int, fps: Int, bitrateKbps: Int): String
     external fun nativeTakeScreenPackets(session: String): ByteArray

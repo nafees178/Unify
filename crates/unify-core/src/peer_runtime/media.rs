@@ -4,6 +4,10 @@ use tokio_rustls::client::TlsStream;
 
 const MAX_PACKET: usize = 900_000;
 const MAX_BUFFER_PACKETS: usize = 12;
+const MEDIA_REQUEST_TTL_MS: i64 = 120_000;
+/// Allow up to 5 minutes of ordinary wall-clock skew between physical phone & PC clocks
+/// while still bounding replay windows and enforcing local session expiry on the receiver.
+const MAX_CLOCK_SKEW_MS: i64 = 300_000;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MediaSessionView {
@@ -11,6 +15,8 @@ pub struct MediaSessionView {
     pub peer_id: String,
     pub direction: String,
     pub state: String,
+    #[serde(default)]
+    pub viewer_ready: bool,
     pub kind: String,
     pub codec: String,
     pub width: u32,
@@ -38,6 +44,7 @@ struct Session {
     peer: PeerId,
     request: v1::MediaRequest,
     state: &'static str,
+    viewer_ready: bool,
     packets: VecDeque<MediaPacketView>,
     last_sequence: Option<u64>,
     waiting_key: bool,
@@ -49,12 +56,12 @@ struct Session {
 
 impl Session {
     fn new(peer: PeerId, request: v1::MediaRequest) -> Self {
-        Self { peer, request, state: "pending", packets: VecDeque::new(), last_sequence: None, waiting_key: true, frames: 0, dropped: 0, bytes: 0, error: None }
+        Self { peer, request, state: "pending", viewer_ready: false, packets: VecDeque::new(), last_sequence: None, waiting_key: true, frames: 0, dropped: 0, bytes: 0, error: None }
     }
     fn id(&self) -> String { hex::encode(&self.request.media_id) }
     fn alive(&self) -> bool { self.state == "active" || self.state == "pending" && self.request.expires_at_ms > Utc::now().timestamp_millis() }
     fn view(&self, direction: &str) -> MediaSessionView {
-        MediaSessionView { session_id: self.id(), peer_id: self.peer.to_hex(), direction: direction.into(), state: if self.alive() || self.state == "failed" { self.state } else { "stopped" }.into(), kind: self.request.kind.clone(), codec: self.request.codec.clone(), width: self.request.width, height: self.request.height, fps: self.request.fps, bitrate_kbps: self.request.bitrate_kbps, sample_rate_hz: self.request.sample_rate_hz, channels: self.request.channels, packet_ms: self.request.packet_ms, frames: self.frames, dropped_frames: self.dropped, bytes_received: self.bytes, error: self.error.clone() }
+        MediaSessionView { session_id: self.id(), peer_id: self.peer.to_hex(), direction: direction.into(), state: if self.alive() || self.state == "failed" { self.state } else { "stopped" }.into(), viewer_ready: self.viewer_ready, kind: self.request.kind.clone(), codec: self.request.codec.clone(), width: self.request.width, height: self.request.height, fps: self.request.fps, bitrate_kbps: self.request.bitrate_kbps, sample_rate_hz: self.request.sample_rate_hz, channels: self.request.channels, packet_ms: self.request.packet_ms, frames: self.frames, dropped_frames: self.dropped, bytes_received: self.bytes, error: self.error.clone() }
     }
     fn stop(&mut self) { if self.error.is_none() { self.state = "stopped"; } self.packets.clear(); }
     fn push(&mut self, packet: v1::MediaPacket) -> Result<(), UnifyError> {
@@ -107,9 +114,17 @@ fn pcm_packet_size(request: &v1::MediaRequest) -> usize {
     (request.sample_rate_hz * request.packet_ms / 1000 * request.channels * 2) as usize
 }
 
-fn valid_request(request: &v1::MediaRequest) -> bool {
-    if request.media_id.len() != 16 || request.expires_at_ms <= Utc::now().timestamp_millis() || request.expires_at_ms > Utc::now().timestamp_millis() + 120_000 { return false; }
-    match request.kind.as_str() {
+fn valid_request_at(request: &v1::MediaRequest, now_ms: i64) -> Result<(), &'static str> {
+    if request.media_id.len() != 16 {
+        return Err("media session ID must be 16 bytes");
+    }
+    if request.expires_at_ms <= now_ms.saturating_sub(MAX_CLOCK_SKEW_MS) {
+        return Err("media request expired (check device clocks differ by <5 min)");
+    }
+    if request.expires_at_ms > now_ms.saturating_add(MEDIA_REQUEST_TTL_MS + MAX_CLOCK_SKEW_MS) {
+        return Err("media request expiry too far in future (check device clocks differ by <5 min)");
+    }
+    let ok = match request.kind.as_str() {
         "android_mirror" => request.codec == "h264_annexb" && (160..=1920).contains(&request.width) && (160..=1920).contains(&request.height)
             && request.width % 2 == 0 && request.height % 2 == 0 && (5..=60).contains(&request.fps) && (250..=12_000).contains(&request.bitrate_kbps) && request.sample_rate_hz == 0 && request.channels == 0 && request.packet_ms == 0,
         "windows_display" => request.codec == "h264_annexb" && (320..=3840).contains(&request.width) && (240..=2160).contains(&request.height)
@@ -118,8 +133,13 @@ fn valid_request(request: &v1::MediaRequest) -> bool {
             && request.width % 2 == 0 && request.height % 2 == 0 && (15..=60).contains(&request.fps) && (250..=12_000).contains(&request.bitrate_kbps) && request.sample_rate_hz == 0 && request.channels == 0 && request.packet_ms == 0,
         "windows_audio" | "wireless_mic" => request.codec == "pcm_s16le" && request.sample_rate_hz == 48_000 && request.packet_ms == 20 && request.channels == if request.kind == "windows_audio" { 2 } else { 1 }
             && request.width == 0 && request.height == 0 && request.fps == 0 && request.bitrate_kbps == request.sample_rate_hz * request.channels * 16 / 1000,
-        _ => false,
-    }
+        _ => return Err("unsupported media session kind"),
+    };
+    if ok { Ok(()) } else { Err("unsupported media resolution, frame rate, codec, or bitrate profile") }
+}
+
+fn valid_request(request: &v1::MediaRequest) -> bool {
+    valid_request_at(request, Utc::now().timestamp_millis()).is_ok()
 }
 
 fn valid_open(request: &v1::MediaRequest, open: &v1::MediaStreamOpen) -> bool {
@@ -205,8 +225,14 @@ impl PeerRuntime {
         v1::Envelope { protocol_major: PROTOCOL_MAJOR, protocol_minor: PROTOCOL_MINOR, message_id: OperationId::new().as_bytes().to_vec(), sender_id: self.local_peer_id().as_bytes().to_vec(), recipient_id: peer.as_bytes().to_vec(), module_id: "m08.media".into(), message_kind: v1::MessageKind::Request as i32, schema_version: 1, payload: Some(payload), ..Default::default() }
     }
 
-    pub(super) fn register_media_request(&self, sender: PeerId, request: v1::MediaRequest) -> Result<(), UnifyError> {
-        if !valid_request(&request) { return Err(UnifyError::InvalidArgument("invalid mirror request".into())); }
+    pub(super) fn register_media_request(&self, sender: PeerId, mut request: v1::MediaRequest) -> Result<(), UnifyError> {
+        let now_ms = Utc::now().timestamp_millis();
+        if let Err(reason) = valid_request_at(&request, now_ms) {
+            return Err(UnifyError::InvalidArgument(reason.into()));
+        }
+        // Always enforce session expiry against the RECEIVER's local clock so sender
+        // wall-clock drift never shortens or extends a pending approval window.
+        request.expires_at_ms = now_ms + MEDIA_REQUEST_TTL_MS;
         let mut st = self.inner.lock().unwrap();
         let is_android = matches!(st.device_type.as_str(), "phone" | "tablet" | "android");
         let is_windows = matches!(st.device_type.as_str(), "desktop" | "laptop" | "windows");
@@ -385,9 +411,85 @@ impl PeerRuntime {
         if let Some(s) = st.media.source.as_mut().filter(|s| s.id() == id) { s.error = Some(message); s.state = "failed"; s.packets.clear(); st.media.writer = None; }
     }
 
+    pub fn mark_media_viewer_ready(&self, id: &str) -> bool {
+        let mut st = self.inner.lock().unwrap();
+        if let Some(s) = st.media.source.as_mut().filter(|s| s.id() == id && s.alive()) {
+            s.viewer_ready = true;
+            return true;
+        }
+        false
+    }
+
+    /// Marks viewer readiness ONLY if the authenticated sender owns the pending/active source session.
+    pub fn mark_media_viewer_ready_for_peer(&self, peer: PeerId, id: &str) -> bool {
+        let mut st = self.inner.lock().unwrap();
+        if let Some(s) = st.media.source.as_mut().filter(|s| s.id() == id && s.peer == peer && s.alive()) {
+            s.viewer_ready = true;
+            return true;
+        }
+        false
+    }
+
+    pub fn is_media_viewer_ready(&self, id: &str) -> bool {
+        let st = self.inner.lock().unwrap();
+        st.media.source.as_ref().is_some_and(|s| s.id() == id && s.viewer_ready)
+    }
+
+    pub fn media_session_state(&self, id: &str) -> Option<String> {
+        let st = self.inner.lock().unwrap();
+        [st.media.viewer.as_ref(), st.media.source.as_ref()]
+            .into_iter()
+            .flatten()
+            .find(|s| s.id() == id)
+            .map(|s| s.view("viewer").state)
+    }
+
+    pub fn media_session_error(&self, id: &str) -> Option<String> {
+        let st = self.inner.lock().unwrap();
+        [st.media.viewer.as_ref(), st.media.source.as_ref()]
+            .into_iter()
+            .flatten()
+            .find(|s| s.id() == id)
+            .and_then(|s| s.error.clone())
+    }
+
     pub fn stop_media_session(&self, id: &str) {
         let mut st = self.inner.lock().unwrap();
         if st.media.viewer.as_ref().is_some_and(|s| s.id() == id) { st.media.viewer.as_mut().unwrap().stop(); }
         if st.media.source.as_ref().is_some_and(|s| s.id() == id) { st.media.source.as_mut().unwrap().stop(); st.media.writer = None; }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_display_request(expires_at_ms: i64) -> v1::MediaRequest {
+        v1::MediaRequest {
+            media_id: vec![1u8; 16],
+            kind: "windows_display".into(),
+            codec: "h264_annexb".into(),
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            bitrate_kbps: 6000,
+            expires_at_ms,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn valid_request_tolerates_normal_clock_skew_and_blocks_replays() {
+        let receiver_now = 1_800_000_000_000i64;
+        // Normal case: identical clocks
+        assert!(valid_request_at(&sample_display_request(receiver_now + 120_000), receiver_now).is_ok());
+        // Sender clock 2 minutes ahead of receiver (previously failed with ERROR_CODE_INVALID_ARGUMENT!)
+        assert!(valid_request_at(&sample_display_request(receiver_now + 240_000), receiver_now).is_ok());
+        // Sender clock 2 minutes behind receiver
+        assert!(valid_request_at(&sample_display_request(receiver_now - 120_000), receiver_now).is_ok());
+        // Excessive future expiry (+10 min) rejected
+        assert!(valid_request_at(&sample_display_request(receiver_now + 600_000), receiver_now).is_err());
+        // Stale replay (-10 min) rejected
+        assert!(valid_request_at(&sample_display_request(receiver_now - 600_000), receiver_now).is_err());
     }
 }

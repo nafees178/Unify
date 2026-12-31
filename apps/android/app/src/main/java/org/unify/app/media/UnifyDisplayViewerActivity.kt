@@ -4,14 +4,17 @@ import android.app.Activity
 import android.graphics.Color
 import android.media.MediaCodec
 import android.media.MediaFormat
+import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,17 +30,27 @@ import java.nio.ByteOrder
 
 /**
  * Fullscreen hardware-accelerated H.264 receiver for Windows Extended Display
- * (`windows_display`) with live touch & stylus input return channel over `PeerRuntime`.
+ * (`windows_display`) with explicit lifecycle states, receiver-ready handshake,
+ * pre-first-frame failure detection, startup deadline, and touch/stylus return channel.
  */
 class UnifyDisplayViewerActivity : Activity(), SurfaceHolder.Callback {
+    private enum class ViewerPhase { PENDING, STARTING, BUFFERING, ACTIVE, FAILED, STOPPED }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var sessionId: String = ""
     @Volatile private var peerId: String = ""
     @Volatile private var decoder: MediaCodec? = null
-    @Volatile private var configured = false
+    @Volatile private var phase: ViewerPhase = ViewerPhase.PENDING
     @Volatile private var stopped = false
+    @Volatile private var lastSurfaceHolder: SurfaceHolder? = null
+    @Volatile private var targetW: Int = 1920
+    @Volatile private var targetH: Int = 1080
     private lateinit var surfaceView: SurfaceView
     private lateinit var statusLabel: TextView
+    private lateinit var errorPanel: LinearLayout
+    private lateinit var errorText: TextView
+    private var framesReceived = 0L
+    private var framesDecoded = 0L
     private var framesRendered = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -45,6 +58,8 @@ class UnifyDisplayViewerActivity : Activity(), SurfaceHolder.Callback {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         sessionId = intent.getStringExtra(EXTRA_SESSION_ID).orEmpty()
         peerId = intent.getStringExtra(EXTRA_PEER_ID).orEmpty()
+        targetW = intent.getIntExtra(EXTRA_WIDTH, 1920).coerceIn(320, 3840)
+        targetH = intent.getIntExtra(EXTRA_HEIGHT, 1080).coerceIn(240, 2160)
 
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         surfaceView = SurfaceView(this)
@@ -60,9 +75,9 @@ class UnifyDisplayViewerActivity : Activity(), SurfaceHolder.Callback {
 
         val hud = FrameLayout(this).apply { setPadding(28, 28, 28, 28) }
         statusLabel = TextView(this).apply {
-            text = "Waiting for Windows display frames…"
+            text = "Connecting to PC extended display…"
             setTextColor(Color.WHITE)
-            setBackgroundColor(0x99101318.toInt())
+            setBackgroundColor(0xB3101318.toInt())
             setPadding(24, 12, 24, 12)
         }
         hud.addView(
@@ -79,12 +94,61 @@ class UnifyDisplayViewerActivity : Activity(), SurfaceHolder.Callback {
             stopBtn,
             FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END),
         )
+
+        errorPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            setBackgroundColor(0xE6101318.toInt())
+            setPadding(40, 32, 40, 32)
+        }
+        errorText = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            gravity = Gravity.CENTER
+        }
+        errorPanel.addView(errorText)
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, 24, 0, 0)
+        }
+        val retryBtn = Button(this).apply {
+            text = "Retry"
+            setOnClickListener {
+                errorPanel.visibility = View.GONE
+                lastSurfaceHolder?.let { startDecoderLoop(it, targetW, targetH) }
+            }
+        }
+        val closeBtn = Button(this).apply {
+            text = "Close"
+            setOnClickListener { finishAndStop() }
+        }
+        actions.addView(retryBtn)
+        actions.addView(closeBtn)
+        errorPanel.addView(actions)
+
+        hud.addView(
+            errorPanel,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER),
+        )
         root.addView(hud)
         setContentView(root)
     }
 
+    private fun updateHud(newPhase: ViewerPhase, message: String) {
+        phase = newPhase
+        runOnUiThread {
+            statusLabel.text = message
+            if (newPhase == ViewerPhase.FAILED) {
+                errorText.text = message
+                errorPanel.visibility = View.VISIBLE
+            }
+        }
+    }
+
     private fun handleTouchOrStylus(width: Int, height: Int, event: MotionEvent) {
-        if (peerId.isEmpty()) return
+        if (peerId.isEmpty() || phase != ViewerPhase.ACTIVE) return
         val x = (event.x / width.toFloat()).coerceIn(0f, 1f)
         val y = (event.y / height.toFloat()).coerceIn(0f, 1f)
         val tool = event.getToolType(0)
@@ -132,44 +196,83 @@ class UnifyDisplayViewerActivity : Activity(), SurfaceHolder.Callback {
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
-        val w = intent.getIntExtra(EXTRA_WIDTH, 1920).coerceIn(320, 3840)
-        val h = intent.getIntExtra(EXTRA_HEIGHT, 1080).coerceIn(240, 2160)
-        startDecoderLoop(holder, w, h)
+        lastSurfaceHolder = holder
+        startDecoderLoop(holder, targetW, targetH)
     }
 
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        lastSurfaceHolder = holder
+    }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         releaseDecoder()
     }
 
     private fun startDecoderLoop(holder: SurfaceHolder, width: Int, height: Int) {
-        if (sessionId.isEmpty()) return
+        if (sessionId.isEmpty()) {
+            updateHud(ViewerPhase.FAILED, "Missing extended-display session ID.")
+            return
+        }
+        framesReceived = 0L
+        framesDecoded = 0L
+        framesRendered = 0L
+        releaseDecoder()
+        updateHud(ViewerPhase.STARTING, "Initializing hardware H.264 decoder…")
         scope.launch {
             try {
                 val codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
                 val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height)
                 format.setInteger(MediaFormat.KEY_PRIORITY, 0)
                 format.setInteger(MediaFormat.KEY_OPERATING_RATE, 60)
-                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                if (Build.VERSION.SDK_INT >= 30) {
                     format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
                 }
                 codec.configure(format, holder.surface, null, 0)
                 codec.start()
                 decoder = codec
-                configured = true
-                // Keyframe gate (scrcpy/SecondScrn pattern): never feed delta frames until the
-                // first SPS/PPS IDR arrives, avoiding permanent black screen on strict hardware decoders.
+
+                // Notify Windows that our Surface & MediaCodec decoder are initialized and ready
+                // so Windows only activates the virtual monitor + capture AFTER receiver readiness.
+                updateHud(ViewerPhase.BUFFERING, "Waiting for Windows extended desktop…")
+                if (peerId.isNotEmpty()) {
+                    UnifyCoreBridge.nativeSendPeerInput(peerId, "display_ready:$sessionId", 0, 0)
+                }
+
+                val startAtMs = System.currentTimeMillis()
+                val firstFrameDeadlineMs = 25_000L
+                var lastStateCheckMs = 0L
+                // Keyframe gate (SecondScrn/scrcpy pattern): wait for SPS/PPS IDR before decoding delta frames.
                 var awaitingKeyframe = true
                 var lastSeq = -1L
                 val info = MediaCodec.BufferInfo()
+
                 while (isActive && !stopped) {
-                    val batch = UnifyCoreBridge.nativeTakeScreenPackets(sessionId)
-                    if (batch.isEmpty()) {
-                        if (UnifyCoreBridge.nativeMediaSessionActive(sessionId) != 1 && framesRendered > 0) {
-                            runOnUiThread { finishAndStop() }
+                    val nowMs = System.currentTimeMillis()
+                    if (nowMs - lastStateCheckMs >= 400L) {
+                        lastStateCheckMs = nowMs
+                        val state = runCatching { UnifyCoreBridge.nativeMediaSessionState(sessionId) }.getOrDefault("")
+                        if (state == "failed" || state == "stopped" || state.isEmpty()) {
+                            val err = runCatching { UnifyCoreBridge.nativeMediaSessionError(sessionId) }.getOrDefault("")
+                            val reason = when {
+                                err.isNotBlank() -> err
+                                state == "failed" -> "PC display capture failed."
+                                framesRendered > 0 -> "Extended display session ended."
+                                else -> "Session ended before the first video frame arrived. Check Virtual Display Driver & Requests on your PC."
+                            }
+                            updateHud(ViewerPhase.FAILED, reason)
                             break
                         }
+                        if (framesRendered == 0L && nowMs - startAtMs > firstFrameDeadlineMs) {
+                            updateHud(
+                                ViewerPhase.FAILED,
+                                "Timed out after 25s waiting for first frame (rx=$framesReceived, dec=$framesDecoded). Ensure PC approved Extend Display and Virtual Display Driver is healthy.",
+                            )
+                            break
+                        }
+                    }
+
+                    val batch = UnifyCoreBridge.nativeTakeScreenPackets(sessionId)
+                    if (batch.isEmpty()) {
                         delay(4)
                         continue
                     }
@@ -182,6 +285,7 @@ class UnifyDisplayViewerActivity : Activity(), SurfaceHolder.Callback {
                         if (len <= 0 || len > buf.remaining()) break
                         val data = ByteArray(len)
                         buf.get(data)
+                        framesReceived++
                         if (lastSeq >= 0 && seq != lastSeq + 1) {
                             awaitingKeyframe = true
                         }
@@ -201,8 +305,9 @@ class UnifyDisplayViewerActivity : Activity(), SurfaceHolder.Callback {
                                 0,
                                 data.size,
                                 tsUs,
-                                if (key) MediaCodec.BUFFER_FLAG_SYNC_FRAME else 0,
+                                if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0,
                             )
+                            framesDecoded++
                         } else {
                             awaitingKeyframe = true
                         }
@@ -210,15 +315,15 @@ class UnifyDisplayViewerActivity : Activity(), SurfaceHolder.Callback {
                         while (outIdx >= 0) {
                             codec.releaseOutputBuffer(outIdx, true)
                             framesRendered++
-                            if (framesRendered % 30L == 1L) {
-                                runOnUiThread { statusLabel.text = "Live · $framesRendered frames" }
+                            if (framesRendered == 1L || framesRendered % 30L == 0L) {
+                                updateHud(ViewerPhase.ACTIVE, "Live · rx=$framesReceived dec=$framesDecoded ren=$framesRendered")
                             }
                             outIdx = codec.dequeueOutputBuffer(info, 0)
                         }
                     }
                 }
             } catch (e: Exception) {
-                runOnUiThread { statusLabel.text = "Decoder error: ${e.message}" }
+                updateHud(ViewerPhase.FAILED, "Decoder error: ${e.message ?: e.javaClass.simpleName}")
             } finally {
                 releaseDecoder()
             }
@@ -226,7 +331,6 @@ class UnifyDisplayViewerActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun releaseDecoder() {
-        configured = false
         val c = decoder
         decoder = null
         runCatching { c?.stop() }
@@ -236,6 +340,7 @@ class UnifyDisplayViewerActivity : Activity(), SurfaceHolder.Callback {
     private fun finishAndStop() {
         if (stopped) return
         stopped = true
+        phase = ViewerPhase.STOPPED
         if (sessionId.isNotEmpty()) {
             UnifyCoreBridge.nativeStopMediaSession(sessionId)
         }

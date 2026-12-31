@@ -7,13 +7,56 @@
 //!     pipes never deadlock, and are tracked by PID so `kill_all_capture_children()` guarantees
 //!     zero orphans on Stop or application exit.
 
+use crate::bitstream;
 use crate::virtual_display;
+use serde::Serialize;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use unify_core::PeerRuntime;
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct CaptureDiagnostics {
+    pub session_id: String,
+    pub phase: String,
+    pub capture_backend: String,
+    pub encoder: String,
+    pub monitor_name: String,
+    pub monitor_x: i32,
+    pub monitor_y: i32,
+    pub monitor_width: u32,
+    pub monitor_height: u32,
+    pub fps: u32,
+    pub bitrate_kbps: u32,
+    pub frames_encoded: u64,
+    pub frames_transmitted: u64,
+    pub bytes_transmitted: u64,
+    pub exit_code: Option<i32>,
+    pub ffmpeg_stderr: String,
+    pub last_error: Option<String>,
+}
+
+static LAST_DIAGNOSTICS: Mutex<Option<CaptureDiagnostics>> = Mutex::new(None);
+
+pub fn get_diagnostics() -> Option<CaptureDiagnostics> {
+    LAST_DIAGNOSTICS.lock().ok().and_then(|g| g.clone())
+}
+
+pub fn set_diagnostic_phase(session_id: &str, phase: &str, error: Option<String>) {
+    if let Ok(mut g) = LAST_DIAGNOSTICS.lock() {
+        let entry = g.get_or_insert_with(|| CaptureDiagnostics {
+            session_id: session_id.to_string(),
+            ..Default::default()
+        });
+        entry.session_id = session_id.to_string();
+        entry.phase = phase.to_string();
+        if let Some(err) = error {
+            entry.last_error = Some(err);
+        }
+    }
+}
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -281,6 +324,23 @@ fn run_capture_loop(
 
     // Try DXGI `ddagrab` first on primary origin; fall back cleanly to `gdigrab` for arbitrary virtual-desktop coords.
     let try_ddagrab = monitor.x == 0 && monitor.y == 0 && probe_ddagrab_cached(ffmpeg);
+    let backend = if try_ddagrab { "ddagrab" } else { "gdigrab" };
+    if let Ok(mut g) = LAST_DIAGNOSTICS.lock() {
+        *g = Some(CaptureDiagnostics {
+            session_id: session_id.to_string(),
+            phase: "starting_capture".into(),
+            capture_backend: backend.into(),
+            encoder: encoder.to_string(),
+            monitor_name: monitor.device_name.clone(),
+            monitor_x: monitor.x,
+            monitor_y: monitor.y,
+            monitor_width: monitor.width,
+            monitor_height: monitor.height,
+            fps,
+            bitrate_kbps,
+            ..Default::default()
+        });
+    }
     let args = build_capture_args(ffmpeg, encoder, monitor, fps, bitrate_kbps, try_ddagrab);
 
     let mut child: Child = hidden_command(ffmpeg)
@@ -289,7 +349,11 @@ fn run_capture_loop(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Failed to start {encoder}: {e}"))?;
+        .map_err(|e| {
+            let msg = format!("Failed to start {backend}/{encoder} on {}: {e}", monitor.device_name);
+            set_diagnostic_phase(session_id, "failed", Some(msg.clone()));
+            msg
+        })?;
 
     if let Ok(mut g) = ACTIVE_CAPTURE_PID.lock() {
         *g = Some(child.id());
@@ -320,35 +384,67 @@ fn run_capture_loop(
     let mut pending = Vec::<u8>::with_capacity(256 * 1024);
     let mut chunk = [0u8; 65_536];
     let mut sequence = 0u64;
+    let mut cached_params: Vec<u8> = Vec::new();
+    let mut stream_err: Option<String> = None;
+    let mut bytes_sent = 0u64;
     let start_instant = std::time::Instant::now();
     let frame_period_us = 1_000_000u64 / u64::from(fps.max(1));
 
     while runtime.media_session_active(session_id) {
         let n = match stdout.read(&mut chunk) {
-            Ok(0) => break,
+            Ok(0) => {
+                stream_err = Some(format!(
+                    "{backend}/{encoder} exited prematurely on {} ({}x{}@{},{})",
+                    monitor.device_name, monitor.width, monitor.height, monitor.x, monitor.y
+                ));
+                break;
+            }
             Ok(n) => n,
-            Err(_) => break,
+            Err(e) => {
+                stream_err = Some(format!("capture stdout read failed: {e}"));
+                break;
+            }
         };
         pending.extend_from_slice(&chunk[..n]);
 
-        while let Some((au, is_key)) = pop_access_unit(&mut pending) {
+        while let Some((raw_au, mut is_key)) = pop_access_unit(&mut pending) {
+            // SecondScrn MIT bitstream hygiene: strip AUD fragments and guarantee every IDR carries SPS+PPS.
+            let cleaned = bitstream::strip_h264_delimiters(&raw_au);
+            if cleaned.is_empty() {
+                continue;
+            }
+            if let Some(params) = bitstream::extract_h264_parameter_sets(&cleaned) {
+                cached_params = params;
+            }
+            if bitstream::is_h264_keyframe(&cleaned) {
+                is_key = true;
+            }
+            let au = bitstream::ensure_h264_parameter_sets(cleaned, &cached_params);
+            let au_len = au.len() as u64;
             let ts_us = start_instant
                 .elapsed()
                 .as_micros()
                 .min(u128::from(u64::MAX)) as u64;
             let ts = ts_us.max(sequence * frame_period_us);
-            if handle
-                .block_on(runtime.send_screen_packet(session_id, sequence, ts, is_key, au))
-                .is_err()
-            {
-                let _ = child.kill();
-                let _ = child.wait();
-                if let Some(h) = stderr_handle {
-                    let _ = h.join();
-                }
-                return Ok(());
+            if let Err(e) = handle.block_on(runtime.send_screen_packet(session_id, sequence, ts, is_key, au)) {
+                stream_err = Some(format!("video transport send failed at frame {sequence}: {e}"));
+                break;
             }
             sequence += 1;
+            bytes_sent += au_len;
+            if sequence == 1 || sequence % 30 == 0 {
+                if let Ok(mut g) = LAST_DIAGNOSTICS.lock() {
+                    if let Some(d) = g.as_mut() {
+                        d.phase = "streaming".into();
+                        d.frames_encoded = sequence;
+                        d.frames_transmitted = sequence;
+                        d.bytes_transmitted = bytes_sent;
+                    }
+                }
+            }
+        }
+        if stream_err.is_some() {
+            break;
         }
         if pending.len() > 2 * 1024 * 1024 {
             pending.clear();
@@ -356,11 +452,47 @@ fn run_capture_loop(
     }
 
     let _ = child.kill();
-    let _ = child.wait();
-    if let Some(h) = stderr_handle {
-        let _ = h.join();
+    let exit_code = child.wait().ok().and_then(|s| s.code());
+    let stderr_text = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+
+    let final_error = if let Some(err) = stream_err {
+        if !stderr_text.is_empty() {
+            Some(format!("{err} | ffmpeg stderr: {stderr_text}"))
+        } else if let Some(code) = exit_code {
+            Some(format!("{err} | exit={code}"))
+        } else {
+            Some(err)
+        }
+    } else if sequence == 0 && runtime.media_session_active(session_id) {
+        Some(format!(
+            "0 frames encoded from {} ({}x{}@{},{}) using {backend}/{encoder}{}",
+            monitor.device_name,
+            monitor.width,
+            monitor.height,
+            monitor.x,
+            monitor.y,
+            if stderr_text.is_empty() { String::new() } else { format!(" | stderr: {stderr_text}") }
+        ))
+    } else {
+        None
+    };
+
+    if let Ok(mut g) = LAST_DIAGNOSTICS.lock() {
+        if let Some(d) = g.as_mut() {
+            d.frames_encoded = sequence;
+            d.frames_transmitted = sequence;
+            d.bytes_transmitted = bytes_sent;
+            d.exit_code = exit_code;
+            d.ffmpeg_stderr = stderr_text;
+            d.phase = if final_error.is_some() { "failed" } else { "stopped" }.into();
+            d.last_error = final_error.clone();
+        }
     }
-    Ok(())
+
+    match final_error {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
 }
 
 fn pop_access_unit(buf: &mut Vec<u8>) -> Option<(Vec<u8>, bool)> {

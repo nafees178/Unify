@@ -2074,6 +2074,13 @@ impl PeerRuntime {
                 if input.action.is_empty() || input.action.len() > 512 {
                     return Err(UnifyError::InvalidArgument("invalid input command".into()));
                 }
+                if let Some(session_id) = input.action.strip_prefix("display_ready:") {
+                    if self.mark_media_viewer_ready_for_peer(sender_id, session_id.trim()) {
+                        self.write_ack(stream, local_id, sender_id, env.message_id).await?;
+                        return Ok(());
+                    }
+                    return Err(UnifyError::NotFound("extended display session not pending for this peer".into()));
+                }
                 self.execute_native_action(sender_id, NativeAction::Input {
                     action: input.action.clone(),
                     dx: input.dx,
@@ -2337,6 +2344,18 @@ impl PeerRuntime {
                 (v1::ResultStatus::Error, code)
             }
         };
+        let redacted_context = match error {
+            None => String::new(),
+            Some(err) => {
+                let raw = err.to_string();
+                let safe: String = raw.chars().filter(|c| !c.is_control()).take(220).collect();
+                if safe.trim().is_empty() {
+                    code.as_str_name().into()
+                } else {
+                    format!("{}: {}", code.as_str_name(), safe.trim())
+                }
+            }
+        };
         let ack = v1::Envelope {
             protocol_major: PROTOCOL_MAJOR,
             protocol_minor: PROTOCOL_MINOR,
@@ -2349,7 +2368,7 @@ impl PeerRuntime {
                 status: status as i32,
                 error_code: code as i32,
                 retry_after_ms: 0,
-                redacted_context: code.as_str_name().into(),
+                redacted_context,
             }),
             ..Default::default()
         };
@@ -2391,6 +2410,19 @@ impl PeerRuntime {
                     },
                 ),
                 Some(v1::ErrorCode::Unsupported) => UnifyError::Unsupported(detail),
+                Some(v1::ErrorCode::InvalidArgument) => UnifyError::InvalidArgument(detail),
+                Some(v1::ErrorCode::Busy) => UnifyError::Busy(detail),
+                Some(v1::ErrorCode::Expired) => UnifyError::Expired(detail),
+                Some(v1::ErrorCode::Offline) => UnifyError::Offline(detail),
+                Some(v1::ErrorCode::UserDeclined) => UnifyError::UserDeclined(detail),
+                Some(v1::ErrorCode::Conflict) => UnifyError::Conflict(detail),
+                Some(v1::ErrorCode::Cancelled) => UnifyError::Cancelled(detail),
+                Some(v1::ErrorCode::IntegrityFailed) => UnifyError::IntegrityFailed(detail),
+                Some(v1::ErrorCode::NotFound) => UnifyError::NotFound(detail),
+                Some(v1::ErrorCode::Untrusted) => UnifyError::Untrusted(detail),
+                Some(v1::ErrorCode::Revoked) => UnifyError::Revoked(detail),
+                Some(v1::ErrorCode::Quota) => UnifyError::Quota(detail),
+                Some(v1::ErrorCode::VersionMismatch) => UnifyError::VersionMismatch(detail),
                 _ => UnifyError::TransientIo(detail),
             });
         }

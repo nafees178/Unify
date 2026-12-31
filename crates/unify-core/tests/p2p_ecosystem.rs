@@ -767,3 +767,73 @@ async fn benchmark_small_medium_large_and_batch_transfers() {
     receiver.stop().await;
     let _ = fs::remove_dir_all(&base);
 }
+
+#[tokio::test]
+async fn extended_display_viewer_ready_ack_error_propagation_and_pre_first_frame_failure() {
+    let base = std::env::temp_dir().join(format!("unify-display-state-{}", uuid::Uuid::new_v4()));
+    let pc_dir = base.join("pc");
+    let phone_dir = base.join("phone");
+    let intruder_dir = base.join("other");
+    fs::create_dir_all(&pc_dir).unwrap();
+    fs::create_dir_all(&phone_dir).unwrap();
+    fs::create_dir_all(&intruder_dir).unwrap();
+
+    let pc = PeerRuntime::open(&pc_dir.join("unify.db"), "PC", "desktop", pc_dir.join("in")).unwrap();
+    let phone = PeerRuntime::open(&phone_dir.join("unify.db"), "Phone", "phone", phone_dir.join("in")).unwrap();
+    let other = PeerRuntime::open(&intruder_dir.join("unify.db"), "Other", "tablet", intruder_dir.join("in")).unwrap();
+    let _pc_port = pc.start("127.0.0.1:0").await.unwrap();
+    let phone_port = phone.start("127.0.0.1:0").await.unwrap();
+    let other_port = other.start("127.0.0.1:0").await.unwrap();
+
+    // Pair PC <-> Phone (NOTE: intentionally NO "input" grant!)
+    let (req, handle) = pc.request_pairing(format!("127.0.0.1:{phone_port}")).await.unwrap();
+    let inc = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Some(p) = phone.snapshot().pending_pairings.into_iter().find(|p| matches!(p.direction, unify_core::peer_runtime::PairingDirection::Incoming)) { break p; }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    }).await.unwrap();
+    pc.accept_pairing(&req.request_id).unwrap();
+    phone.accept_pairing(&inc.request_id).unwrap();
+    let phone_id = handle.await.unwrap().unwrap();
+
+    // Pair PC <-> Other tablet
+    let (req2, handle2) = pc.request_pairing(format!("127.0.0.1:{other_port}")).await.unwrap();
+    let inc2 = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Some(p) = other.snapshot().pending_pairings.into_iter().find(|p| matches!(p.direction, unify_core::peer_runtime::PairingDirection::Incoming)) { break p; }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    }).await.unwrap();
+    pc.accept_pairing(&req2.request_id).unwrap();
+    other.accept_pairing(&inc2.request_id).unwrap();
+    let _other_id = handle2.await.unwrap().unwrap();
+
+    // 1. PC-initiated offer registers phone as viewer; PC source starts with viewer_ready = false!
+    let sid = pc.offer_extended_display(phone_id, 1920, 1080, 60, 6000).await.unwrap();
+    assert!(!pc.is_media_viewer_ready(&sid));
+    assert_eq!(phone.snapshot().media_sessions[0].session_id, sid);
+
+    // 2. Non-owning peer MUST be rejected with NotFound (NOT TransientIo!)
+    let spoof = other.send_input_command(pc.local_peer_id(), &format!("display_ready:{sid}"), 0, 0).await.unwrap_err();
+    assert!(matches!(spoof, unify_types::UnifyError::NotFound(_)), "expected NotFound, got {spoof:?}");
+    assert!(!pc.is_media_viewer_ready(&sid));
+
+    // 3. Owning phone signals display_ready even WITHOUT "input" grant!
+    phone.send_input_command(pc.local_peer_id(), &format!("display_ready:{sid}"), 0, 0).await.unwrap();
+    assert!(pc.is_media_viewer_ready(&sid));
+
+    // 4. Error before first frame surfaces cleanly via media_session_state & media_session_error
+    pc.fail_media_session(&sid, "simulated encoder failure: nvenc busy".into());
+    assert_eq!(pc.media_session_state(&sid).as_deref(), Some("failed"));
+    assert_eq!(pc.media_session_error(&sid).as_deref(), Some("simulated encoder failure: nvenc busy"));
+
+    // 5. Invalid profile returns InvalidArgument (NOT TransientIo!)
+    let bad = pc.offer_extended_display(phone_id, 100, 100, 60, 6000).await.unwrap_err();
+    assert!(matches!(bad, unify_types::UnifyError::InvalidArgument(_)), "expected InvalidArgument, got {bad:?}");
+
+    pc.stop().await;
+    phone.stop().await;
+    other.stop().await;
+    let _ = fs::remove_dir_all(&base);
+}

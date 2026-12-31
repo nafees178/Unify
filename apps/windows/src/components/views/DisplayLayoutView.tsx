@@ -103,6 +103,45 @@ export function DisplayLayoutView({
   const [extEncoder, setExtEncoder] = useState("");
   const [extBusy, setExtBusy] = useState(false);
   const [extError, setExtError] = useState("");
+  const [diagText, setDiagText] = useState("");
+  const [diagPhase, setDiagPhase] = useState("");
+  const [diagStats, setDiagStats] = useState("");
+
+  const fetchDisplayDiag = async (sid?: string) => {
+    const fn = (window as { __TAURI_INTERNALS__?: { invoke?: (c: string, a?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__?.invoke;
+    if (!fn) return null;
+    try {
+      const d = await fn("get_display_session_diagnostics", { sessionId: sid || null }) as {
+        capture?: { phase?: string; capture_backend?: string; encoder?: string; frames_encoded?: number; frames_transmitted?: number; last_error?: string | null; ffmpeg_stderr?: string };
+        session?: { state?: string; viewer_ready?: boolean; error?: string | null };
+      };
+      if (d?.capture) {
+        setDiagPhase(d.capture.phase || d.session?.state || "");
+        setDiagStats(
+          `${d.capture.capture_backend || "capture"}/${d.capture.encoder || "auto"} · enc=${d.capture.frames_encoded ?? 0} tx=${d.capture.frames_transmitted ?? 0}`,
+        );
+        if (d.capture.last_error) setExtError(d.capture.last_error);
+        else if (d.session?.error) setExtError(d.session.error);
+      } else if (d?.session?.error) {
+        setExtError(d.session.error);
+      }
+      return d;
+    } catch {
+      return null;
+    }
+  };
+
+  useEffect(() => {
+    if (!extSessionId) return;
+    let cancelled = false;
+    const tick = async () => {
+      if (cancelled || document.hidden) return;
+      await fetchDisplayDiag(extSessionId);
+    };
+    void tick();
+    const timer = window.setInterval(() => void tick(), 1500);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [extSessionId]);
 
   const [displays, setDisplays] = useState<DisplayBox[]>([]);
   const [selectedId, setSelectedId] = useState("1");
@@ -270,6 +309,25 @@ export function DisplayLayoutView({
             </button>
           )}
         </div>
+        {diagPhase && (
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, fontSize: 12.5, color: "var(--text-secondary)", flexWrap: "wrap" }}>
+            <span>Phase: <strong>{diagPhase}</strong> {diagStats ? `· ${diagStats}` : ""}</span>
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              onClick={() => {
+                void fetchDisplayDiag(extSessionId).then(d => {
+                  const payload = JSON.stringify(d ?? {}, null, 2);
+                  void navigator.clipboard?.writeText(payload).catch(() => {});
+                  setDiagText("Session diagnostics copied to clipboard.");
+                });
+              }}
+            >
+              Copy session diagnostics
+            </button>
+          </div>
+        )}
+        {diagText && <div style={{ fontSize: 12, color: "var(--ok, #69D6A3)" }}>{diagText}</div>}
         {extError && <div className="alert danger" role="alert">{extError}</div>}
       </div>
 
