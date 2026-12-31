@@ -10,6 +10,7 @@ interface RequestCenterDrawerProps {
   onRejectPairing: (reqId: string) => void;
   onResolveHandoff: (activityId: string, open: boolean) => void;
   onApproveAudio: (sessionId: string) => void;
+  onApproveDisplay?: (sessionId: string) => void;
   onStopMedia: (sessionId: string) => void;
 }
 
@@ -21,6 +22,7 @@ export function RequestCenterDrawer({
   onRejectPairing,
   onResolveHandoff,
   onApproveAudio,
+  onApproveDisplay,
   onStopMedia,
 }: RequestCenterDrawerProps) {
   if (!open) return null;
@@ -141,12 +143,21 @@ export function RequestCenterDrawer({
             {mediaRequests.map(s => (
               <div key={s.session_id} className="card card-compact" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 <div style={{ fontWeight: 600, fontSize: 13.5 }}>
-                  {s.kind === "windows_audio" ? "PC audio share request" : "Media session request"}
+                  {s.kind === "windows_audio"
+                    ? "PC audio share request"
+                    : s.kind === "windows_display"
+                      ? "Extended display request"
+                      : "Media session request"}
                 </div>
                 <div style={{ display: "flex", gap: 8 }}>
                   {s.kind === "windows_audio" && (
                     <button type="button" className="btn btn-primary btn-sm" onClick={() => onApproveAudio(s.session_id)}>
-                      Allow
+                      Allow audio
+                    </button>
+                  )}
+                  {s.kind === "windows_display" && onApproveDisplay && (
+                    <button type="button" className="btn btn-primary btn-sm" onClick={() => onApproveDisplay(s.session_id)}>
+                      Allow &amp; extend
                     </button>
                   )}
                   <button type="button" className="btn btn-danger btn-sm" onClick={() => onStopMedia(s.session_id)}>

@@ -7,6 +7,9 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Real M17 Find My Device alarm/vibration controller.
@@ -15,6 +18,9 @@ import android.os.VibratorManager
 object UnifyAlarm {
     @Volatile
     private var activeRingtone: Ringtone? = null
+
+    private val _isRinging = MutableStateFlow(false)
+    val isRinging: StateFlow<Boolean> = _isRinging.asStateFlow()
 
     fun startLocalRing(context: Context, vibrate: Boolean = true): Boolean {
         stopLocalRing(context)
@@ -25,7 +31,9 @@ object UnifyAlarm {
         try {
             ringtone.play()
             activeRingtone = ringtone
+            _isRinging.value = true
         } catch (_: Exception) {
+            _isRinging.value = false
             return false
         }
         if (vibrate) {
@@ -45,6 +53,7 @@ object UnifyAlarm {
             // Ignore stop errors if already released.
         }
         activeRingtone = null
+        _isRinging.value = false
         try {
             getVibrator(context)?.cancel()
         } catch (_: Exception) {

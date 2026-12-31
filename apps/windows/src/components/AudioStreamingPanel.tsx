@@ -21,6 +21,29 @@ export function AudioStreamingPanel({ peers, sessions, request, approve, packets
   const [gain, setGain] = useState(0.8);
   const [muted, setMuted] = useState(false);
   const [latency, setLatency] = useState(100);
+  const [sinkId, setSinkId] = useState("");
+  const [outputDevices, setOutputDevices] = useState<Array<{ deviceId: string; label: string }>>([]);
+  const [vbCableFound, setVbCableFound] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const loadSinks = async () => {
+      if (!navigator.mediaDevices?.enumerateDevices) return;
+      try {
+        const list = await navigator.mediaDevices.enumerateDevices();
+        const outs = list
+          .filter(d => d.kind === "audiooutput")
+          .map(d => ({ deviceId: d.deviceId, label: d.label || `Output ${d.deviceId.slice(0, 6)}` }));
+        if (!active) return;
+        setOutputDevices(outs);
+        const cable = outs.find(d => /cable input|vb-audio/i.test(d.label));
+        setVbCableFound(Boolean(cable));
+        if (cable && !sinkId) setSinkId(cable.deviceId);
+      } catch { /* ignore */ }
+    };
+    void loadSinks();
+    return () => { active = false; };
+  }, []);
   const context = useRef<AudioContext | undefined>(undefined);
   const output = useRef<GainNode | undefined>(undefined);
   const operations = useRef({ packets, stop });
@@ -89,6 +112,11 @@ export function AudioStreamingPanel({ peers, sessions, request, approve, packets
     setBusy(true); setStatus(""); setPlayed(0);
     try {
       const audio = new AudioContext({ latencyHint: "interactive" });
+      if (sinkId && "setSinkId" in audio) {
+        try {
+          await (audio as AudioContext & { setSinkId: (id: string) => Promise<void> }).setSinkId(sinkId);
+        } catch { /* fallback to default output */ }
+      }
       await audio.resume();
       const node = audio.createGain(); node.gain.value = muted ? 0 : gain; node.connect(audio.destination);
       context.current = audio; output.current = node;
@@ -186,7 +214,26 @@ export function AudioStreamingPanel({ peers, sessions, request, approve, packets
             <option value={100}>Balanced (100 ms)</option>
             <option value={160}>Stable (160 ms)</option>
           </select>
+          {outputDevices.length > 0 && (
+            <select
+              className="select"
+              aria-label="Output routing device"
+              value={sinkId}
+              disabled={receiving}
+              onChange={e => setSinkId(e.target.value)}
+            >
+              <option value="">Default PC speakers (monitor only)</option>
+              {outputDevices.map(d => (
+                <option key={d.deviceId} value={d.deviceId}>{d.label}</option>
+              ))}
+            </select>
+          )}
         </div>
+        {!vbCableFound && (
+          <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
+            To use your phone as a <strong>system microphone</strong> in Discord, Zoom, or OBS, install the WHQL-signed <strong>VB-CABLE Virtual Audio Cable</strong> (staged in <code>AI/driver-staging/vbcable/</code>) and select <strong>CABLE Input</strong> above; other apps then pick <strong>CABLE Output</strong>.
+          </div>
+        )}
 
         {(status || microphone?.error || source?.error) && (
           <div className={`alert ${microphone?.error || source?.error ? "danger" : ""}`} role="status">

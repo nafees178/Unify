@@ -1122,6 +1122,44 @@ fn approve_windows_audio(state: State<'_, AppState>, session_id: String) -> Resu
 }
 
 #[tauri::command]
+async fn approve_windows_display(
+    state: State<'_, AppState>,
+    session_id: String,
+    width: u32,
+    height: u32,
+    fps: u32,
+    bitrate_kbps: u32,
+) -> Result<String, String> {
+    let pending = state
+        .peer_rt
+        .snapshot()
+        .media_sessions
+        .into_iter()
+        .any(|s| s.session_id == session_id && s.kind == "windows_display" && s.direction == "source" && s.state == "pending");
+    if !pending {
+        return Err("Extended display request expired or was cancelled.".into());
+    }
+    let monitor = tokio::task::spawn_blocking(move || {
+        virtual_display::activate_extended_display(width.clamp(640, 3840), height.clamp(480, 2160), fps.clamp(15, 60), 0)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    display_capture::start_display_stream(
+        state.peer_rt.clone(),
+        state.tokio_rt.handle().clone(),
+        session_id,
+        monitor,
+        fps.clamp(15, 60),
+        bitrate_kbps.clamp(500, 20_000),
+        true,
+    )
+    .map_err(|e| {
+        let _ = virtual_display::deactivate_extended_display();
+        e
+    })
+}
+
+#[tauri::command]
 async fn request_screen_mirror(state: State<'_, AppState>, peer_id_hex: String, width: u32, height: u32, fps: u32, bitrate_kbps: u32) -> Result<String, String> {
     state.peer_rt.request_screen_mirror(parse_peer_id_hex(&peer_id_hex)?, width, height, fps, bitrate_kbps).await.map_err(|e| e.to_string())
 }
@@ -1269,6 +1307,7 @@ fn main() {
             let state = app.state::<AppState>();
             let mut events = state.peer_rt.subscribe();
             let auto_state = state.automation.clone();
+            let rt_for_notifs = state.peer_rt.clone();
             let handle = app.handle().clone();
             state.tokio_rt.spawn(async move {
                 while let Ok(event) = events.recv().await {
@@ -1279,13 +1318,22 @@ fn main() {
                         let _ = handle.notification().builder().title(&title).body(&body).show();
                     }
                     let message = match event {
-                        unify_core::PeerEvent::FileReceived { file_name, .. } => Some(("File received", file_name)),
-                        unify_core::PeerEvent::HandoffReceived { .. } => Some(("Incoming link", "Open Unify to review the link".into())),
-                        unify_core::PeerEvent::NoteReceived { .. } => Some(("Note received", "Open your Unify inbox".into())),
-                        unify_core::PeerEvent::NotificationReceived { .. } => Some(("Forwarded notification", "Open Unify to review".into())),
+                        unify_core::PeerEvent::FileReceived { file_name, .. } => Some(("File received".to_string(), file_name)),
+                        unify_core::PeerEvent::HandoffReceived { .. } => Some(("Incoming link".to_string(), "Open Unify to review the link".into())),
+                        unify_core::PeerEvent::NoteReceived { .. } => Some(("Note received".to_string(), "Open your Unify inbox".into())),
+                        unify_core::PeerEvent::NotificationReceived { .. } => {
+                            let latest = rt_for_notifs.snapshot().forwarded_notifications.into_iter().next();
+                            if let Some(n) = latest {
+                                let title = if n.title.is_empty() { n.app_label.clone() } else { format!("{} — {}", n.app_label, n.title) };
+                                let body = if n.preview.is_empty() { "New notification".into() } else { n.preview };
+                                Some((title, body))
+                            } else {
+                                Some(("Forwarded notification".into(), "Open Unify to review".into()))
+                            }
+                        }
                         _ => None,
                     };
-                    if let Some((title, body)) = message { let _ = handle.notification().builder().title(title).body(body).show(); }
+                    if let Some((title, body)) = message { let _ = handle.notification().builder().title(&title).body(&body).show(); }
                 }
             });
             // Proximity lock background monitor (lock-only — never auto-unlocks)
@@ -1419,6 +1467,7 @@ fn main() {
             publish_health,
             request_wireless_microphone,
             approve_windows_audio,
+            approve_windows_display,
             request_screen_mirror,
             take_screen_packets,
             stop_media_session,

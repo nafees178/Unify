@@ -11,7 +11,7 @@ export function NotificationsView({ runtime }: { runtime: RuntimeSnapshot | null
       <EmptyState
         icon={<Bell size={32} strokeWidth={1.5} />}
         title="No forwarded notifications"
-        description="Enable Notification Access and allowlisted apps on your Android phone or tablet to view live alerts here."
+        description="On Android, open Unify → Settings → Notifications → Enable Notification Access, turn on Forward to PC, and choose apps (or Forward all apps). Live alerts will also appear as Windows toast notifications."
       />
     );
   }

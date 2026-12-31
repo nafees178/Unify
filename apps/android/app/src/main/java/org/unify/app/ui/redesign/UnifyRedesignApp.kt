@@ -96,6 +96,7 @@ private sealed interface SubRoute {
     data object Appearance : SubRoute
     data object Diagnostics : SubRoute
     data object PermissionWizard : SubRoute
+    data object NotificationSettings : SubRoute
     data object About : SubRoute
 }
 
@@ -180,6 +181,17 @@ fun UnifyRedesignApp(
         var mediaPermRefresh by remember { mutableIntStateOf(0) }
         val galleryPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
             mediaPermRefresh++
+            val pcId = firstOnlinePc?.optString("peer_id")
+            if (pcId != null && UnifyGallery.hasMediaStorePermission(context)) {
+                scope.launch(Dispatchers.IO) {
+                    runCatching {
+                        UnifyCoreBridge.nativeSetNativePermission(pcId, "gallery", 1)
+                        UnifyGallery.shareMediaStore(context, pcId, null)
+                    }.onSuccess { msg ->
+                        withContext(Dispatchers.Main) { notify(msg.toString()) }
+                    }
+                }
+            }
         }
         val camPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (!granted) notify("Camera permission declined")
@@ -304,6 +316,62 @@ fun UnifyRedesignApp(
                 runCatching { notifPerm.launch(Manifest.permission.POST_NOTIFICATIONS) }
             }
             UnifyPeerService.start(context)
+            // Apply any clipboard received from PC while app was in background.
+            val pendingClip = prefs.getString("pending_clipboard_text", null)
+            if (!pendingClip.isNullOrBlank()) {
+                val cm = context.getSystemService(ClipboardManager::class.java)
+                cm?.setPrimaryClip(ClipData.newPlainText("Unify", pendingClip))
+                prefs.edit().remove("pending_clipboard_text").apply()
+                notify("Copied clipboard from PC")
+            }
+        }
+
+        // Automatically sync Android MediaStore catalog when PC connects & permission is granted.
+        LaunchedEffect(firstOnlinePc?.optString("peer_id"), mediaPermRefresh) {
+            val pcId = firstOnlinePc?.optString("peer_id") ?: return@LaunchedEffect
+            if (UnifyGallery.hasMediaStorePermission(context)) {
+                withContext(Dispatchers.IO) {
+                    val allowed = firstOnlinePc.optJSONArray("allowed_native_actions")?.let { arr ->
+                        (0 until arr.length()).any { arr.optString(it) == "gallery" }
+                    } == true
+                    if (!allowed) UnifyCoreBridge.nativeSetNativePermission(pcId, "gallery", 1)
+                    runCatching { UnifyGallery.shareMediaStore(context, pcId, null) }
+                }
+            }
+        }
+
+        // Foreground clipboard auto-send (Phone -> PC) respecting Private Pause & OTP suppression.
+        androidx.compose.runtime.DisposableEffect(firstOnlinePc?.optString("peer_id")) {
+            val cm = context.getSystemService(ClipboardManager::class.java)
+            var lastSent = ""
+            val listener = ClipboardManager.OnPrimaryClipChangedListener {
+                if (prefs.getBoolean("private_clipboard", false)) return@OnPrimaryClipChangedListener
+                val target = firstOnlinePc?.optString("peer_id") ?: return@OnPrimaryClipChangedListener
+                val text = runCatching { cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim() }.getOrNull().orEmpty()
+                if (text.isBlank() || text == lastSent || Regex("^\\d{6,8}$").matches(text)) return@OnPrimaryClipChangedListener
+                lastSent = text
+                scope.launch(Dispatchers.IO) {
+                    UnifyCoreBridge.nativeSendClipToPeer(target, text)
+                }
+            }
+            cm?.addPrimaryClipChangedListener(listener)
+            onDispose { cm?.removePrimaryClipChangedListener(listener) }
+        }
+
+        // Prominent local "Stop ringing" alert whenever Find Device is active.
+        val isRinging by org.unify.app.alarm.UnifyAlarm.isRinging.collectAsState()
+        if (isRinging) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = {},
+                title = { Text("Find Device ringing") },
+                text = { Text("A paired device is ringing this device. Tap Stop ringing to silence the alarm immediately.") },
+                confirmButton = {
+                    Button(onClick = {
+                        org.unify.app.alarm.UnifyAlarm.stopLocalRing(context)
+                        (context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager)?.cancel(4210)
+                    }) { Text("Stop ringing") }
+                },
+            )
         }
 
         BackHandler(enabled = subRoute != SubRoute.None) {
@@ -598,7 +666,7 @@ fun UnifyRedesignApp(
                                         "gallery" -> subRoute = SubRoute.Gallery
                                         "clipboard" -> subRoute = SubRoute.Clipboard(firstOnlinePc?.optString("peer_id"))
                                         "files" -> subRoute = SubRoute.Files(firstOnlinePc?.optString("peer_id"))
-                                        "notifications" -> currentTab = UnifyNavTab.Activity
+                                        "notifications" -> subRoute = SubRoute.NotificationSettings
                                         "media" -> subRoute = SubRoute.Audio(firstOnlinePc?.optString("peer_id"))
                                         "control" -> subRoute = SubRoute.RemoteControl(firstOnlinePc?.optString("peer_id"), 0)
                                         "diagnostics" -> subRoute = SubRoute.Diagnostics
@@ -1306,9 +1374,75 @@ fun UnifyRedesignApp(
                             Spacer(Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(onClick = {
+                                    org.unify.app.notifications.UnifyNotificationListener.openSettings(context)
+                                }) { Text("Notification Access") }
+                                OutlinedButton(onClick = {
+                                    org.unify.app.input.UnifyAccessibilityService.openSettings(context)
+                                }) { Text("Interactive Control") }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = {
                                     context.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
                                 }) { Text("Open Android Settings") }
                                 OutlinedButton(onClick = { subRoute = SubRoute.Diagnostics }) { Text("Diagnostics") }
+                            }
+                        }
+
+                        SubRoute.NotificationSettings -> SubPageShell("Notifications sync", { subRoute = SubRoute.None }) {
+                            val listenerOn = org.unify.app.notifications.UnifyNotificationListener.isEnabled(context)
+                            val accessOn = org.unify.app.input.UnifyAccessibilityService.isEnabled(context)
+                            var forwardEnabled by remember { mutableStateOf(prefs.getBoolean("m05_forward_enabled", false)) }
+                            var forwardAll by remember { mutableStateOf(prefs.getBoolean("m05_forward_all", false)) }
+                            var previewEnabled by remember { mutableStateOf(prefs.getBoolean("m05_preview_enabled", false)) }
+
+                            UnifySurfaceCard {
+                                Text("Notification Access", style = MaterialTheme.typography.titleMedium)
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    if (listenerOn) "Enabled — live notifications and media controls are ready."
+                                    else "Enable Notification Access in Android Settings to mirror notifications to your PC, reply inline, and control media playback.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                Button(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { org.unify.app.notifications.UnifyNotificationListener.openSettings(context) },
+                                ) { Text(if (listenerOn) "Manage Notification Access" else "Enable Notification Access") }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            UnifySettingsGroup {
+                                UnifySettingsRow(UnifyIcon.Bell, "Forward to PC", "Send Android notifications to ${firstOnlinePc?.optString("name") ?: "paired PC"}", trailingToggle = forwardEnabled, onToggle = { next ->
+                                    forwardEnabled = next
+                                    val ed = prefs.edit().putBoolean("m05_forward_enabled", next)
+                                    firstOnlinePc?.optString("peer_id")?.let { ed.putString("m05_target_peer", it) }
+                                    ed.apply()
+                                })
+                                UnifySettingsRow(UnifyIcon.Activity, "Forward all apps", "Skip per-app allowlist (OTP codes stay filtered)", trailingToggle = forwardAll, onToggle = { next ->
+                                    forwardAll = next
+                                    prefs.edit().putBoolean("m05_forward_all", next).apply()
+                                })
+                                UnifySettingsRow(UnifyIcon.Lock, "Include message previews", "Send notification title & body text", showDivider = false, trailingToggle = previewEnabled, onToggle = { next ->
+                                    previewEnabled = next
+                                    prefs.edit().putBoolean("m05_preview_enabled", next).apply()
+                                })
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            UnifySurfaceCard {
+                                Text("Interactive screen control (Accessibility)", style = MaterialTheme.typography.titleMedium)
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    if (accessOn) "Enabled — your PC can tap, scroll, navigate, and type during Interactive mirroring."
+                                    else "Optional: enable Unify Interactive Control in Android Accessibility Settings to let your PC click, scroll, and type on your mirrored screen. Off by default and revocable anytime.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                OutlinedButton(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { org.unify.app.input.UnifyAccessibilityService.openSettings(context) },
+                                ) { Text(if (accessOn) "Manage Accessibility Service" else "Enable Interactive Control") }
                             }
                         }
 

@@ -76,7 +76,10 @@ export function App() {
   const [systemComponents, setSystemComponents] = useState<SystemComponentsStatus | null>(null);
   const [securityStatus, setSecurityStatus] = useState<SecurityStatus | null>(null);
   const [clipAutoSync, setClipAutoSync] = useState(() => {
-    try { return localStorage.getItem(CLIP_AUTO_KEY) === "true"; } catch { return false; }
+    try {
+      const saved = localStorage.getItem(CLIP_AUTO_KEY);
+      return saved === null ? true : saved === "true";
+    } catch { return true; }
   });
   const [clipTarget, setClipTarget] = useState(() => {
     try { return localStorage.getItem(CLIP_TARGET_KEY) ?? ""; } catch { return ""; }
@@ -382,6 +385,10 @@ export function App() {
         onRejectPairing={id => void agent.rejectPairing(id)}
         onResolveHandoff={(id, open) => void agent.resolveHandoff(id, open)}
         onApproveAudio={id => void agent.approveWindowsAudio(id)}
+        onApproveDisplay={id => {
+          const sess = runtime?.media_sessions?.find(s => s.session_id === id);
+          if (sess) void agent.approveWindowsDisplay(id, sess.width || 1920, sess.height || 1080, sess.fps || 60, sess.bitrate_kbps || 6000);
+        }}
         onStopMedia={id => void agent.stopMediaSession(id)}
       />
     </div>

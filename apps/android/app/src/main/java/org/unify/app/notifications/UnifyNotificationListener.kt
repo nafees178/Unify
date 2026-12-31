@@ -1,7 +1,12 @@
 package org.unify.app.notifications
 
 import android.app.Notification
+import android.app.RemoteInput
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -55,17 +60,26 @@ class UnifyNotificationListener : NotificationListenerService() {
     private fun forward(item: StatusBarNotification, label: String, title: String, preview: String, removed: Boolean) {
         val prefs = getSharedPreferences("unify_prefs", Context.MODE_PRIVATE)
         if (!prefs.getBoolean("m05_forward_enabled", false)) return
-        if (item.packageName !in prefs.getStringSet("m05_allowed_apps", emptySet()).orEmpty()) return
+        val forwardAll = prefs.getBoolean("m05_forward_all", false)
+        if (!forwardAll && item.packageName !in prefs.getStringSet("m05_allowed_apps", emptySet()).orEmpty()) return
         val peer = prefs.getString("m05_target_peer", "").orEmpty()
         if (peer.isBlank()) return
         val pkg = item.packageName
         val id = MessageDigest.getInstance("SHA-256").digest(item.key.toByteArray(Charsets.UTF_8)).take(16).joinToString("") { "%02x".format(it.toInt() and 255) }
+        if (!removed) {
+            item.notification.actions?.firstOrNull { !it.remoteInputs.isNullOrEmpty() && it.actionIntent != null }?.let { act ->
+                replyActions[id] = act
+            }
+        } else {
+            replyActions.remove(id)
+        }
         val revision = lastRevision.updateAndGet { previous -> maxOf(previous + 1, System.currentTimeMillis()) }
         try {
             executor.execute {
                 // Recheck consent after queueing. Do not send queued data after opt-out or target change.
+                val stillAll = prefs.getBoolean("m05_forward_all", false)
                 if (!prefs.getBoolean("m05_forward_enabled", false) || peer != prefs.getString("m05_target_peer", "") ||
-                    pkg !in prefs.getStringSet("m05_allowed_apps", emptySet()).orEmpty()) return@execute
+                    (!stillAll && pkg !in prefs.getStringSet("m05_allowed_apps", emptySet()).orEmpty())) return@execute
                 if (removed && delivered[id] != peer) return@execute
                 val result = UnifyCoreBridge.nativeSendNotificationToPeer(peer, id, revision, label, title, preview, if (removed) 1 else 0)
                 if (result.startsWith("ok:")) {
@@ -86,6 +100,31 @@ class UnifyNotificationListener : NotificationListenerService() {
         val observedApps = _observedApps.asStateFlow()
         private val _lastForwardStatus = MutableStateFlow<String?>(null)
         val lastForwardStatus = _lastForwardStatus.asStateFlow()
+        private val replyActions = java.util.concurrent.ConcurrentHashMap<String, Notification.Action>()
+
+        fun isEnabled(context: Context): Boolean {
+            val flat = runCatching {
+                Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
+            }.getOrNull().orEmpty()
+            val target = ComponentName(context, UnifyNotificationListener::class.java).flattenToString()
+            return flat.split(':').any { it.equals(target, ignoreCase = true) }
+        }
+
+        fun openSettings(context: Context) {
+            val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        }
+
+        fun sendReply(context: Context, notificationId: String, replyText: String): Boolean {
+            val action = replyActions[notificationId] ?: return false
+            val inputs = action.remoteInputs ?: return false
+            val intent = Intent()
+            val bundle = Bundle()
+            for (input in inputs) bundle.putCharSequence(input.resultKey, replyText)
+            RemoteInput.addResultsToIntent(inputs, intent, bundle)
+            return runCatching { action.actionIntent.send(context, 0, intent); true }.getOrDefault(false)
+        }
 
         fun looksLikeOtp(text: String): Boolean {
             val lower = text.lowercase()

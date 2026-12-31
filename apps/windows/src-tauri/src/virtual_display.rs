@@ -319,7 +319,23 @@ pub fn vdd_adapter_registered() -> bool {
 pub fn probe_vdd_pipe() -> bool {
     #[cfg(target_os = "windows")]
     {
-        std::path::Path::new(VDD_NAMED_PIPE).exists()
+        if std::path::Path::new(VDD_NAMED_PIPE).exists() {
+            return true;
+        }
+        let pipe_w: Vec<u16> = VDD_NAMED_PIPE.encode_utf16().chain([0]).collect();
+        unsafe {
+            if win32::WaitNamedPipeW(pipe_w.as_ptr(), 150) != 0 {
+                return true;
+            }
+        }
+        // Fallback: if the pipe exists inside \\.\pipe\ listing, MttVDD is alive even if busy.
+        std::fs::read_dir(r"\\.\pipe\").is_ok_and(|entries| {
+            entries.filter_map(Result::ok).any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case("MTTVirtualDisplayPipe")
+            })
+        })
     }
     #[cfg(not(target_os = "windows"))]
     {

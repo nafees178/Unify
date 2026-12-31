@@ -120,6 +120,19 @@ class MainActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         hasActiveWindow = hasFocus
+        if (hasFocus) applyPendingClipboardIfAny()
+    }
+
+    private fun applyPendingClipboardIfAny() {
+        val prefs = getSharedPreferences("unify_prefs", Context.MODE_PRIVATE)
+        val pending = prefs.getString("pending_clipboard_text", null) ?: return
+        if (pending.isBlank()) return
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        runCatching {
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("Unify", pending))
+            prefs.edit().remove("pending_clipboard_text").apply()
+            android.widget.Toast.makeText(this, "Copied clipboard from PC", android.widget.Toast.LENGTH_SHORT).show()
+        }
     }
 
     override fun onPause() {

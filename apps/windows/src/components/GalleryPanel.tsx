@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Check,
   ChevronLeft,
@@ -50,6 +50,14 @@ export function GalleryPanel({ peers, browse, download }: Props) {
   const selectedPeer = peers.find(peer => peer.peer_id === target);
 
   const dateGroups = useMemo(() => groupByDate(page?.items ?? []), [page?.items]);
+
+  // Automatically load gallery when an online peer is selected (Phone Link UX).
+  useEffect(() => {
+    const peer = peers.find(p => p.peer_id === target);
+    if (peer?.online && !page && !busy && !error) {
+      void load(false);
+    }
+  }, [target, peers]);
 
   async function load(next = false, overrides?: { album?: string; mediaType?: string; search?: string }) {
     const peer = peers.find(p => p.peer_id === target);

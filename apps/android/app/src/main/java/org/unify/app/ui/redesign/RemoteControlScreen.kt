@@ -42,13 +42,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.unify.app.ui.theme.UnifyColors
 import org.unify.bridge.UnifyCoreBridge
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /** Concept 05 / REMOTE TOUCHPAD — live interactive trackpad, keyboard, and gamepad over PeerRuntime. */
@@ -69,6 +76,25 @@ fun RedesignedRemoteControlScreen(
     var sensitivity by remember { mutableFloatStateOf(0.65f) }
     var statusText by remember { mutableStateOf("") }
     var typedText by remember { mutableStateOf("") }
+    val haptic = LocalHapticFeedback.current
+    // Coalesce high-frequency drag deltas into a single 60 Hz TLS sender loop (eliminates lag).
+    val pendingDx = remember { AtomicInteger(0) }
+    val pendingDy = remember { AtomicInteger(0) }
+
+    LaunchedEffect(peerId, online) {
+        if (!online || peerId.isEmpty()) return@LaunchedEffect
+        while (isActive) {
+            val dx = pendingDx.getAndSet(0)
+            val dy = pendingDy.getAndSet(0)
+            if (dx != 0 || dy != 0) {
+                val res = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    UnifyCoreBridge.nativeSendPeerInput(peerId, "move", dx, dy)
+                }
+                if (res.startsWith("error:")) statusText = res.removePrefix("error:")
+            }
+            delay(16)
+        }
+    }
 
     fun send(action: String, dx: Int = 0, dy: Int = 0) {
         if (!online || peerId.isEmpty()) {
@@ -135,7 +161,10 @@ fun RedesignedRemoteControlScreen(
                                     change.consume()
                                     val dx = (dragAmount.x * scale).roundToInt()
                                     val dy = (dragAmount.y * scale).roundToInt()
-                                    if (dx != 0 || dy != 0) send("move", dx, dy)
+                                    if (dx != 0 || dy != 0) {
+                                        pendingDx.addAndGet(dx)
+                                        pendingDy.addAndGet(dy)
+                                    }
                                 }
                             },
                         contentAlignment = Alignment.Center,
@@ -227,27 +256,60 @@ fun RedesignedRemoteControlScreen(
 
                 2 -> {
                     Text(
-                        "Virtual gamepad profile (sends authenticated controller commands; requires ViGEmBus on Windows for Xbox/DS4 game input).",
+                        "Full dual-stick controller layout sending authenticated commands over PeerRuntime. Install ViGEmBus on Windows for Xbox 360 / DS4 game emulation.",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            OutlinedButton({ send("key:up") }) { Text("↑") }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedButton({ send("key:left") }) { Text("←") }
-                                OutlinedButton({ send("key:right") }) { Text("→") }
+                    // Shoulder & trigger row
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton({ haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); send("key:q") }, Modifier.weight(1f)) { Text("LT") }
+                        OutlinedButton({ haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); send("key:1") }, Modifier.weight(1f)) { Text("LB") }
+                        OutlinedButton({ haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); send("key:2") }, Modifier.weight(1f)) { Text("RB") }
+                        OutlinedButton({ haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); send("key:e") }, Modifier.weight(1f)) { Text("RT") }
+                    }
+                    // D-Pad + Face buttons
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            OutlinedButton({ haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); send("key:up") }) { Text("↑") }
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                OutlinedButton({ haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); send("key:left") }) { Text("←") }
+                                OutlinedButton({ haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); send("key:right") }) { Text("→") }
                             }
-                            OutlinedButton({ send("key:down") }) { Text("↓") }
+                            OutlinedButton({ haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); send("key:down") }) { Text("↓") }
                         }
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Button({ send("key:y") }) { Text("Y") }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Button({ send("key:x") }) { Text("X") }
-                                Button({ send("key:b") }) { Text("B") }
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Button({ haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); send("key:y") }) { Text("Y") }
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Button({ haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); send("key:x") }) { Text("X") }
+                                Button({ haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); send("key:b") }) { Text("B") }
                             }
-                            Button({ send("key:a") }) { Text("A") }
+                            Button({ haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); send("key:a") }) { Text("A") }
                         }
+                    }
+                    // Dual analog sticks with drag-to-steer & return-to-center
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        AnalogStickPad("L") { nx, ny ->
+                            val dx = (nx * 14f).roundToInt()
+                            val dy = (ny * 14f).roundToInt()
+                            if (dx != 0 || dy != 0) {
+                                pendingDx.addAndGet(dx)
+                                pendingDy.addAndGet(dy)
+                            }
+                        }
+                        AnalogStickPad("R") { nx, ny ->
+                            val dx = (nx * 22f).roundToInt()
+                            val dy = (ny * 22f).roundToInt()
+                            if (dx != 0 || dy != 0) {
+                                pendingDx.addAndGet(dx)
+                                pendingDy.addAndGet(dy)
+                            }
+                        }
+                    }
+                    // Select / Home / Start
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton({ send("key:tab") }, Modifier.weight(1f)) { Text("Select") }
+                        OutlinedButton({ send("key:esc") }, Modifier.weight(1f)) { Text("Home") }
+                        OutlinedButton({ send("key:enter") }, Modifier.weight(1f)) { Text("Start") }
                     }
                 }
             }
@@ -270,5 +332,47 @@ fun RedesignedRemoteControlScreen(
             }
             Spacer(Modifier.height(16.dp))
         }
+    }
+}
+
+@Composable
+private fun AnalogStickPad(
+    label: String,
+    onMove: (Float, Float) -> Unit,
+) {
+    var knob by remember { mutableStateOf(Offset.Zero) }
+    val radiusDp = 52.dp
+    Box(
+        modifier = Modifier
+            .size(radiusDp * 2)
+            .clip(CircleShape)
+            .background(Color(0xFF1A1F28))
+            .border(1.5.dp, Color(0xFF3A4254), CircleShape)
+            .pointerInput(label) {
+                val maxR = size.width * 0.36f
+                detectDragGestures(
+                    onDragEnd = { knob = Offset.Zero },
+                    onDragCancel = { knob = Offset.Zero },
+                ) { change, dragAmount ->
+                    change.consume()
+                    val candidate = knob + dragAmount
+                    val dist = hypot(candidate.x, candidate.y)
+                    val clamped = if (dist > maxR && dist > 0f) {
+                        Offset(candidate.x * maxR / dist, candidate.y * maxR / dist)
+                    } else {
+                        candidate
+                    }
+                    knob = clamped
+                    onMove(clamped.x / maxR, clamped.y / maxR)
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val center = Offset(size.width / 2f, size.height / 2f)
+            drawCircle(Color(0xFF818CF8).copy(alpha = 0.25f), radius = size.minDimension * 0.22f, center = center + knob)
+            drawCircle(Color(0xFFC8C9FF), radius = size.minDimension * 0.14f, center = center + knob)
+        }
+        Text(label, style = MaterialTheme.typography.labelSmall, color = Color(0xFF9CA3AF))
     }
 }

@@ -33,6 +33,7 @@ interface DisplayLayoutViewProps {
     driver_responding?: boolean;
     driver_version?: string | null;
     extended_active?: boolean;
+    virtual_monitor_available?: boolean;
     pipe_path: string;
     status: string;
     displays: RealDisplayInfo[];
@@ -113,7 +114,7 @@ export function DisplayLayoutView({
     try {
       const res = await getDisplayStatus();
       if (res) {
-        setDriverPresent(res.driver_pipe_present);
+        setDriverPresent(Boolean(res.driver_pipe_present || res.virtual_monitor_available));
         setDriverVersion(res.driver_version ?? null);
         setExtendedActive(Boolean(res.extended_active));
         const mapped = layoutDisplays(res.displays);
@@ -131,6 +132,8 @@ export function DisplayLayoutView({
 
   useEffect(() => {
     void refresh();
+    const retry = window.setTimeout(() => void refresh(), 1800);
+    return () => window.clearTimeout(retry);
   }, []);
 
   const selected = displays.find(d => d.id === selectedId) ?? displays[0];

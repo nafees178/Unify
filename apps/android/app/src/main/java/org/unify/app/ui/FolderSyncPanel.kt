@@ -87,9 +87,9 @@ fun FolderSyncPanel(peerId: String?, peerName: String?, onStatus: (String) -> Un
                 }
                 if (recipient == peerId) {
                     if (result.isSuccess) destination = selected
-                    status = if (result.isSuccess) "Receive folder authorized" else "Unable to authorize receive folder"
+                    status = if (result.isSuccess) "Receive folder authorized — ready to accept files from $peerName." else "Unable to authorize receive folder: ${result.exceptionOrNull()?.message ?: "unknown error"}"
                 }
-                onStatus(if (result.isSuccess) "Receive folder authorized" else "Unable to authorize receive folder")
+                onStatus(if (result.isSuccess) "Receive folder authorized" else "Unable to authorize receive folder: ${result.exceptionOrNull()?.message ?: "unknown error"}")
             }
         }
     }
@@ -98,7 +98,7 @@ fun FolderSyncPanel(peerId: String?, peerName: String?, onStatus: (String) -> Un
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Folder synchronization", style = MaterialTheme.typography.titleMedium)
             Text(peerName?.let { "Synchronize with $it" } ?: "Select a trusted device")
-            Text("Choose a source folder to send changes to this device, or authorize a receive folder for it. Existing files are preserved when contents differ.")
+            Text("Step 1 (on the receiving device): Choose a receive folder.\nStep 2 (on the sending device): Choose a source folder and tap Synchronize. Existing files are never overwritten when contents differ.")
             OutlinedButton(enabled = peerId != null && running == null, onClick = {
                 receiverPickerPeer = peerId
                 destinationPicker.launch(destination)

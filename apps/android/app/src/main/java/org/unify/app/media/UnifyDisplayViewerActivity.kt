@@ -149,6 +149,10 @@ class UnifyDisplayViewerActivity : Activity(), SurfaceHolder.Callback {
             try {
                 val codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
                 val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height)
+                format.setInteger(MediaFormat.KEY_PRIORITY, 0)
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                }
                 codec.configure(format, holder.surface, null, 0)
                 codec.start()
                 decoder = codec

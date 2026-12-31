@@ -126,7 +126,21 @@ object UnifyMediaControl {
             }
         }
         val (session, err) = activeController(context)
-        if (session == null) return err ?: MediaActionResult(false, "no_active_session", "No active media session.")
+        if (session == null) {
+            // Fall back to standard Android media key events when Notification Access
+            // is not yet granted or no MediaSession is exposed.
+            val keyCode = when (command) {
+                "play_pause" -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                "next" -> KeyEvent.KEYCODE_MEDIA_NEXT
+                "prev" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+                else -> return err ?: MediaActionResult(false, "no_active_session", "No active media session.")
+            }
+            return if (sendMediaKey(context, keyCode)) {
+                MediaActionResult(true, "fallback_key", "Sent media key '$command'. Enable Notification Access in Settings for full player control.")
+            } else {
+                err ?: MediaActionResult(false, "no_active_session", "No active media session.")
+            }
+        }
         val state = session.playbackState
             ?: return MediaActionResult(false, "no_playback_state", "Active player ${session.packageName} reported no playback state.")
         val controls = session.transportControls

@@ -119,6 +119,12 @@ class UnifyPeerService : Service() {
                 refreshSnapshot()
                 return START_STICKY
             }
+            ACTION_STOP_RING -> {
+                ringTimeout?.cancel()
+                UnifyAlarm.stopLocalRing(this)
+                (getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.cancel(4210)
+                return START_STICKY
+            }
             ACTION_RESUME, ACTION_START, null -> {
                 enterForeground("Starting peer runtime…")
                 startPeerEngine()
@@ -329,7 +335,11 @@ class UnifyPeerService : Service() {
                             failureReason = "Clipboard sync is paused on the Android device."
                             false
                         } else if (!MainActivity.hasActiveWindow) {
-                            failureReason = "Android restricts background clipboard writes. Open Unify on your phone and retry."
+                            val text = action.getString("text")
+                            getSharedPreferences("unify_prefs", Context.MODE_PRIVATE)
+                                .edit().putString("pending_clipboard_text", text).apply()
+                            postPendingClipboardNotification(text)
+                            failureReason = "Saved to Android notification shade (Android restricts silent background clipboard writes). Tap the notification to copy."
                             false
                         } else {
                             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
@@ -343,15 +353,19 @@ class UnifyPeerService : Service() {
                     "ring" -> {
                         ringTimeout?.cancel()
                         val seconds = action.getInt("duration_seconds")
+                        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                         if (seconds == 0) {
                             UnifyAlarm.stopLocalRing(this@UnifyPeerService)
+                            nm?.cancel(4210)
                             true
                         } else {
                             val started = UnifyAlarm.startLocalRing(this@UnifyPeerService, action.getBoolean("vibrate"))
                             if (started) {
+                                postRingingNotification()
                                 ringTimeout = serviceScope.launch(Dispatchers.Main) {
                                     delay(seconds * 1000L)
                                     UnifyAlarm.stopLocalRing(this@UnifyPeerService)
+                                    nm?.cancel(4210)
                                 }
                             } else {
                                 failureReason = "Android could not start the ring alert."
@@ -360,8 +374,13 @@ class UnifyPeerService : Service() {
                         }
                     }
                     "input" -> {
-                        failureReason = "Android restricts system-wide touch/keyboard injection without an approved OS Accessibility or Bluetooth HID role. Use View-only mirroring or pair a hardware/HID input device."
-                        false
+                        val (ok, msg) = org.unify.app.input.UnifyAccessibilityService.execute(
+                            action.getString("action"),
+                            action.optInt("dx", 0),
+                            action.optInt("dy", 0),
+                        )
+                        if (!ok) failureReason = msg
+                        ok
                     }
                     else -> {
                         failureReason = "Unsupported action on Android."
@@ -518,6 +537,50 @@ class UnifyPeerService : Service() {
         notifiedHandoffs = active
     }
 
+    private fun postRingingNotification() {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (!manager.areNotificationsEnabled()) return
+        val stopIntent = PendingIntent.getService(
+            this, 4210, Intent(this, UnifyPeerService::class.java).setAction(ACTION_STOP_RING),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val openIntent = PendingIntent.getActivity(
+            this, 4212, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        manager.notify(
+            4210,
+            Notification.Builder(this, "unify_handoff")
+                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                .setContentTitle("Find Device ringing")
+                .setContentText("Tap Stop ringing to silence this device")
+                .setContentIntent(openIntent)
+                .addAction(Notification.Action.Builder(null, "Stop ringing", stopIntent).build())
+                .setOngoing(true)
+                .build(),
+        )
+    }
+
+    private fun postPendingClipboardNotification(text: String) {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (!manager.areNotificationsEnabled()) return
+        val openIntent = PendingIntent.getActivity(
+            this, 4211,
+            Intent(this, MainActivity::class.java).putExtra("apply_pending_clipboard", true),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        manager.notify(
+            4211,
+            Notification.Builder(this, "unify_handoff")
+                .setSmallIcon(android.R.drawable.ic_menu_edit)
+                .setContentTitle("Clipboard from PC")
+                .setContentText("Tap to copy: ${text.take(60)}")
+                .setContentIntent(openIntent)
+                .setAutoCancel(true)
+                .build(),
+        )
+    }
+
     @Synchronized
     private fun updateForwardedNotification(snapshot: JSONObject) {
         val entries = snapshot.optJSONArray("forwarded_notifications") ?: return
@@ -531,11 +594,19 @@ class UnifyPeerService : Service() {
             return
         }
         if (ids == notifiedForwarded || !manager.areNotificationsEnabled()) return
+        val latest = entries.optJSONObject(0)
+        val nTitle = latest?.let {
+            val app = it.optString("app_label")
+            val t = it.optString("title")
+            if (t.isNotBlank()) "$app — $t" else app.ifBlank { "Forwarded notification" }
+        } ?: "Forwarded notification"
+        val nBody = latest?.optString("preview")?.ifBlank { "Open Unify to review ${ids.size} notification(s)" }
+            ?: "Open Unify to review ${ids.size} notification(s)"
         val open = PendingIntent.getActivity(this, 4203, Intent(this, MainActivity::class.java).putExtra("show_notifications", true), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val notification = Notification.Builder(this, "unify_forwarded")
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("Forwarded notifications")
-            .setContentText("Open Unify Settings to review " + ids.size + " notification(s)")
+            .setContentTitle(nTitle)
+            .setContentText(nBody)
             .setContentIntent(open).setAutoCancel(true).build()
         manager.notify(4203, notification)
         notifiedForwarded = ids
@@ -645,6 +716,7 @@ class UnifyPeerService : Service() {
         const val ACTION_STOP = "org.unify.app.action.STOP_PEER"
         const val ACTION_RESTART_DISCOVERY = "org.unify.app.action.RESTART_DISCOVERY"
         const val ACTION_DECLINE_MEDIA = "org.unify.app.action.DECLINE_MEDIA"
+        const val ACTION_STOP_RING = "org.unify.app.action.STOP_RING"
 
         fun restartDiscovery(context: Context) {
             try {
