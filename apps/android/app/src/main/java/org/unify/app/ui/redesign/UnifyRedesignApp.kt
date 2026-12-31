@@ -113,6 +113,8 @@ fun UnifyRedesignApp(
     openMediaKind: String? = null,
     openMediaAutoAccept: Boolean = false,
     onClearOpenMedia: () -> Unit = {},
+    sharedUris: List<Uri> = emptyList(),
+    onClearSharedUris: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("unify_prefs", Context.MODE_PRIVATE) }
@@ -135,7 +137,16 @@ fun UnifyRedesignApp(
             )
         }
         var subRoute by remember {
-            mutableStateOf<SubRoute>(if (initialSharedText != null) SubRoute.Clipboard(null) else SubRoute.None)
+            mutableStateOf<SubRoute>(
+                when {
+                    sharedUris.isNotEmpty() -> SubRoute.Files(null)
+                    initialSharedText != null -> SubRoute.Clipboard(null)
+                    else -> SubRoute.None
+                },
+            )
+        }
+        LaunchedEffect(sharedUris) {
+            if (sharedUris.isNotEmpty()) subRoute = SubRoute.Files(null)
         }
         var statusMessage by remember { mutableStateOf<String?>(null) }
         var pairingStatus by remember { mutableStateOf<String?>(null) }
@@ -863,6 +874,53 @@ fun UnifyRedesignApp(
 
                         is SubRoute.Files -> SubPageShell("Send files", { subRoute = SubRoute.None }) {
                             val target = trustedPeers.firstOrNull { it.optString("peer_id") == r.peerId } ?: firstOnlinePc
+                            if (sharedUris.isNotEmpty()) {
+                                UnifySurfaceCard {
+                                    Text("Ready to share ${sharedUris.size} item(s)", style = MaterialTheme.typography.titleMedium)
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        if (target != null) "Tap Send to transfer to ${target.optString("name")}." else "Connect a paired device first.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            enabled = target != null,
+                                            onClick = {
+                                                val pid = target!!.optString("peer_id")
+                                                val batch = sharedUris.toList()
+                                                onClearSharedUris()
+                                                scope.launch(Dispatchers.IO) {
+                                                    var sent = 0
+                                                    val errors = mutableListOf<String>()
+                                                    for (uri in batch) {
+                                                        val out = runCatching {
+                                                            val name = context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                                                                if (c.moveToFirst()) c.getString(0) else null
+                                                            }?.takeIf { it.isNotBlank() } ?: "shared-${System.currentTimeMillis()}"
+                                                            val staged = java.io.File(context.cacheDir, "share-${System.nanoTime()}-$name")
+                                                            UnifyDocuments.stageDocument(context.contentResolver, uri, staged)
+                                                            val res = UnifyCoreBridge.nativeSendFileToPeer(pid, staged.absolutePath, name)
+                                                            staged.delete()
+                                                            if (res.startsWith("error:")) errors += "$name: ${res.removePrefix("error:")}" else sent++
+                                                        }
+                                                        out.exceptionOrNull()?.let { errors += (it.message ?: it.javaClass.simpleName) }
+                                                    }
+                                                    val summary = when {
+                                                        errors.isEmpty() -> "Sent $sent shared file(s)."
+                                                        sent == 0 -> "Share failed: ${errors.first()}"
+                                                        else -> "Sent $sent file(s); ${errors.size} failed (${errors.first()})."
+                                                    }
+                                                    withContext(Dispatchers.Main) { notify(summary) }
+                                                }
+                                            },
+                                        ) { Text("Send now") }
+                                        OutlinedButton(onClick = onClearSharedUris) { Text("Cancel") }
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                            }
                             UnifySurfaceCard {
                                 Text("Target: ${target?.optString("name") ?: "No online device"}", style = MaterialTheme.typography.titleMedium)
                                 Spacer(Modifier.height(10.dp))

@@ -130,6 +130,33 @@ class MainActivity : ComponentActivity() {
     private var pendingMediaSessionId = mutableStateOf<String?>(null)
     private var pendingMediaKind = mutableStateOf<String?>(null)
     private var pendingMediaAutoAccept = mutableStateOf(false)
+    private var pendingSharedUris = mutableStateOf<List<Uri>>(emptyList())
+
+    private fun extractSharedUris(intent: Intent?): List<Uri> {
+        if (intent == null) return emptyList()
+        return when (intent.action) {
+            Intent.ACTION_SEND -> {
+                if (intent.type == "text/plain") return emptyList()
+                val uri = if (Build.VERSION.SDK_INT >= 33) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                listOfNotNull(uri)
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val list = if (Build.VERSION.SDK_INT >= 33) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+                }
+                list?.filterNotNull().orEmpty()
+            }
+            else -> emptyList()
+        }
+    }
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
@@ -138,6 +165,10 @@ class MainActivity : ComponentActivity() {
             pendingMediaSessionId.value = sid
             pendingMediaKind.value = intent.getStringExtra("open_media_kind")
             pendingMediaAutoAccept.value = intent.getBooleanExtra("open_media_auto_accept", false)
+        }
+        val uris = extractSharedUris(intent)
+        if (uris.isNotEmpty()) {
+            pendingSharedUris.value = uris
         }
     }
 
@@ -168,6 +199,8 @@ class MainActivity : ComponentActivity() {
                     pendingMediaKind.value = null
                     pendingMediaAutoAccept.value = false
                 },
+                sharedUris = pendingSharedUris.value,
+                onClearSharedUris = { pendingSharedUris.value = emptyList() },
             )
         }
     }
