@@ -280,33 +280,44 @@ class UnifyPeerService : Service() {
             UnifyCoreBridge.nativeCompleteActionValue(requestId, value)
             return
         }
+        var failureReason = ""
         val success = try {
             withContext(Dispatchers.Main) {
                 if (request.getLong("expires_at_ms") <= System.currentTimeMillis()) {
+                    failureReason = "Request expired before it could run."
                     false
                 } else when (action.getString("kind")) {
                     "gallery_download" -> {
                         val peer = request.getString("from_peer")
                         val item = action.getString("item_id")
                         val download = action.getString("download_id")
-                        UnifyGallery.originalUri(peer, item) != null && galleryQueue.trySend(GalleryJob(peer, item, download)).isSuccess
+                        val ok = UnifyGallery.originalUri(peer, item) != null && galleryQueue.trySend(GalleryJob(peer, item, download)).isSuccess
+                        if (!ok) failureReason = "Selected media item is no longer shared or queue is full."
+                        ok
                     }
                     "media" -> {
                         val result = org.unify.app.media.UnifyMediaControl.executeRemoteDetailed(this@UnifyPeerService, action.getString("command"))
                         if (!result.ok) {
+                            failureReason = result.message
                             android.util.Log.w("UnifyMedia", "Remote media '${action.optString("command")}' failed [${result.code}]: ${result.message}")
                         }
                         result.ok
                     }
                     "clipboard" -> {
                         val privateMode = getSharedPreferences("unify_prefs", Context.MODE_PRIVATE).getBoolean("private_clipboard", false)
-                        if (privateMode || !MainActivity.hasActiveWindow) {
+                        if (privateMode) {
+                            failureReason = "Clipboard sync is paused on the Android device."
+                            false
+                        } else if (!MainActivity.hasActiveWindow) {
+                            failureReason = "Android restricts background clipboard writes. Open Unify on your phone and retry."
                             false
                         } else {
                             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
                             val text = action.getString("text")
                             clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Unify", text))
-                            clipboard?.primaryClip?.getItemAt(0)?.text?.toString() == text
+                            val applied = clipboard?.primaryClip?.getItemAt(0)?.text?.toString() == text
+                            if (!applied) failureReason = "Android clipboard did not confirm the copied text."
+                            applied
                         }
                     }
                     "ring" -> {
@@ -322,18 +333,24 @@ class UnifyPeerService : Service() {
                                     delay(seconds * 1000L)
                                     UnifyAlarm.stopLocalRing(this@UnifyPeerService)
                                 }
+                            } else {
+                                failureReason = "Android could not start the ring alert."
                             }
                             started
                         }
                     }
-                    else -> false
+                    else -> {
+                        failureReason = "Unsupported action on Android."
+                        false
+                    }
                 }
             }
         } catch (e: Exception) {
             Log.w(TAG, "Native action failed", e)
+            failureReason = e.message?.take(180) ?: "Native execution error."
             false
         }
-        UnifyCoreBridge.nativeCompleteAction(requestId, if (success) 1 else 0)
+        UnifyCoreBridge.nativeCompleteActionWithReason(requestId, if (success) 1 else 0, failureReason)
     }
 
     private fun sendGalleryOriginal(job: GalleryJob) {

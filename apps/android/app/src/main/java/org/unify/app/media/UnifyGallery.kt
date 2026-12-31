@@ -1,15 +1,19 @@
 package org.unify.app.media
 
 import android.content.ContentResolver
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.net.Uri
 import android.graphics.Bitmap
 import android.os.Build
 import android.provider.OpenableColumns
 import android.util.Base64
 import android.util.Size
+import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -125,6 +129,121 @@ object UnifyGallery {
     }
 
     /** Builds metadata only from the explicit document-picker selection. */
+    fun hasMediaStorePermission(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= 33) {
+            val images = ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
+            val videos = ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
+            val partial = Build.VERSION.SDK_INT >= 34 &&
+                ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED
+            images || videos || partial
+        } else {
+            ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    /** Lists real accessible album buckets from Android MediaStore. */
+    fun listDeviceAlbums(context: Context): List<Pair<String, Int>> {
+        if (!hasMediaStorePermission(context)) return emptyList()
+        val counts = linkedMapOf<String, Int>()
+        val resolver = context.contentResolver
+        val collections = listOf(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+        )
+        val projection = arrayOf(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+        for (collection in collections) {
+            runCatching {
+                resolver.query(collection, projection, null, null, null)?.use { cursor ->
+                    val col = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+                    while (cursor.moveToNext()) {
+                        val bucket = (if (col >= 0) cursor.getString(col) else null)?.trim().orEmpty()
+                        val albumName = if (bucket.isNotEmpty()) bucket else "Other"
+                        counts[albumName] = (counts[albumName] ?: 0) + 1
+                    }
+                }
+            }
+        }
+        return counts.entries.sortedByDescending { it.value }.map { it.key to it.value }
+    }
+
+    /**
+     * Shares either the entire accessible MediaStore photo/video library
+     * (`selectedAlbums == null`) or specific named albums with an authorized peer.
+     */
+    @Synchronized
+    fun shareMediaStore(context: Context, peerId: String, selectedAlbums: Set<String>? = null): String {
+        require(hasMediaStorePermission(context)) { "Grant photo and video access first" }
+        val resolver = context.contentResolver
+        val items = JSONArray()
+        val sources = mutableMapOf<String, Uri>()
+        val ns = namespace(context, peerId)
+        val collections = listOf(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI to "image/",
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI to "video/",
+        )
+        val projection = arrayOf(
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.MIME_TYPE,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.DATE_ADDED,
+            MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
+        )
+        val sortOrder = "${MediaStore.MediaColumns.DATE_ADDED} DESC"
+        outer@ for ((collection, fallbackMimePrefix) in collections) {
+            runCatching {
+                resolver.query(collection, projection, null, null, sortOrder)?.use { cursor ->
+                    val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                    val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                    val mimeCol = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+                    val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                    val dateCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED)
+                    val bucketCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+                    while (cursor.moveToNext()) {
+                        if (sources.size >= 500) break
+                        val bucket = (if (bucketCol >= 0) cursor.getString(bucketCol) else null)?.trim().orEmpty()
+                        val albumName = if (bucket.isNotEmpty()) bucket else "Other"
+                        if (selectedAlbums != null && albumName !in selectedAlbums) continue
+                        val mediaId = cursor.getLong(idCol)
+                        val contentUri = ContentUris.withAppendedId(collection, mediaId)
+                        val mime = (if (mimeCol >= 0) cursor.getString(mimeCol) else null) ?: "${fallbackMimePrefix}jpeg"
+                        val name = (if (nameCol >= 0) cursor.getString(nameCol) else null) ?: "Media $mediaId"
+                        val size = if (sizeCol >= 0 && !cursor.isNull(sizeCol)) cursor.getLong(sizeCol).coerceAtLeast(0) else 0L
+                        val addedMs = if (dateCol >= 0 && !cursor.isNull(dateCol)) cursor.getLong(dateCol) * 1000L else 0L
+                        val thumb = if (Build.VERSION.SDK_INT >= 29) runCatching {
+                            val bitmap = resolver.loadThumbnail(contentUri, Size(144, 144), null)
+                            try {
+                                val bytes = ByteArrayOutputStream()
+                                bitmap.compress(Bitmap.CompressFormat.JPEG, 58, bytes)
+                                Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP).takeIf { it.length <= 16_384 }.orEmpty()
+                            } finally { bitmap.recycle() }
+                        }.getOrDefault("") else ""
+                        val itemId = UUID.nameUUIDFromBytes("$ns:$contentUri".toByteArray(Charsets.UTF_8)).toString()
+                        sources[itemId] = contentUri
+                        items.put(JSONObject().apply {
+                            put("item_id", itemId)
+                            put("display_name", name.take(60))
+                            put("album", albumName.take(60))
+                            put("mime_type", mime)
+                            put("size_bytes", size)
+                            put("added_at_ms", addedMs)
+                            put("thumbnail_jpeg_base64", thumb)
+                        })
+                    }
+                }
+            }
+            if (sources.size >= 500) break@outer
+        }
+        require(sources.isNotEmpty()) { "No accessible photos or videos matched this selection" }
+        val grant = UnifyCoreBridge.nativeSetNativePermission(peerId, "gallery", 1)
+        check(!grant.startsWith("error:")) { grant }
+        val result = UnifyCoreBridge.nativeSetSharedGallery(peerId, items.toString())
+        check(!result.startsWith("error:")) { result }
+        replaceSharedSources(peerId, sources)
+        val scopeLabel = if (selectedAlbums == null) "entire library" else "${selectedAlbums.size} album(s)"
+        return "Shared ${items.length()} items from $scopeLabel"
+    }
+
     private fun selectedCatalog(resolver: ContentResolver, uris: List<Uri>, namespace: String): SelectedCatalog {
         require(uris.size <= 500) { "Select up to 500 photos or videos" }
         val items = JSONArray()

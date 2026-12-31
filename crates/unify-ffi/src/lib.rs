@@ -752,6 +752,25 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeCompleteAction(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeCompleteActionWithReason(
+    mut env: JNIEnv, _class: JClass, request_id: JString, success: jint, reason: JString,
+) {
+    if let (Ok(rt), Ok(id)) = (active_peer_rt(), jstr(&mut env, request_id)) {
+        let msg = jstr(&mut env, reason).unwrap_or_default();
+        let trimmed = msg.trim();
+        let sanitized: String = trimmed.chars().take(240).collect();
+        let result = if success != 0 {
+            Ok(())
+        } else {
+            Err(unify_types::UnifyError::OsRestricted(
+                if sanitized.is_empty() { "native action failed".into() } else { sanitized },
+            ))
+        };
+        rt.complete_native_action(&id, result);
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSetClipboardPaused(
     mut env: JNIEnv, _class: JClass, paused: jint,
  ) -> jstring {

@@ -1,9 +1,12 @@
 package org.unify.app.ui
 
+import android.Manifest
 import android.graphics.BitmapFactory
+import android.os.Build
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -12,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
@@ -81,15 +85,114 @@ fun RemoteGalleryPanel(peerId: String?, peerName: String?, onStatus: (String) ->
         }
     }
 
-    Card(modifier = Modifier.fillMaxWidth()) {
+    var deviceAlbums by remember(peerId) { mutableStateOf<List<Pair<String, Int>>>(emptyList()) }
+    var chosenAlbums by remember(peerId) { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingMediaAction by remember { mutableStateOf<String?>(null) }
+
+    fun shareLibrary(albumsToShare: Set<String>?) {
+        val recipient = peerId ?: return
+        busy = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { UnifyGallery.shareMediaStore(context, recipient, albumsToShare) }
+                    .getOrElse { "error:${it.message ?: "Unable to read media library"}" }
+            }
+            message = result
+            onStatus(result)
+            busy = false
+        }
+    }
+
+    val mediaPermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        val action = pendingMediaAction
+        pendingMediaAction = null
+        if (!UnifyGallery.hasMediaStorePermission(context)) {
+            message = "Photo & video access was not granted."
+            onStatus(message)
+            return@rememberLauncherForActivityResult
+        }
+        when (action) {
+            "all" -> shareLibrary(null)
+            "albums" -> scope.launch {
+                deviceAlbums = withContext(Dispatchers.IO) { UnifyGallery.listDeviceAlbums(context) }
+                if (deviceAlbums.isEmpty()) message = "No accessible albums found."
+            }
+        }
+    }
+
+    fun ensurePermissionThen(action: String, onReady: () -> Unit) {
+        if (UnifyGallery.hasMediaStorePermission(context)) {
+            onReady()
+        } else {
+            pendingMediaAction = action
+            val req = if (Build.VERSION.SDK_INT >= 33) {
+                arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
+            } else {
+                arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+            }
+            mediaPermissions.launch(req)
+        }
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Gallery", style = MaterialTheme.typography.titleMedium)
-            Text(peerName?.let { "Selected device: $it" } ?: "Select a trusted device above")
-            Text("Only the photos and videos you select are shared with this device. Unify remembers your selection until you stop sharing or revoke access.")
+            Text(
+                peerName?.let { "Selected device: $it" } ?: "Select a trusted device above",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                "Choose whether to share your entire accessible photo & video library, specific albums, or individual items.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Button(enabled = peerId != null && !busy, onClick = {
-                pickerPeer = peerId
-                picker.launch(arrayOf("image/*", "video/*"))
-            }) { Text("Select media to share") }
+                ensurePermissionThen("all") { shareLibrary(null) }
+            }, modifier = Modifier.fillMaxWidth()) { Text("Share entire accessible library") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(enabled = peerId != null && !busy, onClick = {
+                    ensurePermissionThen("albums") {
+                        scope.launch {
+                            deviceAlbums = withContext(Dispatchers.IO) { UnifyGallery.listDeviceAlbums(context) }
+                            if (deviceAlbums.isEmpty()) message = "No accessible albums found."
+                        }
+                    }
+                }, modifier = Modifier.weight(1f)) { Text("Pick albums") }
+                OutlinedButton(enabled = peerId != null && !busy, onClick = {
+                    pickerPeer = peerId
+                    picker.launch(arrayOf("image/*", "video/*"))
+                }, modifier = Modifier.weight(1f)) { Text("Select items") }
+            }
+            if (deviceAlbums.isNotEmpty()) {
+                Text("Select albums to share:", style = MaterialTheme.typography.labelMedium)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    deviceAlbums.take(12).chunked(2).forEach { pair ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            pair.forEach { (bucket, count) ->
+                                FilterChip(
+                                    selected = bucket in chosenAlbums,
+                                    enabled = !busy,
+                                    onClick = {
+                                        chosenAlbums = if (bucket in chosenAlbums) chosenAlbums - bucket else chosenAlbums + bucket
+                                    },
+                                    label = { Text("$bucket ($count)", maxLines = 1) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+                Button(
+                    enabled = peerId != null && !busy && chosenAlbums.isNotEmpty(),
+                    onClick = { shareLibrary(chosenAlbums) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Share ${chosenAlbums.size} selected album(s)") }
+            }
             OutlinedButton(enabled = peerId != null && !busy, onClick = {
                 val id = peerId ?: return@OutlinedButton
                 scope.launch {
