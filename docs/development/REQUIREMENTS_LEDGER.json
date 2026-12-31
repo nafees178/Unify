@@ -1,619 +1,619 @@
-{
-  "scope": "24 modules, as defined by the tracked Master Implementation Plan and resumed functional brief. Original product specification is not tracked as a standalone file; ledger is granular remaining-work register, not a completed original spec audit.",
-  "modules": [
-    {
-      "id": "M01",
-      "name": "File sharing",
-      "maturity": "L5",
-      "implemented_scope": "Authenticated bounded chunk staging, final SHA-256 verification, keep-both, history, native pickers and received-file actions",
-      "source": "crates/unify-transfer/src/staging.rs; crates/unify-core/src/peer_runtime.rs; MainActivity.kt; App.tsx",
-      "test_evidence": "Ecosystem test; bidirectional emulator small file; 2 MiB sync payload",
-      "hardware_verification": "pending",
-      "outstanding": [
-        {
-          "id": "M01-R01",
-          "description": "Manual accept/reject",
-          "status": "open"
-        },
-        {
-          "id": "M01-R02",
-          "description": "persistent byte-offset resume",
-          "status": "open"
-        },
-        {
-          "id": "M01-R03",
-          "description": "interrupted recovery",
-          "status": "open"
-        },
-        {
-          "id": "M01-R04",
-          "description": "cancel/retry",
-          "status": "open"
-        },
-        {
-          "id": "M01-R05",
-          "description": "directory and multi-recipient transfer",
-          "status": "open"
-        },
-        {
-          "id": "M01-R06",
-          "description": "drag/drop",
-          "status": "open"
-        },
-        {
-          "id": "M01-R07",
-          "description": "receive location",
-          "status": "open"
-        },
-        {
-          "id": "M01-R08",
-          "description": "speed/ETA",
-          "status": "open"
-        },
-        {
-          "id": "M01-R09",
-          "description": "bandwidth caps",
-          "status": "open"
-        },
-        {
-          "id": "M01-R10",
-          "description": "large-file/concurrent tests",
-          "status": "open"
-        },
-        {
-          "id": "M01-R11",
-          "description": "native share and notification refinement",
-          "status": "open"
-        }
-      ]
-    },
-    {
-      "id": "M02",
-      "name": "Extended display",
-      "maturity": "L4",
-      "implemented_scope": "VDD 26.12.3 installed (Secure Boot + HVCI ON), UTF-16LE pipe adapter, exact QueryDisplayConfig topology snapshot/restore, live RTX 4060 h264_nvenc capture/decode, fullscreen Android MediaCodec viewer with touch/stylus return",
-      "source": "virtual_display.rs; display_capture.rs; system_components.rs; DisplayLayoutView.tsx; UnifyDisplayViewerActivity.kt; media.rs",
-      "test_evidence": "VDD GETSETTINGS UTF-16LE ok; \\\\.\\DISPLAY27 1920x1080 extended; h264_nvenc 91,252 B decode exit 0; topology restored; 30s zero-subprocess trace",
-      "hardware_verification": "pending",
-      "outstanding": [
-        {
-          "id": "M02-R01",
-          "description": "Functional virtual monitor lifecycle",
-          "status": "open"
-        },
-        {
-          "id": "M02-R02",
-          "description": "display modes, orientation, refresh, frame acquisition/encoding",
-          "status": "open"
-        },
-        {
-          "id": "M02-R03",
-          "description": "receiver rendering and touch/pen",
-          "status": "open"
-        },
-        {
-          "id": "M02-R04",
-          "description": "WDK build",
-          "status": "open"
-        },
-        {
-          "id": "M02-R05",
-          "description": "driver package",
-          "status": "open"
-        },
-        {
-          "id": "M02-R06",
-          "description": "signing, certification, hardware test",
-          "status": "open"
-        }
-      ]
-    },
-    {
-      "id": "M03",
-      "name": "Universal clipboard",
-      "maturity": "L4",
-      "implemented_scope": "Targeted native Windows/Android foreground text, app-level Win32 GetClipboardSequenceNumber() auto-sync across views/minimization, OTP filter, per-peer grant, Private Pause",
-      "source": "crates/unify-core/src/peer_runtime.rs; App.tsx; ClipboardView.tsx; UnifyRedesignApp.kt",
-      "test_evidence": "Core permission/pause tests, emulator foreground copy, Win32 build",
-      "hardware_verification": "pending",
-      "outstanding": [
-        {
-          "id": "M03-R01",
-          "description": "Android actionable background queue",
-          "status": "open"
-        },
-        {
-          "id": "M03-R02",
-          "description": "Windows automatic monitoring",
-          "status": "open"
-        },
-        {
-          "id": "M03-R03",
-          "description": "direction, history, image/RTF support, loop suppression and independent app paste tests",
-          "status": "open"
-        }
-      ]
-    },
-    {
-      "id": "M04",
-      "name": "Universal input and layout",
-      "maturity": "L4",
-      "implemented_scope": "Geometry, adjacency, persisted layout editor, and authenticated PeerRuntime NativeAction::Input lease integration",
-      "source": "crates/unify-input-session/src/lib.rs; peer_runtime.rs; remote_input.rs; DisplayLayoutView.tsx",
-      "test_evidence": "Input lease unit test passed; math/lease contracts",
-      "hardware_verification": "pending",
-      "outstanding": [
-        {
-          "id": "M04-R01",
-          "description": "PeerRuntime input integration",
-          "status": "open"
-        },
-        {
-          "id": "M04-R02",
-          "description": "interactive layout",
-          "status": "open"
-        },
-        {
-          "id": "M04-R03",
-          "description": "pointer/keyboard handoff",
-          "status": "open"
-        },
-        {
-          "id": "M04-R04",
-          "description": "lock/disconnect/emergency stop enforcement and OS-supported platform limits",
-          "status": "open"
-        }
-      ]
-    },
-    {
-      "id": "M05",
-      "name": "Notifications",
-      "maturity": "L4",
-      "implemented_scope": "Authenticated opt-in forwarding, allowlist, update/dismissal records, filtering and in-app list",
-      "source": "UnifyNotificationListener.kt; UnifyPeerService.kt; crates/unify-core/src/peer_runtime.rs",
-      "test_evidence": "Emulator notification forwarding, allowlist and dismissal evidence",
-      "hardware_verification": "pending",
-      "outstanding": [
-        {
-          "id": "M05-R01",
-          "description": "Native Windows installer identity/toasts",
-          "status": "open"
-        },
-        {
-          "id": "M05-R02",
-          "description": "RemoteInput replies",
-          "status": "open"
-        },
-        {
-          "id": "M05-R03",
-          "description": "grouping/history/retention refinement",
-          "status": "open"
-        },
-        {
-          "id": "M05-R04",
-          "description": "physical notification verification",
-          "status": "open"
-        }
-      ]
-    },
-    {
-      "id": "M06",
-      "name": "Communications",
-      "maturity": "L4",
-      "implemented_scope": "Live contact query with Android READ_CONTACTS and per-peer grant; paged search; explicit dial/composer pending offer and Android notification; Windows/Android UI",
-      "source": "UnifyComms.kt; CommunicationsPanel.kt; apps/windows/src/components/CommunicationsPanel.tsx; crates/unify-core/src/peer_runtime.rs",
-      "test_evidence": "Core contact query, one-shot offer, denied grant/revocation tests; native UI builds and earlier APK launch",
-      "hardware_verification": "pending",
-      "outstanding": [
-        {
-          "id": "M06-R01",
-          "description": "Native contact-provider and dial/composer acceptance",
-          "status": "open"
-        },
-        {
-          "id": "M06-R02",
-          "description": "durable encrypted cache/sync/removal",
-          "status": "open"
-        },
-        {
-          "id": "M06-R03",
-          "description": "supported incoming call alerts and replies",
-          "status": "open"
-        },
-        {
-          "id": "M06-R04",
-          "description": "permitted history",
-          "status": "open"
-        },
-        {
-          "id": "M06-R05",
-          "description": "HFP cellular audio and role/API restrictions investigation",
-          "status": "open"
-        }
-      ]
-    },
-    {
-      "id": "M07",
-      "name": "Gallery",
-      "maturity": "L4",
-      "implemented_scope": "Authorized remote thumbnail catalog, filter/page search, one-shot original download, cross-page selection and persisted peer document grants with restart/revocation checks",
-      "source": "UnifyGallery.kt; RemoteGalleryPanel.kt; GalleryPanel.tsx; crates/unify-core/src/peer_runtime.rs",
-      "test_evidence": "Emulator original/catalog both directions in earlier builds; latest durable selection build only",
-      "hardware_verification": "pending",
-      "outstanding": [
-        {
-          "id": "M07-R01",
-          "description": "Multiple named albums with provider permission",
-          "status": "open"
-        },
-        {
-          "id": "M07-R02",
-          "description": "date organization",
-          "status": "open"
-        },
-        {
-          "id": "M07-R03",
-          "description": "video thumbnails",
-          "status": "open"
-        },
-        {
-          "id": "M07-R04",
-          "description": "full-quality preview/video",
-          "status": "open"
-        },
-        {
-          "id": "M07-R05",
-          "description": "durable cache",
-          "status": "open"
-        },
-        {
-          "id": "M07-R06",
-          "description": "incremental/scheduled backup destination, dedup/history/pause/retry/offline/metered",
-          "status": "open"
-        },
-        {
-          "id": "M07-R07",
-          "description": "actual restart selection test",
-          "status": "open"
-        }
-      ]
-    },
-    {
-      "id": "M08",
-      "name": "Screen mirroring",
-      "maturity": "L4",
-      "implemented_scope": "MediaProjection, foreground consent/service, MediaCodec AVC, authenticated stream, WebCodecs canvas, quality settings, Stop, fullscreen, congestion downshift",
-      "source": "UnifyScreenCaptureService.kt; ScreenMirrorPanel.tsx; crates/unify-core/src/peer_runtime/media.rs",
-      "test_evidence": "20 encoded synthetic H.264 access units transferred and decoded; native compilation; actual projection/render not verified",
-      "hardware_verification": "pending",
-      "outstanding": [
-        {
-          "id": "M08-R01",
-          "description": "Actual packaged Android capture and Windows rendering",
-          "status": "open"
-        },
-        {
-          "id": "M08-R02",
-          "description": "dynamic orientation/resize, adaptive quality tuning, latency/jitter and resource metrics, Android viewer",
-          "status": "open"
-        },
-        {
-          "id": "M08-R03",
-          "description": "protected-content test",
-          "status": "open"
-        }
-      ]
-    },
-    {
-      "id": "M09",
-      "name": "Folder sync",
-      "maturity": "L5",
-      "implemented_scope": "Non-destructive authenticated compare/copy, Windows folder plus Android SAF destination, persisted selected source/destination, deterministic conflicts, progress",
-      "source": "crates/unify-sync/src/lib.rs; crates/unify-core/src/peer_runtime.rs; UnifySyncDestination.kt; FolderSyncPanel.kt; RemoteSyncPanel.tsx",
-      "test_evidence": "2,097,183-byte Android SAF native provider test copied/unchanged/conflict/revoke; core tests",
-      "hardware_verification": "pending",
-      "outstanding": [
-        {
-          "id": "M09-R01",
-          "description": "Persistent full jobs/manifests",
-          "status": "open"
-        },
-        {
-          "id": "M09-R02",
-          "description": "automatic schedules and watchers",
-          "status": "open"
-        },
-        {
-          "id": "M09-R03",
-          "description": "offline reconciliation",
-          "status": "open"
-        },
-        {
-          "id": "M09-R04",
-          "description": "causal bidirectional edits/deletion policies",
-          "status": "open"
-        },
-        {
-          "id": "M09-R05",
-          "description": "history/restore, exclusions, metered and bandwidth limits, interruption/retry",
-          "status": "open"
-        },
-        {
-          "id": "M09-R06",
-          "description": "actual packaged Windows UI and Android-to-Android hardware",
-          "status": "open"
-        }
-      ]
-    },
-    {
-      "id": "M10",
-      "name": "Continuity camera",
-      "maturity": "L3",
-      "implemented_scope": "android_camera session type, Camera2->MediaCodec H.264 FGS, Android Camera screen, Windows live H.264 viewer, SetupAPI detection in System Components",
-      "source": "media.rs; UnifyCameraStreamService.kt; ScreenMirrorPanel.tsx; system_components.rs",
-      "test_evidence": "Native compilation and SetupAPI check; Media Foundation COM webcam pending",
-      "hardware_verification": "pending",
-      "outstanding": [
-        {
-          "id": "M10-R01",
-          "description": "CameraX/Camera2 capture and selection/resolution/FPS/focus/exposure",
-          "status": "open"
-        },
-        {
-          "id": "M10-R02",
-          "description": "preview, virtual camera media source/registration, reference application and hardware tests",
-          "status": "open"
-        }
-      ]
-    },
-    {
-      "id": "M11",
-      "name": "Wireless microphone",
-      "maturity": "L4",
-      "implemented_scope": "Explicit Android RECORD_AUDIO permission/foreground microphone capture, PCM mono transport, Windows in-app audio receiver and gain/mute",
-      "source": "UnifyAudioSessionService.kt; UnifyMicCapture.kt; AudioStreamingPanel.tsx; crates/unify-core/src/peer_runtime/media.rs",
-      "test_evidence": "Source and UI compilation; authenticated PCM transport regression passed; real mic playback unverified",
-      "hardware_verification": "pending",
-      "outstanding": [
-        {
-          "id": "M11-R01",
-          "description": "Actual mic capture/playback and latency tests",
-          "status": "open"
-        },
-        {
-          "id": "M11-R02",
-          "description": "codec/processing/output improvements",
-          "status": "open"
-        },
-        {
-          "id": "M11-R03",
-          "description": "SysVAD source/build/registration and signed system microphone integration",
-          "status": "open"
-        }
-      ]
-    },
-    {
-      "id": "M12",
-      "name": "Audio streaming",
-      "maturity": "L4",
-      "implemented_scope": "WASAPI shared-mode default-render-endpoint capture, fixed 48 kHz stereo signed 16-bit PCM, Android AudioTrack receiver, foreground consent, gain/mute/buffer/Stop",
-      "source": "apps/windows/src-tauri/src/audio_loopback.rs; UnifyAudioSessionService.kt; UnifyAudioPlayback.kt; crates/unify-core/src/peer_runtime/media.rs",
-      "test_evidence": "Windows check, Android compile; authenticated PCM transport regression passed; audible output unverified",
-      "hardware_verification": "pending",
-      "outstanding": [
-        {
-          "id": "M12-R01",
-          "description": "Actual loopback audio playback on physical phones and latency/jitter tests",
-          "status": "open"
-        },
-        {
-          "id": "M12-R02",
-          "description": "compressed codec (Opus), output selection, reconnect/quality/latency tuning",
-          "status": "open"
-        },
-        {
-          "id": "M12-R03",
-          "description": "source-initiated push option",
-          "status": "open"
-        }
-      ]
-    },
-    {
-      "id": "M13",
-      "name": "Handoff",
-      "maturity": "L4",
-      "implemented_scope": "Authenticated expiring URL offers with Open/Decline and native handling",
-      "source": "crates/unify-core/src/peer_runtime.rs; MainActivity.kt; App.tsx",
-      "test_evidence": "Emulator URL browser accept/decline and permission test",
-      "hardware_verification": "pending",
-      "outstanding": [
-        {
-          "id": "M13-R01",
-          "description": "Document handoff, browser share, history, supported continuity integrations",
-          "status": "open"
-        }
-      ]
-    },
-    {
-      "id": "M14",
-      "name": "Remote controller",
-      "maturity": "L4",
-      "implemented_scope": "Authenticated PeerRuntime NativeAction::Input, Win32 SendInput, visible lease & Release All, redesigned dotted Android Touchpad/Keyboard/Gamepad, ViGEmBus 1.22.0 staged & DigiCert-verified",
-      "source": "peer_runtime.rs; remote_input.rs; ControlView.tsx; RemoteControlScreen.kt",
-      "test_evidence": "Lease unit test passed; Android Remote control screenshot verified",
-      "hardware_verification": "pending",
-      "outstanding": [
-        {
-          "id": "M14-R01",
-          "description": "Migrate to PeerRuntime, touchpad/keyboard/scroll/drag/presentation, custom profiles, authorized visible leases, emergency stop, gamepad driver/test",
-          "status": "open"
-        }
-      ]
-    },
-    {
-      "id": "M15",
-      "name": "Media controls",
-      "maturity": "L4",
-      "implemented_scope": "Authenticated target-specific native media and volume commands",
-      "source": "UnifyMediaControl.kt; crates/unify-core/src/peer_runtime.rs; apps/windows/src-tauri/src/main.rs",
-      "test_evidence": "Emulator music-stream volume 5→6→5; core permission",
-      "hardware_verification": "pending",
-      "outstanding": [
-        {
-          "id": "M15-R01",
-          "description": "GSMTC/MediaSession selection and metadata/artwork, supported seeking, physical playback and source identity tests",
-          "status": "open"
-        }
-      ]
-    },
-    {
-      "id": "M16",
-      "name": "Device health",
-      "maturity": "L4",
-      "implemented_scope": "Native battery/charging/storage, heartbeat RTT, stale state, per-peer automatic sharing",
-      "source": "UnifyPeerService.kt; crates/unify-core/src/peer_runtime.rs; App.tsx",
-      "test_evidence": "Emulator actual health and heartbeat latency",
-      "hardware_verification": "pending",
-      "outstanding": [
-        {
-          "id": "M16-R01",
-          "description": "Low-battery alerts/history, richer connection metrics, real automation trigger, physical tests",
-          "status": "open"
-        }
-      ]
-    },
-    {
-      "id": "M17",
-      "name": "Find Device",
-      "maturity": "L4",
-      "implemented_scope": "Targeted ring/Stop, timeout and native execution result, Android vibration and Windows alert",
-      "source": "UnifyAlarm.kt; UnifyPeerService.kt; apps/windows/src-tauri/src/main.rs",
-      "test_evidence": "Emulator no crash and native ACK, core failure/permission test",
-      "hardware_verification": "pending",
-      "outstanding": [
-        {
-          "id": "M17-R01",
-          "description": "Physical audible playback, vibration/volume, timeout and emergency Stop acceptance",
-          "status": "open"
-        }
-      ]
-    },
-    {
-      "id": "M18",
-      "name": "Proximity lock",
-      "maturity": "L4",
-      "implemented_scope": "Warning/debounce/cooldown lock-only contract, live PeerEvent presence monitor and Win32 LockWorkStation() adapter; no auto-unlock",
-      "source": "proximity_automation.rs; AutomationExtensionsView.tsx",
-      "test_evidence": "Win32 compilation and contract tests",
-      "hardware_verification": "pending",
-      "outstanding": [
-        {
-          "id": "M18-R01",
-          "description": "Real supported presence feed, false-positive handling, warnings/lock integration",
-          "status": "open"
-        },
-        {
-          "id": "M18-R02",
-          "description": "no auto-unlock",
-          "status": "open"
-        }
-      ]
-    },
-    {
-      "id": "M19",
-      "name": "Document scanner",
-      "maturity": "L3",
-      "implemented_scope": "Local multipage PDF generation (PdfDocument) wired directly to authenticated PeerRuntime send",
-      "source": "UnifyScanner.kt; UnifyRedesignApp.kt",
-      "test_evidence": "Android build verified",
-      "hardware_verification": "pending",
-      "outstanding": [
-        {
-          "id": "M19-R01",
-          "description": "CameraX preview, edge detection/crop/perspective, compression/OCR, authenticated direct send and manual verification",
-          "status": "open"
-        }
-      ]
-    },
-    {
-      "id": "M20",
-      "name": "Personal inbox",
-      "maturity": "L4",
-      "implemented_scope": "Durable bidirectional SQLite text notes over authenticated runtime",
-      "source": "crates/unify-db/src/lib.rs; crates/unify-core/src/peer_runtime.rs; App.tsx; MainActivity.kt",
-      "test_evidence": "Core restart/direct notes and emulator inbound note test",
-      "hardware_verification": "pending",
-      "outstanding": [
-        {
-          "id": "M20-R01",
-          "description": "Attachments, offline queue/delivery states, reminders, expiry cleanup, search and recipient-specific UI refinement",
-          "status": "open"
-        }
-      ]
-    },
-    {
-      "id": "M21",
-      "name": "Hotspot continuity",
-      "maturity": "L3",
-      "implemented_scope": "OS-guided hotspot settings",
-      "source": "UnifyHotspot.kt; MainActivity.kt",
-      "test_evidence": "Build evidence",
-      "hardware_verification": "pending",
-      "outstanding": [
-        {
-          "id": "M21-R01",
-          "description": "Network change handling, metered policies, supported tethering guidance and physical carrier/OEM validation",
-          "status": "open"
-        }
-      ]
-    },
-    {
-      "id": "M22",
-      "name": "Stylus",
-      "maturity": "L4",
-      "implemented_scope": "Normalized pressure/tilt/eraser over PeerRuntime to Win32 CreateSyntheticPointerDevice(PT_PEN) with pointer fallback",
-      "source": "UnifyStylusView.kt; remote_input.rs; UnifyDisplayViewerActivity.kt; ControlView.tsx",
-      "test_evidence": "Win32 & Android compilation; physical pen drawing pending",
-      "hardware_verification": "pending",
-      "outstanding": [
-        {
-          "id": "M22-R01",
-          "description": "Authenticated pen transport, hover/eraser/calibration, Windows pen integration, latency/lease and physical testing",
-          "status": "open"
-        }
-      ]
-    },
-    {
-      "id": "M23",
-      "name": "Plugin SDK",
-      "maturity": "L3",
-      "implemented_scope": "Manifest/scope/lifecycle contracts and in-process tests",
-      "source": "crates/unify-plugin-host/src/lib.rs; sdk",
-      "test_evidence": "Contract and scope tests",
-      "hardware_verification": "pending",
-      "outstanding": [
-        {
-          "id": "M23-R01",
-          "description": "Isolated WASM/process runtime, resource limits and sandbox, event routing, management and SDK examples",
-          "status": "open"
-        }
-      ]
-    },
-    {
-      "id": "M24",
-      "name": "Automation",
-      "maturity": "L4",
-      "implemented_scope": "DAG validation, dry-run templates, and live PeerEvent-driven rule engine (toggle, cooldown, run counter, history)",
-      "source": "crates/unify-automation/src/lib.rs; proximity_automation.rs; AutomationExtensionsView.tsx",
-      "test_evidence": "Contract tests and Windows build",
-      "hardware_verification": "pending",
-      "outstanding": [
-        {
-          "id": "M24-R01",
-          "description": "Real module events/actions, schedules, conditions/branches, retries/cooldown/cancel/history/offline policies, consent and isolation",
-          "status": "open"
-        }
-      ]
-    }
-  ]
+﻿{
+    "scope":  "24 modules, as defined by the tracked Master Implementation Plan and resumed functional brief. Original product specification is not tracked as a standalone file; ledger is granular remaining-work register, not a completed original spec audit.",
+    "modules":  [
+                    {
+                        "id":  "M01",
+                        "name":  "File sharing",
+                        "maturity":  "L5",
+                        "implemented_scope":  "Authenticated bounded chunk staging, final SHA-256 verification, keep-both, history, spawn_blocking native pickers, exact per-file error reporting, PermissionErrorNotice with Open Device Permissions \u0026 Retry, and received-file actions",
+                        "source":  "crates/unify-transfer/src/staging.rs; crates/unify-core/src/peer_runtime.rs; MainActivity.kt; App.tsx",
+                        "test_evidence":  "Ecosystem test; bidirectional emulator small file; 2 MiB sync payload; Windows build 8cf5875",
+                        "hardware_verification":  "pending",
+                        "outstanding":  [
+                                            {
+                                                "id":  "M01-R01",
+                                                "description":  "Manual accept/reject",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M01-R02",
+                                                "description":  "persistent byte-offset resume",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M01-R03",
+                                                "description":  "interrupted recovery",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M01-R04",
+                                                "description":  "cancel/retry",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M01-R05",
+                                                "description":  "directory and multi-recipient transfer",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M01-R06",
+                                                "description":  "drag/drop",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M01-R07",
+                                                "description":  "receive location",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M01-R08",
+                                                "description":  "speed/ETA",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M01-R09",
+                                                "description":  "bandwidth caps",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M01-R10",
+                                                "description":  "large-file/concurrent tests",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M01-R11",
+                                                "description":  "native share and notification refinement",
+                                                "status":  "open"
+                                            }
+                                        ]
+                    },
+                    {
+                        "id":  "M02",
+                        "name":  "Extended display",
+                        "maturity":  "L4",
+                        "implemented_scope":  "VDD 26.12.3 installed (Secure Boot + HVCI ON), UTF-16LE pipe adapter, exact QueryDisplayConfig topology snapshot/restore, live RTX 4060 h264_nvenc capture/decode, offer_extended_display push flow (Windows source -\u003e Android viewer fixing ERROR_CODE_UNSUPPORTED), fullscreen Android MediaCodec viewer with actionable notification/dialog deep links and touch/stylus return",
+                        "source":  "virtual_display.rs; display_capture.rs; system_components.rs; DisplayLayoutView.tsx; UnifyDisplayViewerActivity.kt; media.rs",
+                        "test_evidence":  "VDD GETSETTINGS UTF-16LE ok; \\\\.\\DISPLAY27 1920x1080 extended; h264_nvenc 91,252 B decode exit 0; topology restored; real TLS E2E test extended_display_offer_registers_android_viewer_and_all_12_grants_work (0.10s); 30s zero-subprocess trace",
+                        "hardware_verification":  "pending",
+                        "outstanding":  [
+                                            {
+                                                "id":  "M02-R01",
+                                                "description":  "Functional virtual monitor lifecycle",
+                                                "status":  "verified_dev"
+                                            },
+                                            {
+                                                "id":  "M02-R02",
+                                                "description":  "display modes, orientation, refresh, frame acquisition/encoding",
+                                                "status":  "verified_dev"
+                                            },
+                                            {
+                                                "id":  "M02-R03",
+                                                "description":  "receiver rendering and touch/pen",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M02-R04",
+                                                "description":  "WDK build",
+                                                "status":  "verified_dev"
+                                            },
+                                            {
+                                                "id":  "M02-R05",
+                                                "description":  "driver package",
+                                                "status":  "verified_dev"
+                                            },
+                                            {
+                                                "id":  "M02-R06",
+                                                "description":  "signing, certification, hardware test",
+                                                "status":  "open"
+                                            }
+                                        ]
+                    },
+                    {
+                        "id":  "M03",
+                        "name":  "Universal clipboard",
+                        "maturity":  "L4",
+                        "implemented_scope":  "Targeted native Windows/Android foreground text, app-level Win32 GetClipboardSequenceNumber() auto-sync across views/minimization, persistent history, OTP filter, per-peer grant, Private Pause, PermissionErrorNotice recovery",
+                        "source":  "crates/unify-core/src/peer_runtime.rs; App.tsx; ClipboardView.tsx; UnifyRedesignApp.kt",
+                        "test_evidence":  "Core permission/pause tests, emulator foreground copy, Win32 build",
+                        "hardware_verification":  "pending",
+                        "outstanding":  [
+                                            {
+                                                "id":  "M03-R01",
+                                                "description":  "Android actionable background queue",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M03-R02",
+                                                "description":  "Windows automatic monitoring",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M03-R03",
+                                                "description":  "direction, history, image/RTF support, loop suppression and independent app paste tests",
+                                                "status":  "open"
+                                            }
+                                        ]
+                    },
+                    {
+                        "id":  "M04",
+                        "name":  "Universal input and layout",
+                        "maturity":  "L4",
+                        "implemented_scope":  "Geometry, adjacency, persisted layout editor, and authenticated PeerRuntime NativeAction::Input lease integration",
+                        "source":  "crates/unify-input-session/src/lib.rs; peer_runtime.rs; remote_input.rs; DisplayLayoutView.tsx",
+                        "test_evidence":  "Input lease unit test passed; math/lease contracts",
+                        "hardware_verification":  "pending",
+                        "outstanding":  [
+                                            {
+                                                "id":  "M04-R01",
+                                                "description":  "PeerRuntime input integration",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M04-R02",
+                                                "description":  "interactive layout",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M04-R03",
+                                                "description":  "pointer/keyboard handoff",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M04-R04",
+                                                "description":  "lock/disconnect/emergency stop enforcement and OS-supported platform limits",
+                                                "status":  "open"
+                                            }
+                                        ]
+                    },
+                    {
+                        "id":  "M05",
+                        "name":  "Notifications",
+                        "maturity":  "L4",
+                        "implemented_scope":  "Authenticated opt-in forwarding, allowlist, update/dismissal records, filtering and in-app list",
+                        "source":  "UnifyNotificationListener.kt; UnifyPeerService.kt; crates/unify-core/src/peer_runtime.rs",
+                        "test_evidence":  "Emulator notification forwarding, allowlist and dismissal evidence",
+                        "hardware_verification":  "pending",
+                        "outstanding":  [
+                                            {
+                                                "id":  "M05-R01",
+                                                "description":  "Native Windows installer identity/toasts",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M05-R02",
+                                                "description":  "RemoteInput replies",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M05-R03",
+                                                "description":  "grouping/history/retention refinement",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M05-R04",
+                                                "description":  "physical notification verification",
+                                                "status":  "open"
+                                            }
+                                        ]
+                    },
+                    {
+                        "id":  "M06",
+                        "name":  "Communications",
+                        "maturity":  "L4",
+                        "implemented_scope":  "Live contact query with Android READ_CONTACTS and per-peer grant; paged search; explicit dial/composer pending offer and Android notification; Windows/Android UI",
+                        "source":  "UnifyComms.kt; CommunicationsPanel.kt; apps/windows/src/components/CommunicationsPanel.tsx; crates/unify-core/src/peer_runtime.rs",
+                        "test_evidence":  "Core contact query, one-shot offer, denied grant/revocation tests; native UI builds and earlier APK launch",
+                        "hardware_verification":  "pending",
+                        "outstanding":  [
+                                            {
+                                                "id":  "M06-R01",
+                                                "description":  "Native contact-provider and dial/composer acceptance",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M06-R02",
+                                                "description":  "durable encrypted cache/sync/removal",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M06-R03",
+                                                "description":  "supported incoming call alerts and replies",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M06-R04",
+                                                "description":  "permitted history",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M06-R05",
+                                                "description":  "HFP cellular audio and role/API restrictions investigation",
+                                                "status":  "open"
+                                            }
+                                        ]
+                    },
+                    {
+                        "id":  "M07",
+                        "name":  "Gallery",
+                        "maturity":  "L4",
+                        "implemented_scope":  "Authorized remote thumbnail catalog, filter/page search, one-shot original download, cross-page selection and persisted peer document grants with restart/revocation checks",
+                        "source":  "UnifyGallery.kt; RemoteGalleryPanel.kt; GalleryPanel.tsx; crates/unify-core/src/peer_runtime.rs",
+                        "test_evidence":  "Emulator original/catalog both directions in earlier builds; latest durable selection build only",
+                        "hardware_verification":  "pending",
+                        "outstanding":  [
+                                            {
+                                                "id":  "M07-R01",
+                                                "description":  "Multiple named albums with provider permission",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M07-R02",
+                                                "description":  "date organization",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M07-R03",
+                                                "description":  "video thumbnails",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M07-R04",
+                                                "description":  "full-quality preview/video",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M07-R05",
+                                                "description":  "durable cache",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M07-R06",
+                                                "description":  "incremental/scheduled backup destination, dedup/history/pause/retry/offline/metered",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M07-R07",
+                                                "description":  "actual restart selection test",
+                                                "status":  "open"
+                                            }
+                                        ]
+                    },
+                    {
+                        "id":  "M08",
+                        "name":  "Screen mirroring",
+                        "maturity":  "L4",
+                        "implemented_scope":  "MediaProjection, foreground consent/service, low-latency MediaCodec AVC hints, bounded ArrayBlockingQueue(4) sender thread with delta-frame drop, actionable Android Accept/Decline notification \u0026 global approval dialog, WebCodecs canvas (desynchronized, 4-10 ms pump, backlog 12), Low Latency/Balanced/High Quality presets, Queue metric, View-only/Interactive control toggle (honest Android OS restriction)",
+                        "source":  "UnifyScreenCaptureService.kt; ScreenMirrorPanel.tsx; crates/unify-core/src/peer_runtime/media.rs",
+                        "test_evidence":  "binaryIpc DataView test; ecosystem mirror packet test; Android compileDebugKotlin \u0026 assembleDebug; Windows build 8cf5875",
+                        "hardware_verification":  "pending",
+                        "outstanding":  [
+                                            {
+                                                "id":  "M08-R01",
+                                                "description":  "Actual packaged Android capture and Windows rendering",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M08-R02",
+                                                "description":  "dynamic orientation/resize, adaptive quality tuning, latency/jitter and resource metrics, Android viewer",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M08-R03",
+                                                "description":  "protected-content test",
+                                                "status":  "open"
+                                            }
+                                        ]
+                    },
+                    {
+                        "id":  "M09",
+                        "name":  "Folder sync",
+                        "maturity":  "L5",
+                        "implemented_scope":  "Non-destructive authenticated compare/copy, Windows folder plus Android SAF destination, persisted selected source/destination, deterministic conflicts, progress",
+                        "source":  "crates/unify-sync/src/lib.rs; crates/unify-core/src/peer_runtime.rs; UnifySyncDestination.kt; FolderSyncPanel.kt; RemoteSyncPanel.tsx",
+                        "test_evidence":  "2,097,183-byte Android SAF native provider test copied/unchanged/conflict/revoke; core tests",
+                        "hardware_verification":  "pending",
+                        "outstanding":  [
+                                            {
+                                                "id":  "M09-R01",
+                                                "description":  "Persistent full jobs/manifests",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M09-R02",
+                                                "description":  "automatic schedules and watchers",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M09-R03",
+                                                "description":  "offline reconciliation",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M09-R04",
+                                                "description":  "causal bidirectional edits/deletion policies",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M09-R05",
+                                                "description":  "history/restore, exclusions, metered and bandwidth limits, interruption/retry",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M09-R06",
+                                                "description":  "actual packaged Windows UI and Android-to-Android hardware",
+                                                "status":  "open"
+                                            }
+                                        ]
+                    },
+                    {
+                        "id":  "M10",
+                        "name":  "Continuity camera",
+                        "maturity":  "L3",
+                        "implemented_scope":  "android_camera session in PeerRuntime, UnifyCameraStreamService (Camera2 -\u003e MediaCodec AVC), actionable Android notification + global approval dialog with auto CAMERA permission request, Windows live viewer \u0026 SetupAPI detection in System Components",
+                        "source":  "media.rs; UnifyCameraStreamService.kt; ScreenMirrorPanel.tsx; system_components.rs",
+                        "test_evidence":  "Native compilation and SetupAPI check; Media Foundation COM webcam pending",
+                        "hardware_verification":  "pending",
+                        "outstanding":  [
+                                            {
+                                                "id":  "M10-R01",
+                                                "description":  "CameraX/Camera2 capture and selection/resolution/FPS/focus/exposure",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M10-R02",
+                                                "description":  "preview, virtual camera media source/registration, reference application and hardware tests",
+                                                "status":  "open"
+                                            }
+                                        ]
+                    },
+                    {
+                        "id":  "M11",
+                        "name":  "Wireless microphone",
+                        "maturity":  "L4",
+                        "implemented_scope":  "Explicit Android RECORD_AUDIO permission/foreground microphone capture, PCM mono transport, Windows in-app audio receiver and gain/mute",
+                        "source":  "UnifyAudioSessionService.kt; UnifyMicCapture.kt; AudioStreamingPanel.tsx; crates/unify-core/src/peer_runtime/media.rs",
+                        "test_evidence":  "Source and UI compilation; authenticated PCM transport regression passed; real mic playback unverified",
+                        "hardware_verification":  "pending",
+                        "outstanding":  [
+                                            {
+                                                "id":  "M11-R01",
+                                                "description":  "Actual mic capture/playback and latency tests",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M11-R02",
+                                                "description":  "codec/processing/output improvements",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M11-R03",
+                                                "description":  "SysVAD source/build/registration and signed system microphone integration",
+                                                "status":  "open"
+                                            }
+                                        ]
+                    },
+                    {
+                        "id":  "M12",
+                        "name":  "Audio streaming",
+                        "maturity":  "L4",
+                        "implemented_scope":  "WASAPI shared-mode default-render-endpoint capture, fixed 48 kHz stereo signed 16-bit PCM, Android AudioTrack receiver, foreground consent, gain/mute/buffer/Stop",
+                        "source":  "apps/windows/src-tauri/src/audio_loopback.rs; UnifyAudioSessionService.kt; UnifyAudioPlayback.kt; crates/unify-core/src/peer_runtime/media.rs",
+                        "test_evidence":  "Windows check, Android compile; authenticated PCM transport regression passed; audible output unverified",
+                        "hardware_verification":  "pending",
+                        "outstanding":  [
+                                            {
+                                                "id":  "M12-R01",
+                                                "description":  "Actual loopback audio playback on physical phones and latency/jitter tests",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M12-R02",
+                                                "description":  "compressed codec (Opus), output selection, reconnect/quality/latency tuning",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M12-R03",
+                                                "description":  "source-initiated push option",
+                                                "status":  "open"
+                                            }
+                                        ]
+                    },
+                    {
+                        "id":  "M13",
+                        "name":  "Handoff",
+                        "maturity":  "L4",
+                        "implemented_scope":  "Authenticated expiring URL offers with Open/Decline and native handling",
+                        "source":  "crates/unify-core/src/peer_runtime.rs; MainActivity.kt; App.tsx",
+                        "test_evidence":  "Emulator URL browser accept/decline and permission test",
+                        "hardware_verification":  "pending",
+                        "outstanding":  [
+                                            {
+                                                "id":  "M13-R01",
+                                                "description":  "Document handoff, browser share, history, supported continuity integrations",
+                                                "status":  "open"
+                                            }
+                                        ]
+                    },
+                    {
+                        "id":  "M14",
+                        "name":  "Remote controller",
+                        "maturity":  "L4",
+                        "implemented_scope":  "Authenticated PeerRuntime NativeAction::Input (input permission exposed on both Windows \u0026 Android), Win32 SendInput, visible lease \u0026 Release All, redesigned Android dotted RemoteControlScreen (Touchpad/Keyboard/Gamepad, sensitivity slider), ViGEmBus 1.22.0 staged \u0026 DigiCert-verified (uninstalled)",
+                        "source":  "peer_runtime.rs; remote_input.rs; ControlView.tsx; RemoteControlScreen.kt",
+                        "test_evidence":  "Lease unit test passed; Android Remote control screenshot verified",
+                        "hardware_verification":  "pending",
+                        "outstanding":  [
+                                            {
+                                                "id":  "M14-R01",
+                                                "description":  "Migrate to PeerRuntime, touchpad/keyboard/scroll/drag/presentation, custom profiles, authorized visible leases, emergency stop, gamepad driver/test",
+                                                "status":  "open"
+                                            }
+                                        ]
+                    },
+                    {
+                        "id":  "M15",
+                        "name":  "Media controls",
+                        "maturity":  "L4",
+                        "implemented_scope":  "Authenticated target-specific native media and volume commands",
+                        "source":  "UnifyMediaControl.kt; crates/unify-core/src/peer_runtime.rs; apps/windows/src-tauri/src/main.rs",
+                        "test_evidence":  "Emulator music-stream volume 5â†’6â†’5; core permission",
+                        "hardware_verification":  "pending",
+                        "outstanding":  [
+                                            {
+                                                "id":  "M15-R01",
+                                                "description":  "GSMTC/MediaSession selection and metadata/artwork, supported seeking, physical playback and source identity tests",
+                                                "status":  "open"
+                                            }
+                                        ]
+                    },
+                    {
+                        "id":  "M16",
+                        "name":  "Device health",
+                        "maturity":  "L4",
+                        "implemented_scope":  "Native battery/charging/storage, heartbeat RTT, stale state, per-peer automatic sharing",
+                        "source":  "UnifyPeerService.kt; crates/unify-core/src/peer_runtime.rs; App.tsx",
+                        "test_evidence":  "Emulator actual health and heartbeat latency",
+                        "hardware_verification":  "pending",
+                        "outstanding":  [
+                                            {
+                                                "id":  "M16-R01",
+                                                "description":  "Low-battery alerts/history, richer connection metrics, real automation trigger, physical tests",
+                                                "status":  "open"
+                                            }
+                                        ]
+                    },
+                    {
+                        "id":  "M17",
+                        "name":  "Find Device",
+                        "maturity":  "L4",
+                        "implemented_scope":  "Targeted ring/Stop, timeout and native execution result, Android vibration and Windows alert",
+                        "source":  "UnifyAlarm.kt; UnifyPeerService.kt; apps/windows/src-tauri/src/main.rs",
+                        "test_evidence":  "Emulator no crash and native ACK, core failure/permission test",
+                        "hardware_verification":  "pending",
+                        "outstanding":  [
+                                            {
+                                                "id":  "M17-R01",
+                                                "description":  "Physical audible playback, vibration/volume, timeout and emergency Stop acceptance",
+                                                "status":  "open"
+                                            }
+                                        ]
+                    },
+                    {
+                        "id":  "M18",
+                        "name":  "Proximity lock",
+                        "maturity":  "L4",
+                        "implemented_scope":  "Warning/debounce/cooldown lock-only contract, live PeerEvent presence monitor and Win32 LockWorkStation() adapter; no auto-unlock",
+                        "source":  "proximity_automation.rs; AutomationExtensionsView.tsx",
+                        "test_evidence":  "Win32 compilation and contract tests",
+                        "hardware_verification":  "pending",
+                        "outstanding":  [
+                                            {
+                                                "id":  "M18-R01",
+                                                "description":  "Real supported presence feed, false-positive handling, warnings/lock integration",
+                                                "status":  "open"
+                                            },
+                                            {
+                                                "id":  "M18-R02",
+                                                "description":  "no auto-unlock",
+                                                "status":  "open"
+                                            }
+                                        ]
+                    },
+                    {
+                        "id":  "M19",
+                        "name":  "Document scanner",
+                        "maturity":  "L3",
+                        "implemented_scope":  "Local multipage PDF generation (PdfDocument) wired directly to authenticated PeerRuntime send",
+                        "source":  "UnifyScanner.kt; UnifyRedesignApp.kt",
+                        "test_evidence":  "Android build verified",
+                        "hardware_verification":  "pending",
+                        "outstanding":  [
+                                            {
+                                                "id":  "M19-R01",
+                                                "description":  "CameraX preview, edge detection/crop/perspective, compression/OCR, authenticated direct send and manual verification",
+                                                "status":  "open"
+                                            }
+                                        ]
+                    },
+                    {
+                        "id":  "M20",
+                        "name":  "Personal inbox",
+                        "maturity":  "L4",
+                        "implemented_scope":  "Durable bidirectional SQLite text notes over authenticated runtime",
+                        "source":  "crates/unify-db/src/lib.rs; crates/unify-core/src/peer_runtime.rs; App.tsx; MainActivity.kt",
+                        "test_evidence":  "Core restart/direct notes and emulator inbound note test",
+                        "hardware_verification":  "pending",
+                        "outstanding":  [
+                                            {
+                                                "id":  "M20-R01",
+                                                "description":  "Attachments, offline queue/delivery states, reminders, expiry cleanup, search and recipient-specific UI refinement",
+                                                "status":  "open"
+                                            }
+                                        ]
+                    },
+                    {
+                        "id":  "M21",
+                        "name":  "Hotspot continuity",
+                        "maturity":  "L3",
+                        "implemented_scope":  "OS-guided hotspot settings",
+                        "source":  "UnifyHotspot.kt; MainActivity.kt",
+                        "test_evidence":  "Build evidence",
+                        "hardware_verification":  "pending",
+                        "outstanding":  [
+                                            {
+                                                "id":  "M21-R01",
+                                                "description":  "Network change handling, metered policies, supported tethering guidance and physical carrier/OEM validation",
+                                                "status":  "open"
+                                            }
+                                        ]
+                    },
+                    {
+                        "id":  "M22",
+                        "name":  "Stylus",
+                        "maturity":  "L4",
+                        "implemented_scope":  "Normalized pressure/tilt/eraser over PeerRuntime to Win32 CreateSyntheticPointerDevice(PT_PEN) with pointer fallback",
+                        "source":  "UnifyStylusView.kt; remote_input.rs; UnifyDisplayViewerActivity.kt; ControlView.tsx",
+                        "test_evidence":  "Win32 \u0026 Android compilation; physical pen drawing pending",
+                        "hardware_verification":  "pending",
+                        "outstanding":  [
+                                            {
+                                                "id":  "M22-R01",
+                                                "description":  "Authenticated pen transport, hover/eraser/calibration, Windows pen integration, latency/lease and physical testing",
+                                                "status":  "open"
+                                            }
+                                        ]
+                    },
+                    {
+                        "id":  "M23",
+                        "name":  "Plugin SDK",
+                        "maturity":  "L3",
+                        "implemented_scope":  "Manifest/scope/lifecycle contracts and in-process tests",
+                        "source":  "crates/unify-plugin-host/src/lib.rs; sdk",
+                        "test_evidence":  "Contract and scope tests",
+                        "hardware_verification":  "pending",
+                        "outstanding":  [
+                                            {
+                                                "id":  "M23-R01",
+                                                "description":  "Isolated WASM/process runtime, resource limits and sandbox, event routing, management and SDK examples",
+                                                "status":  "open"
+                                            }
+                                        ]
+                    },
+                    {
+                        "id":  "M24",
+                        "name":  "Automation",
+                        "maturity":  "L4",
+                        "implemented_scope":  "DAG validation, dry-run templates, and live PeerEvent-driven rule engine (toggle, cooldown, run counter, history)",
+                        "source":  "crates/unify-automation/src/lib.rs; proximity_automation.rs; AutomationExtensionsView.tsx",
+                        "test_evidence":  "Contract tests and Windows build",
+                        "hardware_verification":  "pending",
+                        "outstanding":  [
+                                            {
+                                                "id":  "M24-R01",
+                                                "description":  "Real module events/actions, schedules, conditions/branches, retries/cooldown/cancel/history/offline policies, consent and isolation",
+                                                "status":  "open"
+                                            }
+                                        ]
+                    }
+                ]
 }
