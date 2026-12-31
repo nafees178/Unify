@@ -1,6 +1,14 @@
 # Unify — Session Handoff
 
-## Latest checkpoint (`eb4937b` — Open-Source-First Overhaul & Matching Packages Verified)
+## Latest checkpoint (`72e27e8` — Duplicate Mirroring Toolbar Fixed & Matching Packages Verified)
+
+- **Matching artifacts in `AI/` (`72e27e86a694215ee73f9e263fec16676db7198b`):**
+  - `AI/unify-windows-x64-portable.zip`: SHA-256 `18b2744c15942bcc6a2ad6c77b18f963bbbe4eee26e788eb62c37a5cff64a5e6` (`unify-desktop.exe`: `17,573,376` B).
+  - `AI/Unify-Android.apk`: SHA-256 `e90c5ae92af2fcda70ca8a11936cf1ab226a3c276bec41452204fd425ba97120` (byte-for-byte identical to `eb4937b` emulator-verified APK).
+- **Fixes in `72e27e8`:** Removed duplicate `Back / Home / Recents / Type` control bar from `ScreenMirrorPanel.tsx` header, aligned default quality preset to `"balanced"` (`720p / 30 FPS / 2.5 Mbps`), and synced `REQUIREMENTS_LEDGER.json`, `ARCHITECTURE_DECISIONS.md` (`ADR-0006`), `BLOCKERS.md`, and `TECHNICAL_DEBT.md`.
+- **Verified on `72e27e8`:** Extracted Windows desktop + 15s stability gate **PASS** (`38.6–39.0 MB`, `0.20–0.27s` CPU, `513–515` handles, `0` NotResponding / ForbiddenChildren / FfmpegProbes / Orphans, `TOAST_AUMID_SHORTCUT_EXISTS=True`), `tsc --noEmit && vite build` **PASS** (`417.13 kB`), and Android APK cold-launch smoke **PASS** (`2678 ms`, PID `5191`, **0 crashes**).
+
+## Prior checkpoint (`eb4937b` — Open-Source-First Overhaul & Matching Packages Verified)
 
 - **Matching artifacts in `AI/` (`eb4937b9171b503c59407638daa9c49922918e2f`):**
   - `AI/unify-windows-x64-portable.zip` (`10,764,290` B, SHA-256 `fbacc49665372f57df322fa8e6a2d1e19dd537f9ac7f733eb6f07b9cbc6dec26`)

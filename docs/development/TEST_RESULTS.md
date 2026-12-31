@@ -1,6 +1,15 @@
 # Test and Build Evidence
 
-## Verified Matching Distribution, Benchmarks & Regression Gate (`eb4937b` — Latest)
+## Verified Matching Distribution & Regression Gate (`72e27e8` — Latest)
+- **Distribution:** `tools/build/build-distribution.ps1 -AndroidSdk D:\AndroidStudio -JavaHome C:\Users\Nafees\.jdks\jbr-17.0.14` → **PASS** (`72e27e86a694215ee73f9e263fec16676db7198b`, 55s).
+  - `AI/unify-windows-x64-portable.zip`: SHA-256 `18b2744c15942bcc6a2ad6c77b18f963bbbe4eee26e788eb62c37a5cff64a5e6` (`unify-desktop.exe`: `17,573,376` bytes; fixes duplicate header control bar & aligns default preset to `balanced` in `ScreenMirrorPanel.tsx`).
+  - `AI/Unify-Android.apk`: SHA-256 `e90c5ae92af2fcda70ca8a11936cf1ab226a3c276bec41452204fd425ba97120` (byte-for-byte identical to the APK verified on `emulator-5554`: `COLD 2678 ms`, PID `5191`, **0 crashes**).
+- **Extracted Windows Verification (`72e27e8` outside repo):**
+  - `smoke-windows-desktop.ps1`: **PASS** (PID `33180`, no dev server, DB `393,216` B, identity `2,020` B).
+  - `smoke-windows-stability.ps1 -DurationSeconds 15`: **PASS** — `t=4s` `38.6 MB / 0.20s / 513 handles` → `t=14s` `39.0 MB / 0.27s / 515 handles`, `NotResponding=0`, `ForbiddenChildren=0`, `FfmpegProbes=0`, `Orphans=0`, `TOAST_AUMID_SHORTCUT_EXISTS=True`.
+- **Frontend Build (`72e27e8`):** `tsc --noEmit && vite build` → **PASS** (`417.13 kB`).
+
+## Verified Matching Distribution, Benchmarks & Regression Gate (`eb4937b`)
 - **Distribution:** `tools/build/build-distribution.ps1` → **PASS** (`eb4937b9171b503c59407638daa9c49922918e2f`).
   - `AI/unify-windows-x64-portable.zip`: `10,764,290` bytes, SHA-256 `fbacc49665372f57df322fa8e6a2d1e19dd537f9ac7f733eb6f07b9cbc6dec26` (`unify-desktop.exe`: `17,573,376` bytes).
   - `AI/Unify-Android.apk`: `61,123,424` bytes, SHA-256 `e90c5ae92af2fcda70ca8a11936cf1ab226a3c276bec41452204fd425ba97120`.
