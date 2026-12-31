@@ -529,6 +529,7 @@ export function App() {
             peers={trusted}
             getAutomationState={agent.getAutomationState}
             toggleRule={agent.toggleAutomationRule}
+            dryRunRule={agent.dryRunAutomationRule}
             configureProximity={agent.configureProximityLock}
           />
         );

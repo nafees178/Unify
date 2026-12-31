@@ -481,6 +481,12 @@ export function useUnifyAgent() {
     await invoke<void>("toggle_automation_rule", { ruleId, enabled });
   };
 
+  const dryRunAutomationRule = async (ruleId: string) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    return invoke<{ rule_id: string; rule_name: string; outcome: string; timestamp_ms: number }>("dry_run_automation_rule", { ruleId });
+  };
+
   const configureProximityLock = async (enabled: boolean, peerId: string | null, debounceSeconds: number, cooldownSeconds: number) => {
     const invoke = getTauriInvoke();
     if (!invoke) return null;
@@ -751,6 +757,7 @@ export function useUnifyAgent() {
     sendInputToPeer,
     getAutomationState,
     toggleAutomationRule,
+    dryRunAutomationRule,
     configureProximityLock,
     listPlugins,
     setPluginEnabled,

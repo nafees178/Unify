@@ -39,10 +39,11 @@ interface AutomationViewProps {
     history: AutomationLogEntry[];
   } | null>;
   toggleRule: (ruleId: string, enabled: boolean) => Promise<void>;
+  dryRunRule: (ruleId: string) => Promise<AutomationLogEntry | null>;
   configureProximity: (enabled: boolean, peerId: string | null, debounceSec: number, cooldownSec: number) => Promise<ProximityLockConfig | null>;
 }
 
-export function AutomationView({ peers, getAutomationState, toggleRule, configureProximity }: AutomationViewProps) {
+export function AutomationView({ peers, getAutomationState, toggleRule, dryRunRule, configureProximity }: AutomationViewProps) {
   const [rules, setRules] = useState<AutomationRule[]>([]);
   const [history, setHistory] = useState<AutomationLogEntry[]>([]);
   const [prox, setProx] = useState<ProximityLockConfig>({
@@ -142,6 +143,16 @@ export function AutomationView({ peers, getAutomationState, toggleRule, configur
                 {rule.trigger.replace(/_/g, " ")} → {rule.action.replace(/_/g, " ")} · Runs: {rule.run_count}
               </div>
             </div>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={async () => {
+                await dryRunRule(rule.id);
+                await refresh();
+              }}
+            >
+              Dry run
+            </button>
             <ToggleSwitch
               checked={rule.enabled}
               label={`Toggle ${rule.name}`}

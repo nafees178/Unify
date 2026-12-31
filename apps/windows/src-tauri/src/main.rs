@@ -710,10 +710,19 @@ fn toggle_automation_rule(state: State<'_, AppState>, rule_id: String, enabled: 
     let mut guard = state.automation.lock().map_err(|_| "automation lock poisoned".to_string())?;
     if let Some(rule) = guard.rules.iter_mut().find(|r| r.id == rule_id) {
         rule.enabled = enabled;
+        guard.save();
         Ok(())
     } else {
         Err("Automation rule not found".into())
     }
+}
+
+#[tauri::command]
+fn dry_run_automation_rule(state: State<'_, AppState>, rule_id: String) -> Result<proximity_automation::AutomationLogEntry, String> {
+    let mut guard = state.automation.lock().map_err(|_| "automation lock poisoned".to_string())?;
+    let entry = guard.dry_run(&rule_id)?;
+    guard.save();
+    Ok(entry)
 }
 
 #[tauri::command]
@@ -735,6 +744,7 @@ fn configure_proximity_lock(
     } else {
         "Disabled (lock-only; never auto-unlocks)".into()
     };
+    guard.save();
     Ok(guard.proximity.clone())
 }
 
@@ -1152,7 +1162,9 @@ fn main() {
     let _ = tokio_rt.block_on(peer_rt.start("0.0.0.0:0"));
     tokio_rt.spawn(run_native_actions(peer_rt.clone()));
 
-    let automation = Arc::new(Mutex::new(proximity_automation::AutomationState::default()));
+    let automation = Arc::new(Mutex::new(proximity_automation::AutomationState::load_from(
+        &proximity_automation::AutomationState::state_path(),
+    )));
     let components = system_components::SystemComponentsService::default();
     components.trigger_refresh(false);
 
@@ -1313,6 +1325,7 @@ fn main() {
             send_input_to_peer,
             get_automation_state,
             toggle_automation_rule,
+            dry_run_automation_rule,
             configure_proximity_lock,
             get_clipboard_sequence,
             read_clipboard_text,

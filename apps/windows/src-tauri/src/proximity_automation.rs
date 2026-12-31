@@ -50,10 +50,61 @@ pub struct AutomationLogEntry {
     pub timestamp_ms: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AutomationState {
     pub proximity: ProximityLockConfig,
     pub rules: Vec<AutomationRule>,
     pub history: Vec<AutomationLogEntry>,
+}
+
+impl AutomationState {
+    pub fn state_path() -> std::path::PathBuf {
+        std::env::var("LOCALAPPDATA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| std::path::PathBuf::from("."))
+            .join("Unify")
+            .join("automation.json")
+    }
+
+    pub fn load_from(path: &std::path::Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Self>(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_to(&self, path: &std::path::Path) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(path, json);
+        }
+    }
+
+    pub fn save(&self) {
+        self.save_to(&Self::state_path());
+    }
+
+    pub fn dry_run(&mut self, rule_id: &str) -> Result<AutomationLogEntry, String> {
+        let rule = self
+            .rules
+            .iter()
+            .find(|r| r.id == rule_id)
+            .ok_or_else(|| "Automation rule not found".to_string())?;
+        let entry = AutomationLogEntry {
+            rule_id: rule.id.clone(),
+            rule_name: rule.name.clone(),
+            outcome: format!(
+                "[Dry run] Would run '{}' on trigger '{}' (no side effects)",
+                rule.action, rule.trigger
+            ),
+            timestamp_ms: now_ms(),
+        };
+        self.history.insert(0, entry.clone());
+        self.history.truncate(50);
+        Ok(entry)
+    }
 }
 
 impl Default for AutomationState {
@@ -195,5 +246,28 @@ pub fn handle_peer_event(state: &SharedAutomationState, event: &PeerEvent) -> Op
         guard.history.insert(0, entry);
     }
     guard.history.truncate(50);
+    guard.save();
     fired_notification
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn automation_persistence_round_trips_and_dry_run_logs() {
+        let mut state = AutomationState::default();
+        assert!(!state.proximity.enabled);
+        let entry = state.dry_run("file-received").expect("dry run rule");
+        assert!(entry.outcome.contains("[Dry run]"));
+        assert_eq!(state.history.len(), 1);
+        assert_eq!(state.rules.iter().find(|r| r.id == "file-received").unwrap().run_count, 0);
+
+        let path = std::env::temp_dir().join(format!("unify-auto-test-{}.json", now_ms()));
+        state.save_to(&path);
+        let loaded = AutomationState::load_from(&path);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(loaded.history.len(), 1);
+        assert_eq!(loaded.rules.len(), state.rules.len());
+    }
 }
