@@ -1,102 +1,81 @@
 import { useEffect, useState } from "react";
+import { Check, Copy, QrCode, RefreshCw } from "lucide-react";
 import QRCode from "qrcode";
 
 interface QrCodeCardProps {
-  loadPayload: () => Promise<string | null>;
+  getQrBootstrap: () => Promise<string | null>;
 }
 
-export function QrCodeCard({ loadPayload }: QrCodeCardProps) {
+export function QrCodeCard({ getQrBootstrap }: QrCodeCardProps) {
   const [dataUrl, setDataUrl] = useState<string | null>(null);
+  const [payload, setPayload] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [updatedAt, setUpdatedAt] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
 
-  const refresh = async () => {
+  const loadQr = async () => {
     setError(null);
     try {
-      const payload = await loadPayload();
-      if (!payload) {
-        setDataUrl(null);
-        setError("Launch inside unify-desktop.exe to generate a live QR code.");
+      const json = await getQrBootstrap();
+      if (!json) {
+        setError("Open inside Unify Desktop to generate a pairing QR code.");
         return;
       }
-      const url = await QRCode.toDataURL(payload, {
+      setPayload(json);
+      const url = await QRCode.toDataURL(json, {
         width: 220,
-        margin: 2,
+        margin: 1,
         color: { dark: "#0f172a", light: "#ffffff" },
       });
       setDataUrl(url);
-      setUpdatedAt(new Date().toLocaleTimeString());
     } catch (e) {
-      setDataUrl(null);
       setError(e instanceof Error ? e.message : String(e));
     }
   };
 
   useEffect(() => {
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), 240_000);
-    return () => window.clearInterval(timer);
+    void loadQr();
   }, []);
 
+  const handleCopy = async () => {
+    if (!payload) return;
+    await navigator.clipboard.writeText(payload).catch(() => {});
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1800);
+  };
+
   return (
-    <div
-      style={{
-        display: "flex",
-        gap: 16,
-        alignItems: "center",
-        padding: 14,
-        borderRadius: 10,
-        border: "1px solid var(--border)",
-        background: "var(--bg)",
-        marginBottom: 14,
-      }}
-    >
+    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 14, padding: 8 }}>
       {dataUrl ? (
-        <img
-          src={dataUrl}
-          alt="Unify pairing QR code"
-          width={140}
-          height={140}
-          style={{ borderRadius: 8, background: "#fff", padding: 4 }}
-        />
+        <div style={{ background: "#ffffff", padding: 12, borderRadius: 12, boxShadow: "var(--shadow-sm)" }}>
+          <img src={dataUrl} alt="Unify pairing QR code" width={200} height={200} style={{ display: "block" }} />
+        </div>
       ) : (
         <div
           style={{
-            width: 140,
-            height: 140,
-            borderRadius: 8,
+            width: 200,
+            height: 200,
+            borderRadius: 12,
             border: "1px dashed var(--border)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            fontSize: 12,
+            display: "grid",
+            placeItems: "center",
             color: "var(--text-muted)",
-            textAlign: "center",
-            padding: 8,
+            background: "var(--sidebar)",
           }}
         >
-          {error ?? "Generating QR…"}
+          <QrCode size={42} strokeWidth={1.5} />
         </div>
       )}
-      <div style={{ display: "grid", gap: 6 }}>
-        <strong style={{ fontSize: 14 }}>Pair with QR Code</strong>
-        <p style={{ margin: 0, fontSize: 12, color: "var(--text-muted)", maxWidth: 360 }}>
-          Scan from Unify on your Android phone or tablet to start pairing. Codes expire automatically every 5 minutes and contain no private keys — both devices still confirm the 6-digit verification code.
-        </p>
-        {updatedAt && (
-          <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
-            Refreshed at {updatedAt}
-          </span>
-        )}
-        <div>
-          <button
-            type="button"
-            onClick={() => void refresh()}
-            style={{ padding: "5px 12px", borderRadius: 6, cursor: "pointer", fontSize: 12 }}
-          >
-            Refresh QR Code
+      {error && <div className="alert warn" style={{ width: "100%" }}>{error}</div>}
+      <div style={{ display: "flex", gap: 8 }}>
+        <button type="button" className="btn btn-sm" onClick={() => void loadQr()}>
+          <RefreshCw size={13} /> Refresh code
+        </button>
+        {payload && (
+          <button type="button" className="btn btn-sm btn-ghost" onClick={() => void handleCopy()}>
+            {copied ? <Check size={13} /> : <Copy size={13} />}
+            {copied ? "Copied" : "Copy payload"}
           </button>
-        </div>
+        )}
       </div>
     </div>
   );

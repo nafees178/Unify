@@ -1,0 +1,349 @@
+import { useState } from "react";
+import {
+  ArrowLeft,
+  Battery,
+  BatteryCharging,
+  Bell,
+  Clipboard,
+  FileUp,
+  FolderSync,
+  HeartPulse,
+  Image as ImageIcon,
+  Plus,
+  QrCode,
+  Send,
+  Shield,
+  Trash2,
+  Volume2,
+} from "lucide-react";
+import type { RuntimeSnapshot, RuntimeTrustedPeer } from "../../hooks/useUnifyAgent";
+import type { RouteId } from "../../routes/routes";
+import { QrCodeCard } from "../QrCodeCard";
+import { DeviceIcon, formatBytes, formatRelativeTime } from "../ui/DeviceIcon";
+import { EmptyState, ToggleSwitch } from "../ui/Primitives";
+
+interface DevicesViewProps {
+  runtime: RuntimeSnapshot | null;
+  selectedPeerId: string | null;
+  onSelectPeer: (peerId: string | null) => void;
+  onNavigate: (route: RouteId) => void;
+  getQrBootstrap: () => Promise<string | null>;
+  onRequestPairing: (host: string, port: number) => Promise<void>;
+  onSetPermission: (peerId: string, feature: string, enabled: boolean) => Promise<void>;
+  onRing: (peerId: string, start: boolean) => Promise<void>;
+  onPublishHealth: (peerId: string) => Promise<void>;
+  onSendNote: (peerId: string, body: string) => Promise<void>;
+  onRevoke: (peerId: string) => Promise<void>;
+  showAddModal: boolean;
+  onSetShowAddModal: (show: boolean) => void;
+}
+
+const PERMISSION_ITEMS: Array<{ key: string; label: string; desc: string }> = [
+  { key: "files", label: "File transfers", desc: "Auto-accept incoming files from this device." },
+  { key: "clipboard", label: "Clipboard", desc: "Allow incoming text to be applied to clipboard." },
+  { key: "ring", label: "Find Device", desc: "Allow this device to ring this PC." },
+  { key: "handoff", label: "Link handoff", desc: "Allow incoming URL open offers." },
+  { key: "notifications", label: "Notifications", desc: "Show forwarded notifications from this device." },
+  { key: "media", label: "Media controls", desc: "Allow remote play/pause and volume commands." },
+  { key: "health", label: "Device health", desc: "Receive battery and storage status updates." },
+];
+
+export function DevicesView({
+  runtime,
+  selectedPeerId,
+  onSelectPeer,
+  onNavigate,
+  getQrBootstrap,
+  onRequestPairing,
+  onSetPermission,
+  onRing,
+  onPublishHealth,
+  onSendNote,
+  onRevoke,
+  showAddModal,
+  onSetShowAddModal,
+}: DevicesViewProps) {
+  const [manualAddr, setManualAddr] = useState("");
+  const [noteDraft, setNoteDraft] = useState("");
+  const [actionStatus, setActionStatus] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [pairError, setPairError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const trusted = runtime?.trusted_peers ?? [];
+  const discovered = runtime?.discovered_peers ?? [];
+  const selectedPeer: RuntimeTrustedPeer | undefined = trusted.find(p => p.peer_id === selectedPeerId);
+
+  const handleManualPair = async () => {
+    setPairError("");
+    const parts = manualAddr.trim().split(":");
+    const host = parts[0]?.trim();
+    const port = Number(parts[1] ?? "42420");
+    if (!host || !Number.isInteger(port) || port <= 0 || port > 65535) {
+      setPairError("Enter a valid address such as 192.168.1.42:42420.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await onRequestPairing(host, port);
+      setManualAddr("");
+      onSetShowAddModal(false);
+    } catch (e) {
+      setPairError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (selectedPeer) {
+    const health = selectedPeer.health;
+    const isFresh = health ? Date.now() - health.sampled_at_ms <= health.stale_after_ms : false;
+    return (
+      <div className="main-container">
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => onSelectPeer(null)}>
+            <ArrowLeft size={15} /> All devices
+          </button>
+        </div>
+
+        <div className="card" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, flexWrap: "wrap" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
+            <div className="row-icon" style={{ width: 54, height: 54, borderRadius: 14 }}>
+              <DeviceIcon type={selectedPeer.device_type} size={28} />
+            </div>
+            <div>
+              <h1 className="page-title" style={{ fontSize: 22 }}>{selectedPeer.name}</h1>
+              <div style={{ display: "flex", alignItems: "center", gap: 12, marginTop: 4, fontSize: 13, color: "var(--text-secondary)" }}>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 6, color: selectedPeer.online ? "var(--connected)" : "var(--text-muted)" }}>
+                  <span className={`status-dot ${selectedPeer.online ? "online" : "offline"}`} />
+                  {selectedPeer.online ? "Connected" : "Offline"}
+                </span>
+                {isFresh && health?.battery_percent != null && (
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                    {health.charging ? <BatteryCharging size={14} /> : <Battery size={14} />}
+                    {health.battery_percent}%
+                  </span>
+                )}
+                {isFresh && health?.storage_free_bytes != null && health?.storage_total_bytes != null && (
+                  <span>{formatBytes(health.storage_free_bytes)} free of {formatBytes(health.storage_total_bytes)}</span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button type="button" className="btn btn-sm" disabled={!selectedPeer.online} onClick={async () => {
+              setActionStatus(""); setActionError("");
+              try { await onRing(selectedPeer.peer_id, true); setActionStatus(`Ringing ${selectedPeer.name}.`); }
+              catch (e) { setActionError(e instanceof Error ? e.message : String(e)); }
+            }}>
+              <Volume2 size={14} /> Find device
+            </button>
+            <button type="button" className="btn btn-sm" disabled={!selectedPeer.online} onClick={async () => {
+              setActionStatus(""); setActionError("");
+              try { await onPublishHealth(selectedPeer.peer_id); setActionStatus(`Shared PC health with ${selectedPeer.name}.`); }
+              catch (e) { setActionError(e instanceof Error ? e.message : String(e)); }
+            }}>
+              <HeartPulse size={14} /> Share health
+            </button>
+            <button type="button" className="btn btn-danger btn-sm" onClick={async () => {
+              await onRevoke(selectedPeer.peer_id);
+              onSelectPeer(null);
+            }}>
+              <Trash2 size={14} /> Remove
+            </button>
+          </div>
+        </div>
+
+        {actionError && <div className="alert danger">{actionError}</div>}
+        {actionStatus && <div className="alert ok">{actionStatus}</div>}
+
+        {/* Quick actions for this device */}
+        <div className="quick-grid" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))" }}>
+          <button type="button" className="quick-tile" onClick={() => onNavigate("files")}><FileUp size={20} />Files</button>
+          <button type="button" className="quick-tile" onClick={() => onNavigate("gallery")}><ImageIcon size={20} />Gallery</button>
+          <button type="button" className="quick-tile" onClick={() => onNavigate("clipboard")}><Clipboard size={20} />Clipboard</button>
+          <button type="button" className="quick-tile" onClick={() => onNavigate("files")}><FolderSync size={20} />Sync</button>
+          <button type="button" className="quick-tile" onClick={() => onNavigate("notifications")}><Bell size={20} />Alerts</button>
+        </div>
+
+        {/* Send quick note */}
+        <div className="card" style={{ display: "flex", gap: 10, alignItems: "center" }}>
+          <input
+            className="input"
+            style={{ flex: 1 }}
+            placeholder={`Send a quick note to ${selectedPeer.name}…`}
+            value={noteDraft}
+            onChange={e => setNoteDraft(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === "Enter" && noteDraft.trim()) {
+                void onSendNote(selectedPeer.peer_id, noteDraft.trim()).then(() => {
+                  setActionStatus(`Note delivered to ${selectedPeer.name}.`);
+                  setNoteDraft("");
+                }).catch(err => setActionError(String(err)));
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={!selectedPeer.online || !noteDraft.trim()}
+            onClick={async () => {
+              try {
+                await onSendNote(selectedPeer.peer_id, noteDraft.trim());
+                setActionStatus(`Note delivered to ${selectedPeer.name}.`);
+                setNoteDraft("");
+              } catch (err) {
+                setActionError(err instanceof Error ? err.message : String(err));
+              }
+            }}
+          >
+            <Send size={14} /> Send
+          </button>
+        </div>
+
+        {/* Permissions */}
+        <div className="card">
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+            <Shield size={16} style={{ color: "var(--accent)" }} />
+            <h3 className="section-heading">Permissions for {selectedPeer.name}</h3>
+          </div>
+          <div>
+            {PERMISSION_ITEMS.map(item => {
+              const enabled = selectedPeer.allowed_native_actions.includes(item.key);
+              return (
+                <div key={item.key} className="settings-row">
+                  <div>
+                    <div className="settings-row-title">{item.label}</div>
+                    <div className="settings-row-desc">{item.desc}</div>
+                  </div>
+                  <ToggleSwitch
+                    checked={enabled}
+                    label={`${item.label} for ${selectedPeer.name}`}
+                    onChange={next => void onSetPermission(selectedPeer.peer_id, item.key, next)}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="main-container">
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">Devices</h1>
+          <p className="page-subtitle">Manage paired devices and pair new phones or tablets nearby.</p>
+        </div>
+        <button type="button" className="btn btn-primary" onClick={() => onSetShowAddModal(true)}>
+          <Plus size={15} strokeWidth={2.5} /> Add device
+        </button>
+      </div>
+
+      <section>
+        <div className="section-row">
+          <h2 className="section-heading">Paired devices ({trusted.length})</h2>
+        </div>
+        {trusted.length === 0 ? (
+          <EmptyState
+            icon={<QrCode size={32} strokeWidth={1.5} />}
+            title="No paired devices yet"
+            description="Add your Android phone or tablet using a pairing QR code or nearby discovery."
+            action={<button type="button" className="btn btn-primary" onClick={() => onSetShowAddModal(true)}>Add device</button>}
+          />
+        ) : (
+          <div className="device-grid">
+            {trusted.map(peer => (
+              <button key={peer.peer_id} type="button" className="device-card" onClick={() => onSelectPeer(peer.peer_id)}>
+                <div className="device-card-icon">
+                  <DeviceIcon type={peer.device_type} size={24} />
+                </div>
+                <div className="device-card-name">{peer.name}</div>
+                <div className={`device-card-status ${peer.online ? "" : "offline"}`}>
+                  <span className={`status-dot ${peer.online ? "online" : "offline"}`} />
+                  {peer.online ? "Connected" : "Offline"}
+                </div>
+                <div className="device-card-meta">
+                  {peer.last_seen_ms ? `Seen ${formatRelativeTime(peer.last_seen_ms)}` : "Paired"}
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section>
+        <div className="section-row">
+          <h2 className="section-heading">Nearby unpaired devices</h2>
+        </div>
+        {discovered.length === 0 ? (
+          <div className="list-row" style={{ color: "var(--text-secondary)", fontSize: 13 }}>
+            Scanning your local network for Unify devices…
+          </div>
+        ) : (
+          <div className="list-stack">
+            {discovered.map(d => (
+              <div key={d.temp_id} className="list-row">
+                <div className="row-icon"><DeviceIcon type={d.device_type} size={18} /></div>
+                <div className="row-body">
+                  <div className="row-title">{d.display_name}</div>
+                  <div className="row-subtitle">Available nearby</div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    try { await onRequestPairing(d.host, d.port); }
+                    catch (e) { setPairError(e instanceof Error ? e.message : String(e)); }
+                    finally { setBusy(false); }
+                  }}
+                >
+                  Pair
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Add Device Modal */}
+      {showAddModal && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Add device" onClick={() => onSetShowAddModal(false)}>
+          <div className="modal-card" onClick={e => e.stopPropagation()}>
+            <div>
+              <h2 className="section-heading">Add a device</h2>
+              <p className="page-subtitle" style={{ fontSize: 13 }}>
+                Scan this code from Unify on your Android phone or tablet.
+              </p>
+            </div>
+            <QrCodeCard getQrBootstrap={getQrBootstrap} />
+            <div style={{ borderTop: "1px solid var(--border-subtle)", paddingTop: 12, display: "flex", flexDirection: "column", gap: 8 }}>
+              <label style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>Or connect by address</label>
+              <div style={{ display: "flex", gap: 8 }}>
+                <input
+                  className="input"
+                  style={{ flex: 1 }}
+                  placeholder="192.168.1.42:42420"
+                  value={manualAddr}
+                  onChange={e => setManualAddr(e.target.value)}
+                />
+                <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void handleManualPair()}>
+                  Connect
+                </button>
+              </div>
+              {pairError && <div className="alert danger">{pairError}</div>}
+            </div>
+            <div style={{ display: "flex", justifyContent: "flex-end" }}>
+              <button type="button" className="btn" onClick={() => onSetShowAddModal(false)}>Close</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { Headphones, Mic, Square, Volume2, VolumeX } from "lucide-react";
 import type { MediaSession, RuntimeTrustedPeer } from "../hooks/useUnifyAgent";
+import { parseMediaPacketBatch } from "../lib/binaryIpc";
 
 interface Props {
   peers: RuntimeTrustedPeer[];
@@ -11,7 +13,8 @@ interface Props {
 }
 
 export function AudioStreamingPanel({ peers, sessions, request, approve, packets, stop }: Props) {
-  const [target, setTarget] = useState("");
+  const androidPeers = peers.filter(peer => ["phone", "tablet", "android"].includes(peer.device_type));
+  const [target, setTarget] = useState(() => androidPeers.find(p => p.online)?.peer_id ?? androidPeers[0]?.peer_id ?? "");
   const [busy, setBusy] = useState(false);
   const [sessionId, setSessionId] = useState("");
   const [status, setStatus] = useState("");
@@ -48,20 +51,16 @@ export function AudioStreamingPanel({ peers, sessions, request, approve, packets
     async function pump() {
       if (stopped) return;
       try {
-        const bytes = await operations.current.packets(sessionId);
+        const rawBytes = await operations.current.packets(sessionId);
         if (stopped) return;
-        const view = new DataView(bytes);
-        let offset = 0;
-        while (offset + 21 <= view.byteLength) {
-          const length = view.getUint32(offset, true);
-          offset += 21;
-          if (length !== 1920 || offset + length > view.byteLength) throw new Error("Invalid mono PCM packet");
+        const batch = parseMediaPacketBatch(rawBytes, { exactPayloadLength: 1920, label: "mono PCM audio" });
+        for (const packet of batch) {
           if (nextTime < audio.currentTime) nextTime = audio.currentTime + settings.current.latency / 1000;
-          if (nextTime - audio.currentTime > 0.35) { offset += length; continue; }
+          if (nextTime - audio.currentTime > 0.35) continue;
           const buffer = audio.createBuffer(1, 960, 48000);
           const channel = buffer.getChannelData(0);
-          for (let i = 0; i < channel.length; i++) channel[i] = view.getInt16(offset + i * 2, true) / 32768;
-          offset += length;
+          const pcmView = new DataView(packet.payload.buffer, packet.payload.byteOffset, packet.payload.byteLength);
+          for (let i = 0; i < channel.length; i++) channel[i] = pcmView.getInt16(i * 2, true) / 32768;
           const player = audio.createBufferSource();
           player.buffer = buffer; player.connect(node);
           scheduled.add(player);
@@ -72,7 +71,7 @@ export function AudioStreamingPanel({ peers, sessions, request, approve, packets
         if (performance.now() - lastReport > 500) { setPlayed(samplesPlayed); lastReport = performance.now(); }
         timer = window.setTimeout(() => void pump(), 20);
       } catch (error) {
-        if (!stopped) { setStatus(String(error)); void operations.current.stop(sessionId); }
+        if (!stopped) { setStatus(error instanceof Error ? error.message : String(error)); void operations.current.stop(sessionId); }
       }
     }
     void pump();
@@ -97,36 +96,104 @@ export function AudioStreamingPanel({ peers, sessions, request, approve, packets
     } catch (failure) {
       if (context.current) void context.current.close();
       context.current = undefined; output.current = undefined;
-      setStatus(String(failure));
+      setStatus(failure instanceof Error ? failure.message : String(failure));
     } finally { setBusy(false); }
   }
 
   const sourceActive = source?.state === "pending" || source?.state === "active";
   const receiving = !!sessionId && !ended;
-  return <section className="card" aria-live="polite">
-    <h2>Audio streaming</h2>
-    <p>To listen to this PC on Android, request PC audio from Unify Tools on that device.</p>
-    {sourceActive && source && <div className="card">
-      <h3>{source.state === "pending" ? "PC audio request" : "Sharing Windows audio"}</h3>
-      <p>{sourcePeer?.name ?? "Paired device"} · {source.state} · default Windows output</p>
-      {source.state === "pending" && <button disabled={busy} onClick={async () => { setBusy(true); try { await approve(source.session_id); setStatus("Starting Windows audio capture"); } catch (error) { setStatus(String(error)); } finally { setBusy(false); } }}>Allow audio sharing</button>}
-      <button onClick={() => void stop(source.session_id)}>{source.state === "pending" ? "Decline" : "Stop sharing"}</button>
-    </div>}
-    {source?.error && <p role="alert">{source.error}</p>}
-    <h3>Listen to Android microphone</h3>
-    <select aria-label="Microphone device" value={target} disabled={receiving || busy} onChange={event => setTarget(event.target.value)}>
-      <option value="">Select device</option>
-      {peers.filter(peer => ["phone", "tablet", "android"].includes(peer.device_type)).map(peer => <option key={peer.peer_id} value={peer.peer_id}>{peer.name} · {peer.online ? "Online" : "Offline"}</option>)}
-    </select>
-    <button disabled={!selected?.online || busy || receiving} onClick={() => void listenMic()}>Request microphone</button>
-    <button disabled={!receiving} onClick={() => { void stop(sessionId); setSessionId(""); }}>Stop listening</button>
-    {receiving && <p>{microphone?.state ?? "Waiting for phone approval"} · {(played / 48000).toFixed(1)} seconds of audio scheduled</p>}
-    <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginTop: 12 }}>
-      <label>Volume <input type="range" min={0} max={1} step={0.01} value={gain} onChange={event => setGain(Number(event.target.value))} /></label>
-      <label><input type="checkbox" checked={muted} onChange={event => setMuted(event.target.checked)} /> Mute</label>
-      <label>Buffer <select value={latency} onChange={event => setLatency(Number(event.target.value))}><option value={60}>60 ms</option><option value={100}>100 ms</option><option value={160}>160 ms</option></select></label>
+
+  return (
+    <div style={{ display: "grid", gap: 14 }} aria-live="polite">
+      {sourceActive && source && (
+        <div className="list-row" style={{ borderColor: "var(--accent-border)", background: "var(--accent-soft)" }}>
+          <div className="row-icon"><Headphones size={18} /></div>
+          <div className="row-body">
+            <div className="row-title">{source.state === "pending" ? "PC audio request" : "Sharing Windows audio"}</div>
+            <div className="row-subtitle">{sourcePeer?.name ?? "Paired device"} · Default output</div>
+          </div>
+          {source.state === "pending" && (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                try { await approve(source.session_id); setStatus("Windows audio sharing started."); }
+                catch (err) { setStatus(err instanceof Error ? err.message : String(err)); }
+                finally { setBusy(false); }
+              }}
+            >
+              Allow
+            </button>
+          )}
+          <button type="button" className="btn btn-danger btn-sm" onClick={() => void stop(source.session_id)}>
+            {source.state === "pending" ? "Decline" : "Stop"}
+          </button>
+        </div>
+      )}
+
+      <div className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+          <div>
+            <h3 className="section-heading">Wireless microphone</h3>
+            <p className="page-subtitle" style={{ fontSize: 13 }}>
+              Receive live microphone audio from your Android device inside Unify.
+            </p>
+          </div>
+          {receiving && (
+            <span className="pill ok">
+              <span className="status-dot online" />
+              {microphone?.state === "active" ? `${(played / 48000).toFixed(1)}s received` : "Waiting for approval"}
+            </span>
+          )}
+        </div>
+
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <select className="select" aria-label="Microphone device" value={target} disabled={receiving || busy} onChange={e => setTarget(e.target.value)}>
+            <option value="">Select device…</option>
+            {androidPeers.map(peer => (
+              <option key={peer.peer_id} value={peer.peer_id}>{peer.name} · {peer.online ? "Online" : "Offline"}</option>
+            ))}
+          </select>
+          {!receiving ? (
+            <button type="button" className="btn btn-primary" disabled={!selected?.online || busy} onClick={() => void listenMic()}>
+              <Mic size={14} /> Request microphone
+            </button>
+          ) : (
+            <button type="button" className="btn btn-danger" onClick={() => { void stop(sessionId); setSessionId(""); }}>
+              <Square size={13} /> Stop listening
+            </button>
+          )}
+        </div>
+
+        <div style={{ display: "flex", gap: 16, flexWrap: "wrap", alignItems: "center" }}>
+          <button type="button" className="btn-icon" aria-label={muted ? "Unmute" : "Mute"} onClick={() => setMuted(m => !m)}>
+            {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+          </button>
+          <input
+            type="range"
+            aria-label="Microphone playback volume"
+            min={0}
+            max={1}
+            step={0.01}
+            value={gain}
+            onChange={e => setGain(Number(e.target.value))}
+            style={{ width: 140 }}
+          />
+          <select className="select" aria-label="Audio buffer" value={latency} onChange={e => setLatency(Number(e.target.value))}>
+            <option value={60}>Low latency (60 ms)</option>
+            <option value={100}>Balanced (100 ms)</option>
+            <option value={160}>Stable (160 ms)</option>
+          </select>
+        </div>
+
+        {(status || microphone?.error || source?.error) && (
+          <div className={`alert ${microphone?.error || source?.error ? "danger" : ""}`} role="status">
+            {microphone?.error ?? source?.error ?? status}
+          </div>
+        )}
+      </div>
     </div>
-    <p>Microphone audio plays through Unify. Windows system microphone registration requires the separate virtual microphone driver.</p>
-    {(status || microphone?.error) && <p role="status">{microphone?.error ?? status}</p>}
-  </section>;
+  );
 }

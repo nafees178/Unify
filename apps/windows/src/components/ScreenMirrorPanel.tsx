@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { Maximize2, MonitorPlay, Square } from "lucide-react";
 import type { MediaSession, RuntimeTrustedPeer } from "../hooks/useUnifyAgent";
+import { parseMediaPacketBatch } from "../lib/binaryIpc";
 
 interface Props {
   peers: RuntimeTrustedPeer[];
@@ -21,7 +23,8 @@ function avcCodec(data: Uint8Array): string | undefined {
 }
 
 export function ScreenMirrorPanel({ peers, sessions, request, packets, stop }: Props) {
-  const [target, setTarget] = useState("");
+  const androidPeers = peers.filter(peer => ["phone", "tablet", "android"].includes(peer.device_type));
+  const [target, setTarget] = useState(() => androidPeers.find(p => p.online)?.peer_id ?? androidPeers[0]?.peer_id ?? "");
   const [resolution, setResolution] = useState(720);
   const [fps, setFps] = useState(20);
   const [bitrate, setBitrate] = useState(2000);
@@ -54,25 +57,17 @@ export function ScreenMirrorPanel({ peers, sessions, request, packets, stop }: P
     async function pump() {
       if (cancelled) return;
       try {
-        const bytes = await operations.current.packets(sessionId);
+        const rawBytes = await operations.current.packets(sessionId);
         if (cancelled) return;
-        measuredBytes += bytes.byteLength;
+        const batch = parseMediaPacketBatch(rawBytes, { label: "video" });
+        for (const packet of batch) measuredBytes += packet.payload.byteLength;
         const now = performance.now();
         if (now - lastRateAt >= 1000) {
           setThroughput(measuredBytes * 8 / ((now - lastRateAt) * 1000));
           measuredBytes = 0; lastRateAt = now;
         }
-        const view = new DataView(bytes);
-        let offset = 0;
-        while (offset + 21 <= view.byteLength) {
-          const length = view.getUint32(offset, true);
-          const sequence = Number(view.getBigUint64(offset + 4, true));
-          const timestamp = Number(view.getBigUint64(offset + 12, true));
-          const key = view.getUint8(offset + 20) !== 0;
-          offset += 21;
-          if (!length || offset + length > view.byteLength) throw new Error("Invalid video packet received");
-          const encoded = new Uint8Array(bytes, offset, length);
-          offset += length;
+        for (const packet of batch) {
+          const { sequence, timestampUs: timestamp, keyFrame: key, payload: encoded } = packet;
           if (lastSequence !== undefined && sequence !== lastSequence + 1 || (decoder?.decodeQueueSize ?? 0) > 6) {
             decoder?.close(); decoder = undefined; needsKey = true;
           }
@@ -106,7 +101,7 @@ export function ScreenMirrorPanel({ peers, sessions, request, packets, stop }: P
         }
         animation = requestAnimationFrame(() => void pump());
       } catch (failure) {
-        if (!cancelled) { setError(String(failure)); void operations.current.stop(sessionId); }
+        if (!cancelled) { setError(failure instanceof Error ? failure.message : String(failure)); void operations.current.stop(sessionId); }
       }
     }
     void pump();
@@ -124,28 +119,92 @@ export function ScreenMirrorPanel({ peers, sessions, request, packets, stop }: P
     if (!selected?.online || busy || !decoderAvailable) return;
     setBusy(true); setError(""); setRendered(0);
     try { setSessionId(await request(target, resolution === 1080 ? 1920 : 1280, resolution, fps, bitrate)); }
-    catch (failure) { setError(String(failure)); }
+    catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
     finally { setBusy(false); }
   }
 
-  return <section className="card" aria-live="polite">
-    <h2>Mirror Android screen</h2>
-    <p>Request a screen-sharing session. Android presents its system capture consent and provides a local Stop control.</p>
-    {!decoderAvailable && <p role="alert">This WebView2 runtime does not expose a secure WebCodecs decoder.</p>}
-    <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-      <select aria-label="Source device" value={target} disabled={live || busy} onChange={event => setTarget(event.target.value)}>
-        <option value="">Select Android device</option>
-        {peers.filter(peer => ["phone", "tablet", "android"].includes(peer.device_type)).map(peer => <option key={peer.peer_id} value={peer.peer_id}>{peer.name} · {peer.online ? "Online" : "Offline"}</option>)}
-      </select>
-      <select aria-label="Resolution" value={resolution} disabled={live || busy} onChange={event => setResolution(Number(event.target.value))}><option value={720}>720p</option><option value={1080}>1080p</option></select>
-      <select aria-label="Frame rate" value={fps} disabled={live || busy} onChange={event => setFps(Number(event.target.value))}><option value={15}>15 FPS</option><option value={20}>20 FPS</option><option value={30}>30 FPS</option></select>
-      <select aria-label="Bitrate" value={bitrate} disabled={live || busy} onChange={event => setBitrate(Number(event.target.value))}><option value={1000}>1 Mbps</option><option value={2000}>2 Mbps</option><option value={4000}>4 Mbps</option><option value={8000}>8 Mbps</option></select>
-      <button disabled={live || busy || !selected?.online || !decoderAvailable} onClick={() => void start()}>Request screen</button>
-      <button disabled={!sessionId} onClick={() => { void stop(sessionId); setSessionId(""); setRendered(0); }}>Stop</button>
-      <button disabled={!rendered} onClick={() => void canvas.current?.requestFullscreen()}>Fullscreen</button>
+  return (
+    <div className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }} aria-live="polite">
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+        <div>
+          <h3 className="section-heading">Screen mirroring</h3>
+          <p className="page-subtitle" style={{ fontSize: 13 }}>
+            Your phone or tablet will prompt for capture permission and show an active Stop control.
+          </p>
+        </div>
+        {sessionId && (
+          <span className={`pill ${session?.state === "active" ? "ok" : session?.state === "failed" ? "danger" : "accent"}`}>
+            <span className={`status-dot ${session?.state === "active" ? "online" : session?.state === "failed" ? "danger" : "paused"}`} />
+            {session?.state === "active" ? "Live" : session?.state === "stopped" ? "Ended" : "Waiting for approval"}
+          </span>
+        )}
+      </div>
+
+      {!decoderAvailable && (
+        <div className="alert warn" role="alert">
+          This runtime does not expose a secure WebCodecs video decoder.
+        </div>
+      )}
+
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+        <select className="select" aria-label="Source device" value={target} disabled={live || busy} onChange={e => setTarget(e.target.value)}>
+          <option value="">Select Android device</option>
+          {androidPeers.map(peer => (
+            <option key={peer.peer_id} value={peer.peer_id}>{peer.name} · {peer.online ? "Online" : "Offline"}</option>
+          ))}
+        </select>
+        <select className="select" aria-label="Resolution" value={resolution} disabled={live || busy} onChange={e => setResolution(Number(e.target.value))}>
+          <option value={720}>720p</option>
+          <option value={1080}>1080p</option>
+        </select>
+        <select className="select" aria-label="Frame rate" value={fps} disabled={live || busy} onChange={e => setFps(Number(e.target.value))}>
+          <option value={15}>15 FPS</option>
+          <option value={20}>20 FPS</option>
+          <option value={30}>30 FPS</option>
+        </select>
+        <select className="select" aria-label="Bitrate" value={bitrate} disabled={live || busy} onChange={e => setBitrate(Number(e.target.value))}>
+          <option value={1000}>1 Mbps</option>
+          <option value={2000}>2 Mbps</option>
+          <option value={4000}>4 Mbps</option>
+          <option value={8000}>8 Mbps</option>
+        </select>
+
+        {!live ? (
+          <button type="button" className="btn btn-primary" disabled={busy || !selected?.online || !decoderAvailable} onClick={() => void start()}>
+            <MonitorPlay size={14} /> Mirror screen
+          </button>
+        ) : (
+          <button type="button" className="btn btn-danger" onClick={() => { void stop(sessionId); setSessionId(""); setRendered(0); }}>
+            <Square size={13} /> Stop
+          </button>
+        )}
+        <button type="button" className="btn" disabled={!rendered} onClick={() => void canvas.current?.requestFullscreen()}>
+          <Maximize2 size={14} /> Fullscreen
+        </button>
+      </div>
+
+      {error && <div className="alert danger" role="alert">{error}</div>}
+
+      <div style={{ position: "relative", background: "#090b10", borderRadius: "var(--radius-md)", border: "1px solid var(--border)", overflow: "hidden", minHeight: 260, display: "grid", placeItems: "center" }}>
+        <canvas ref={canvas} width={640} height={360} style={{ display: rendered ? "block" : "none", width: "100%", maxHeight: "62vh", objectFit: "contain" }} />
+        {!rendered && (
+          <div style={{ textAlign: "center", padding: 32, color: "var(--text-muted)" }}>
+            <MonitorPlay size={36} strokeWidth={1.4} style={{ marginBottom: 8 }} />
+            <div style={{ fontSize: 13.5 }}>
+              {live ? "Waiting for video frames from your device…" : "Select a device and click Mirror screen to begin."}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {sessionId && (
+        <div style={{ display: "flex", gap: 16, flexWrap: "wrap", fontSize: 12.5, color: "var(--text-secondary)" }}>
+          <span>Frames: {rendered}</span>
+          <span>Dropped: {session?.dropped_frames ?? 0}</span>
+          {session?.state === "active" && <span>Bitrate: {throughput.toFixed(2)} Mbps</span>}
+          {selected?.rtt_ms != null && <span>Latency: {selected.rtt_ms} ms</span>}
+        </div>
+      )}
     </div>
-    {error && <p role="alert">{error}</p>}
-    {sessionId && <p>{session?.state === "active" ? "Streaming" : session?.state === "stopped" ? "Session ended" : "Waiting for Android approval"} · {rendered} frames displayed · {session?.dropped_frames ?? 0} transport drops {session?.state === "active" && `· ${throughput.toFixed(2)} Mbps · peer RTT ${selected?.rtt_ms ?? "unavailable"} ms`}</p>}
-    <canvas ref={canvas} width={640} height={360} style={{ display: "block", width: "100%", maxHeight: "65vh", objectFit: "contain", background: "#10131a", marginTop: 12 }} />
-  </section>;
+  );
 }

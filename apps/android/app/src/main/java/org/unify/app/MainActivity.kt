@@ -85,6 +85,7 @@ import org.unify.app.stylus.UnifyStylusPad
 import org.unify.app.ui.QrCodePanel
 import org.unify.app.ui.QrScannerPanel
 import org.unify.app.ui.decodeQrImage
+import org.unify.app.ui.theme.UnifyTheme
 import org.unify.bridge.UnifyCoreBridge
 import java.io.File
 
@@ -121,8 +122,8 @@ class MainActivity : ComponentActivity() {
             null
         }
         setContent {
-            MaterialTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
+            UnifyTheme(darkTheme = true) {
+                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     UnifyApp(initialSharedText = sharedText, showNotifications = intent?.getBooleanExtra("show_notifications", false) == true, showTransfers = intent?.getBooleanExtra("show_transfers", false) == true)
                 }
             }

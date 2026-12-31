@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { HardDrive } from "lucide-react";
 
 interface Props {
   chooseFolder: (destination: boolean) => Promise<string | null>;
@@ -19,28 +20,40 @@ export function LocalBackupPanel({ chooseFolder, runBackup }: Props) {
         if (isDestination) setDestination(path); else setSource(path);
         setStatus("");
       }
-    } catch (error) { setStatus(String(error)); }
+    } catch (error) { setStatus(error instanceof Error ? error.message : String(error)); }
     finally { setBusy(false); }
   }
 
   async function backup() {
     setBusy(true);
-    setStatus("Comparing and verifying source files…");
+    setStatus("Comparing and verifying files…");
     try {
       const report = await runBackup(source, destination);
-      setStatus(report ? `${report.copied_files} files copied, ${report.skipped_unchanged} unchanged, ${report.conflict_copies} conflict copies (${report.copied_bytes.toLocaleString()} bytes).` : "Desktop runtime unavailable");
-    } catch (error) { setStatus(String(error)); }
+      setStatus(report ? `${report.copied_files} copied · ${report.skipped_unchanged} unchanged · ${report.conflict_copies} conflict copies` : "Desktop runtime unavailable");
+    } catch (error) { setStatus(error instanceof Error ? error.message : String(error)); }
     finally { setBusy(false); }
   }
 
-  return <div style={{ display: "grid", gap: 10 }}>
-    <h2 style={{ margin: 0 }}>Local folder backup</h2>
-    <p style={{ margin: 0, color: "var(--text-muted)" }}>Back up one local folder to another. Changed files keep both versions and unchanged files are skipped.</p>
-    <div style={{ display: "grid", gridTemplateColumns: "auto 1fr", alignItems: "center", gap: 8 }}>
-      <button disabled={busy} onClick={() => void selectFolder(false)}>Choose source</button><span style={{ overflowWrap: "anywhere" }}>{source || "No source selected"}</span>
-      <button disabled={busy} onClick={() => void selectFolder(true)}>Choose destination</button><span style={{ overflowWrap: "anywhere" }}>{destination || "No destination selected"}</span>
+  return (
+    <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+      <div>
+        <h3 className="section-heading">Local folder backup</h3>
+        <p className="page-subtitle" style={{ fontSize: 13 }}>
+          Skip unchanged files and keep both copies if a file changed in both folders.
+        </p>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "auto 1fr", alignItems: "center", gap: 10 }}>
+        <button type="button" className="btn" disabled={busy} onClick={() => void selectFolder(false)}>Source folder</button>
+        <span style={{ fontSize: 12.5, color: "var(--text-secondary)", overflowWrap: "anywhere" }}>{source || "Not selected"}</span>
+        <button type="button" className="btn" disabled={busy} onClick={() => void selectFolder(true)}>Destination</button>
+        <span style={{ fontSize: 12.5, color: "var(--text-secondary)", overflowWrap: "anywhere" }}>{destination || "Not selected"}</span>
+      </div>
+      <div>
+        <button type="button" className="btn btn-primary" disabled={busy || !source || !destination} onClick={() => void backup()}>
+          <HardDrive size={14} /> {busy ? "Backing up…" : "Run backup"}
+        </button>
+      </div>
+      {status && <div className="alert" role="status">{status}</div>}
     </div>
-    <button disabled={busy || !source || !destination} onClick={() => void backup()}>{busy ? "Working…" : "Run backup"}</button>
-    {status && <p role="status">{status}</p>}
-  </div>;
+  );
 }

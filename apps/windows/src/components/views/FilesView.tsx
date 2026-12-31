@@ -1,0 +1,167 @@
+import { useState } from "react";
+import { CheckCircle2, FileUp, FolderOpen, Send } from "lucide-react";
+import type { RuntimeSnapshot } from "../../hooks/useUnifyAgent";
+import { LocalBackupPanel } from "../LocalBackupPanel";
+import { RemoteSyncPanel } from "../RemoteSyncPanel";
+import { formatBytes, formatRelativeTime } from "../ui/DeviceIcon";
+import { ProgressBar } from "../ui/Primitives";
+
+interface FilesViewProps {
+  runtime: RuntimeSnapshot | null;
+  onPickAndSend: (peerId: string) => Promise<string>;
+  onOpenReceivedFile: (transferId: string, showFolder: boolean) => Promise<void>;
+  onOpenReceivedFolder: () => Promise<string | null>;
+  chooseSyncFolder: (destination: boolean) => Promise<string | null>;
+  configureDestination: (peerId: string) => Promise<boolean>;
+  clearDestination: (peerId: string) => Promise<void>;
+  syncToPeer: (peerId: string, source: string) => Promise<{ copied_files: number; skipped_unchanged: number; copied_bytes: number; conflict_copies: number }>;
+  runLocalBackup: (source: string, destination: string) => Promise<{ copied_files: number; skipped_unchanged: number; copied_bytes: number; conflict_copies: number } | null>;
+}
+
+export function FilesView({
+  runtime,
+  onPickAndSend,
+  onOpenReceivedFile,
+  onOpenReceivedFolder,
+  chooseSyncFolder,
+  configureDestination,
+  clearDestination,
+  syncToPeer,
+  runLocalBackup,
+}: FilesViewProps) {
+  const peers = runtime?.trusted_peers ?? [];
+  const transfers = runtime?.transfers ?? [];
+  const [target, setTarget] = useState(() => peers.find(p => p.online)?.peer_id ?? peers[0]?.peer_id ?? "");
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+  const [tab, setTab] = useState<"share" | "sync">("share");
+  const [dragActive, setDragActive] = useState(false);
+
+  const selectedPeer = peers.find(p => p.peer_id === target);
+
+  async function sendFiles() {
+    if (!selectedPeer?.online || busy) return;
+    setBusy(true);
+    setStatus("");
+    setError("");
+    try {
+      const msg = await onPickAndSend(target);
+      setStatus(msg || `Transfer queued to ${selectedPeer.name}.`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+        <div className="segmented" role="tablist">
+          <button type="button" role="tab" aria-selected={tab === "share"} className={tab === "share" ? "active" : ""} onClick={() => setTab("share")}>
+            Send & Transfers
+          </button>
+          <button type="button" role="tab" aria-selected={tab === "sync"} className={tab === "sync" ? "active" : ""} onClick={() => setTab("sync")}>
+            Folder Sync & Backup
+          </button>
+        </div>
+        <button type="button" className="btn btn-sm" onClick={() => void onOpenReceivedFolder()}>
+          <FolderOpen size={14} /> Open received folder
+        </button>
+      </div>
+
+      {tab === "share" ? (
+        <>
+          <div
+            className={`drop-zone ${dragActive ? "active" : ""}`}
+            onDragOver={e => { e.preventDefault(); setDragActive(true); }}
+            onDragLeave={() => setDragActive(false)}
+            onDrop={e => {
+              e.preventDefault();
+              setDragActive(false);
+              if (selectedPeer?.online) {
+                void sendFiles();
+              } else {
+                setError("Select an online device first, then choose files to send.");
+              }
+            }}
+          >
+            <div className="row-icon" style={{ width: 48, height: 48, borderRadius: 14 }}>
+              <FileUp size={24} />
+            </div>
+            <div style={{ fontSize: 16, fontWeight: 600 }}>Send files to your devices</div>
+            <div style={{ fontSize: 13, color: "var(--text-secondary)", maxWidth: 380 }}>
+              Choose a recipient device and pick files to transfer securely over your local network.
+            </div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "center", marginTop: 6 }}>
+              <select className="select" aria-label="File recipient" value={target} disabled={busy} onChange={e => setTarget(e.target.value)}>
+                <option value="">Select recipient…</option>
+                {peers.map(p => (
+                  <option key={p.peer_id} value={p.peer_id}>{p.name} · {p.online ? "Online" : "Offline"}</option>
+                ))}
+              </select>
+              <button type="button" className="btn btn-primary" disabled={!selectedPeer?.online || busy} onClick={() => void sendFiles()}>
+                <Send size={14} /> {busy ? "Sending…" : "Choose files"}
+              </button>
+            </div>
+          </div>
+
+          {error && <div className="alert danger" role="alert">{error}</div>}
+          {status && <div className="alert ok" role="status">{status}</div>}
+
+          <section>
+            <div className="section-row">
+              <h2 className="section-heading">Transfer history ({transfers.length})</h2>
+            </div>
+            {transfers.length === 0 ? (
+              <div className="list-row" style={{ color: "var(--text-secondary)", fontSize: 13 }}>
+                Files you send and receive will appear here with progress and verification status.
+              </div>
+            ) : (
+              <div className="list-stack">
+                {transfers.map(tx => {
+                  const pct = tx.total_bytes > 0 ? Math.round((tx.committed_bytes / tx.total_bytes) * 100) : 0;
+                  const done = tx.state === "completed";
+                  return (
+                    <div key={tx.transfer_id} className="list-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                        <div className={`row-icon ${done ? "ok" : ""}`}>
+                          {done ? <CheckCircle2 size={17} /> : <FileUp size={17} />}
+                        </div>
+                        <div className="row-body">
+                          <div className="row-title">{tx.file_name}</div>
+                          <div className="row-subtitle">
+                            {tx.direction === "receive" ? "From" : "To"} {tx.peer_name} · {formatBytes(tx.committed_bytes)} / {formatBytes(tx.total_bytes)} · {tx.state} · {formatRelativeTime(tx.updated_at_ms)}
+                          </div>
+                        </div>
+                        {tx.saved_path && (
+                          <div style={{ display: "flex", gap: 6 }}>
+                            <button type="button" className="btn btn-sm" onClick={() => void onOpenReceivedFile(tx.transfer_id, false)}>Open</button>
+                            <button type="button" className="btn btn-sm btn-ghost" onClick={() => void onOpenReceivedFile(tx.transfer_id, true)}>Folder</button>
+                          </div>
+                        )}
+                      </div>
+                      {!done && <ProgressBar value={pct} tone="accent" />}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <RemoteSyncPanel
+            peers={peers}
+            chooseFolder={chooseSyncFolder}
+            configureDestination={configureDestination}
+            clearDestination={clearDestination}
+            sync={syncToPeer}
+          />
+          <LocalBackupPanel chooseFolder={chooseSyncFolder} runBackup={runLocalBackup} />
+        </div>
+      )}
+    </div>
+  );
+}

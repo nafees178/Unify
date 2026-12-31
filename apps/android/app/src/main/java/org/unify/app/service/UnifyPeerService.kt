@@ -291,7 +291,13 @@ class UnifyPeerService : Service() {
                         val download = action.getString("download_id")
                         UnifyGallery.originalUri(peer, item) != null && galleryQueue.trySend(GalleryJob(peer, item, download)).isSuccess
                     }
-                    "media" -> org.unify.app.media.UnifyMediaControl.executeRemote(this@UnifyPeerService, action.getString("command"))
+                    "media" -> {
+                        val result = org.unify.app.media.UnifyMediaControl.executeRemoteDetailed(this@UnifyPeerService, action.getString("command"))
+                        if (!result.ok) {
+                            android.util.Log.w("UnifyMedia", "Remote media '${action.optString("command")}' failed [${result.code}]: ${result.message}")
+                        }
+                        result.ok
+                    }
                     "clipboard" -> {
                         val privateMode = getSharedPreferences("unify_prefs", Context.MODE_PRIVATE).getBoolean("private_clipboard", false)
                         if (privateMode || !MainActivity.hasActiveWindow) {

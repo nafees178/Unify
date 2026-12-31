@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
+import { ChevronLeft, ChevronRight, MessageSquare, Phone, Search, Users } from "lucide-react";
 import type { ContactPage, RuntimeTrustedPeer } from "../hooks/useUnifyAgent";
+import { EmptyState } from "./ui/Primitives";
 
 interface Props {
   peers: RuntimeTrustedPeer[];
@@ -9,72 +11,205 @@ interface Props {
 
 export function CommunicationsPanel({ peers, browse, offer }: Props) {
   const phones = peers.filter(peer => ["phone", "tablet", "android"].includes(peer.device_type));
-  const [target, setTarget] = useState("");
+  const [target, setTarget] = useState(() => phones.find(p => p.online)?.peer_id ?? phones[0]?.peer_id ?? "");
+  const [tab, setTab] = useState<"contacts" | "calls" | "messages">("contacts");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState<ContactPage>();
   const [phone, setPhone] = useState("");
   const [body, setBody] = useState("");
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
   const selected = phones.find(peer => peer.peer_id === target);
   const online = selected?.online === true;
 
   useEffect(() => {
-    if (!online) { setPage(undefined); setPhone(""); setBody(""); }
+    if (!online) { setPage(undefined); }
   }, [online, target]);
 
   async function load(offset = 0) {
     if (!online || busy) return;
-    setBusy(true); setStatus("");
+    setBusy(true); setStatus(""); setError("");
     try { setPage(await browse(target, offset, search)); }
-    catch (error) { setPage(undefined); setStatus(String(error)); }
+    catch (err) { setPage(undefined); setError(err instanceof Error ? err.message : String(err)); }
     finally { setBusy(false); }
   }
 
   async function send(action: "dial" | "message") {
-    if (!online || busy) return;
-    setBusy(true); setStatus("");
+    if (!online || busy || !phone.trim()) return;
+    setBusy(true); setStatus(""); setError("");
     try {
       await offer(target, action, phone.trim(), action === "message" ? body : "");
-      setStatus(`Request sent to ${selected?.name}. Confirm there to open ${action === "dial" ? "the dialer" : "the message composer"}.`);
-    } catch (error) { setStatus(String(error)); }
-    finally { setBusy(false); }
+      setStatus(`Offer sent to ${selected?.name}. Confirm on your phone to open ${action === "dial" ? "the dialer" : "Messages"}.`);
+      if (action === "message") setBody("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
   }
 
-  return <section className="card" aria-live="polite">
-    <h2>Contacts, calls and messages</h2>
-    <p>Choose a phone, then allow contact browsing and communication requests from its Unify Tools screen.</p>
-    <select aria-label="Source phone" value={target} disabled={busy} onChange={event => { setTarget(event.target.value); setStatus(""); setPage(undefined); setPhone(""); setBody(""); }}>
-      <option value="">Select a phone</option>
-      {phones.map(peer => <option key={peer.peer_id} value={peer.peer_id}>{peer.name} · {peer.online ? "Online" : "Offline"}</option>)}
-    </select>
-    <div style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "16px 0" }}>
-      <input aria-label="Search contacts" placeholder="Search contacts" value={search} maxLength={60} disabled={busy} onChange={event => { setSearch(event.target.value); setPage(undefined); }} />
-      <button disabled={!online || busy} onClick={() => void load()}>Browse contacts</button>
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <div className="card card-compact" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+        <div className="segmented" role="tablist" aria-label="Communications view">
+          <button type="button" role="tab" aria-selected={tab === "contacts"} className={tab === "contacts" ? "active" : ""} onClick={() => setTab("contacts")}>
+            <Users size={13} style={{ verticalAlign: "-2px", marginRight: 5 }} />Contacts
+          </button>
+          <button type="button" role="tab" aria-selected={tab === "calls"} className={tab === "calls" ? "active" : ""} onClick={() => setTab("calls")}>
+            <Phone size={13} style={{ verticalAlign: "-2px", marginRight: 5 }} />Calls
+          </button>
+          <button type="button" role="tab" aria-selected={tab === "messages"} className={tab === "messages" ? "active" : ""} onClick={() => setTab("messages")}>
+            <MessageSquare size={13} style={{ verticalAlign: "-2px", marginRight: 5 }} />Messages
+          </button>
+        </div>
+        <select
+          className="select"
+          aria-label="Source phone"
+          value={target}
+          disabled={busy}
+          onChange={e => { setTarget(e.target.value); setStatus(""); setError(""); setPage(undefined); }}
+        >
+          <option value="">Select phone…</option>
+          {phones.map(peer => (
+            <option key={peer.peer_id} value={peer.peer_id}>{peer.name} · {peer.online ? "Online" : "Offline"}</option>
+          ))}
+        </select>
+      </div>
+
+      {error && <div className="alert danger" role="alert">{error}</div>}
+      {status && <div className="alert ok" role="status">{status}</div>}
+
+      {tab === "contacts" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <div style={{ display: "flex", gap: 8 }}>
+            <div className="topbar-search" style={{ flex: 1, width: "auto" }}>
+              <Search size={14} />
+              <input
+                aria-label="Search contacts"
+                placeholder="Search contacts by name or number…"
+                value={search}
+                maxLength={60}
+                disabled={busy}
+                onChange={e => setSearch(e.target.value)}
+                onKeyDown={e => { if (e.key === "Enter") void load(0); }}
+              />
+            </div>
+            <button type="button" className="btn btn-primary" disabled={!online || busy} onClick={() => void load(0)}>
+              {busy ? "Loading…" : "Load contacts"}
+            </button>
+          </div>
+
+          {!online ? (
+            <EmptyState
+              icon={<Users size={30} strokeWidth={1.5} />}
+              title="No phone connected"
+              description="Connect your Android phone to browse authorized contacts and send call or message offers."
+            />
+          ) : !page ? (
+            <EmptyState
+              icon={<Users size={30} strokeWidth={1.5} />}
+              title={`Browse contacts from ${selected?.name}`}
+              description="Requires contact access approval on your phone."
+              action={<button type="button" className="btn btn-primary" disabled={busy} onClick={() => void load(0)}>Browse contacts</button>}
+            />
+          ) : page.entries.length === 0 ? (
+            <EmptyState
+              icon={<Users size={30} strokeWidth={1.5} />}
+              title="No matching contacts"
+              description="Try a different search term or check contact permissions on your phone."
+            />
+          ) : (
+            <>
+              <div className="list-stack">
+                {page.entries.map((contact, idx) => (
+                  <div key={`${contact.phone_number}-${idx}`} className="list-row">
+                    <div className="row-icon">{contact.display_name.slice(0, 1).toUpperCase() || "?"}</div>
+                    <div className="row-body">
+                      <div className="row-title">{contact.display_name}</div>
+                      <div className="row-subtitle">{contact.phone_number}</div>
+                    </div>
+                    <button type="button" className="btn btn-sm" onClick={() => { setPhone(contact.phone_number); setTab("calls"); }}>
+                      <Phone size={13} /> Call
+                    </button>
+                    <button type="button" className="btn btn-sm" onClick={() => { setPhone(contact.phone_number); setTab("messages"); }}>
+                      <MessageSquare size={13} /> Message
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+                <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void load(0)}><ChevronLeft size={14} /> First</button>
+                <button type="button" className="btn btn-sm" disabled={busy || !page.has_more} onClick={() => void load(page.next_offset)}>Next <ChevronRight size={14} /></button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {tab === "calls" && (
+        <div className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <div>
+            <h3 className="section-heading">Place a call via your phone</h3>
+            <p className="page-subtitle" style={{ fontSize: 13 }}>
+              Opens the native dialer on {selected?.name ?? "your selected phone"} after your confirmation.
+            </p>
+          </div>
+          <input
+            className="input"
+            type="tel"
+            aria-label="Phone number"
+            placeholder="+1 555 010 2000"
+            value={phone}
+            maxLength={64}
+            disabled={busy || !online}
+            onChange={e => setPhone(e.target.value)}
+          />
+          <div style={{ display: "flex", gap: 8 }}>
+            <button type="button" className="btn btn-primary" disabled={!online || busy || !phone.trim()} onClick={() => void send("dial")}>
+              <Phone size={14} /> Send dial offer
+            </button>
+          </div>
+          <div className="alert">
+            Cellular audio routing over PC speakers (Bluetooth HFP) is not yet available on Windows; calls stay on your phone.
+          </div>
+        </div>
+      )}
+
+      {tab === "messages" && (
+        <div className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <div>
+            <h3 className="section-heading">Compose a message</h3>
+            <p className="page-subtitle" style={{ fontSize: 13 }}>
+              Draft here and confirm on {selected?.name ?? "your selected phone"} to open its Messages app.
+            </p>
+          </div>
+          <input
+            className="input"
+            type="tel"
+            aria-label="Recipient phone number"
+            placeholder="Recipient phone number"
+            value={phone}
+            maxLength={64}
+            disabled={busy || !online}
+            onChange={e => setPhone(e.target.value)}
+          />
+          <textarea
+            className="textarea"
+            aria-label="Message draft"
+            placeholder="Write a message…"
+            value={body}
+            maxLength={1000}
+            disabled={busy || !online}
+            onChange={e => setBody(e.target.value)}
+          />
+          <div style={{ display: "flex", gap: 8 }}>
+            <button type="button" className="btn btn-primary" disabled={!online || busy || !phone.trim()} onClick={() => void send("message")}>
+              <MessageSquare size={14} /> Send message offer
+            </button>
+          </div>
+        </div>
+      )}
     </div>
-    {page && online && <>
-      {page.entries.length === 0 && <p>No matching contacts.</p>}
-      <div style={{ display: "grid", gap: 8 }}>
-        {page.entries.map((contact, index) => <button key={`${contact.phone_number}-${index}`} disabled={busy} onClick={() => setPhone(contact.phone_number)} style={{ textAlign: "left" }}>
-          <strong>{contact.display_name}</strong> · {contact.phone_number}
-        </button>)}
-      </div>
-      <div style={{ display: "flex", gap: 8, margin: "12px 0" }}>
-        <button disabled={busy} onClick={() => void load()}>First page</button>
-        <button disabled={busy || !page.has_more} onClick={() => void load(page.next_offset)}>Next page</button>
-        <button disabled={busy} onClick={() => { setPage(undefined); setPhone(""); }}>Clear contacts</button>
-      </div>
-    </>}
-    <div style={{ display: "grid", gap: 8, marginTop: 16 }}>
-      <label>Phone number <input value={phone} disabled={busy || !online} onChange={event => setPhone(event.target.value)} maxLength={64} type="tel" /></label>
-      <label>Message draft <textarea value={body} disabled={busy || !online} maxLength={1000} onChange={event => setBody(event.target.value)} /></label>
-      <div style={{ display: "flex", gap: 8 }}>
-        <button disabled={!online || busy || !phone.trim()} onClick={() => void send("dial")}>Call</button>
-        <button disabled={!online || busy || !phone.trim()} onClick={() => void send("message")}>Message</button>
-      </div>
-    </div>
-    {busy && <p>Waiting for the phone…</p>}
-    {status && <p role="status">{status}</p>}
-    <p style={{ color: "var(--text-muted)" }}>Calls and SMS are placed using the phone's native apps after local confirmation. Cellular audio and SMS history require additional platform integrations.</p>
-  </section>;
+  );
 }

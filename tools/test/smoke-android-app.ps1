@@ -10,22 +10,35 @@ $ErrorActionPreference = 'Stop'
 $apk = (Resolve-Path -LiteralPath $ApkPath).Path
 
 function Invoke-Adb([string[]]$Arguments, [int]$TimeoutSeconds = 45) {
-    $temporary = Join-Path ([System.IO.Path]::GetTempPath()) ('unify-adb-' + [guid]::NewGuid())
-    $stdout = "$temporary.out"
-    $stderr = "$temporary.err"
-    $escaped = $Arguments | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }
-    $proc = Start-Process -FilePath $AdbPath -ArgumentList ($escaped -join ' ') -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+    $escaped = $Arguments | ForEach-Object { if ($_ -match '\s') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $AdbPath
+    $psi.Arguments = ($escaped -join ' ')
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
     try {
+        [void]$proc.Start()
+        $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+        $stderrTask = $proc.StandardError.ReadToEndAsync()
         if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) {
-            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            try { $proc.Kill() } catch {}
             throw "adb timed out after $TimeoutSeconds seconds: $($Arguments -join ' ')"
         }
-        $output = (Get-Content -LiteralPath $stdout -Raw -ErrorAction SilentlyContinue)
-        $errorText = (Get-Content -LiteralPath $stderr -Raw -ErrorAction SilentlyContinue)
-        if ($proc.ExitCode -ne 0) { throw "adb failed ($($proc.ExitCode)): $errorText $output" }
+        $proc.WaitForExit()
+        $output = $stdoutTask.GetAwaiter().GetResult()
+        $errorText = $stderrTask.GetAwaiter().GetResult()
+        $exitCode = $proc.ExitCode
+        if ($null -eq $exitCode -or $exitCode -ne 0) {
+            throw "adb failed (exit=$exitCode): $errorText $output"
+        }
         return $output
     } finally {
-        Remove-Item -LiteralPath $stdout,$stderr -Force -ErrorAction SilentlyContinue
+        $proc.Dispose()
     }
 }
 
