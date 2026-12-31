@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+notify-debouncer-mini = "0.8"
 serde.workspace = true
 sha2.workspace = true
 unify-types.workspace = true

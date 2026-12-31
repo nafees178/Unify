@@ -1,5 +1,11 @@
-import { useState } from "react";
-import { CheckCircle2, FileUp, FolderOpen, Send } from "lucide-react";
+import { useEffect, useState } from "react";
+import { CheckCircle2, FileUp, FolderOpen, Send, X } from "lucide-react";
+
+async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const fn = (window as { __TAURI_INTERNALS__?: { invoke?: (c: string, a?: Record<string, unknown>) => Promise<T> } }).__TAURI_INTERNALS__?.invoke;
+  if (!fn) throw new Error("Tauri runtime unavailable");
+  return fn(cmd, args);
+}
 import type { RuntimeSnapshot } from "../../hooks/useUnifyAgent";
 import { LocalBackupPanel } from "../LocalBackupPanel";
 import { RemoteSyncPanel } from "../RemoteSyncPanel";
@@ -39,6 +45,23 @@ export function FilesView({
   const [error, setError] = useState("");
   const [tab, setTab] = useState<"share" | "sync">("share");
   const [dragActive, setDragActive] = useState(false);
+  const [receiveFolder, setReceiveFolder] = useState("");
+
+  useEffect(() => {
+    void invoke<string>("get_receive_folder").then(setReceiveFolder).catch(() => {});
+  }, []);
+
+  async function pickReceiveFolder() {
+    try {
+      const next = await invoke<string | null>("choose_receive_folder");
+      if (next) {
+        setReceiveFolder(next);
+        setStatus(`Receive folder updated to ${next}`);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
 
   const selectedPeer = peers.find(p => p.peer_id === target);
 
@@ -72,10 +95,20 @@ export function FilesView({
             Folder Sync & Backup
           </button>
         </div>
-        <button type="button" className="btn btn-sm" onClick={() => void onOpenReceivedFolder()}>
-          <FolderOpen size={14} /> Open received folder
-        </button>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <button type="button" className="btn btn-sm btn-ghost" title={receiveFolder} onClick={() => void pickReceiveFolder()}>
+            Change receive folder
+          </button>
+          <button type="button" className="btn btn-sm" onClick={() => void onOpenReceivedFolder()}>
+            <FolderOpen size={14} /> Open received folder
+          </button>
+        </div>
       </div>
+      {receiveFolder && (
+        <div style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: -8 }}>
+          Saving incoming files to: <code>{receiveFolder}</code>
+        </div>
+      )}
 
       {tab === "share" ? (
         <>
@@ -153,6 +186,15 @@ export function FilesView({
                         <span className={`pill ${done ? "ok" : failed ? "warn" : "accent"}`}>
                           {done ? "Verified" : failed ? tx.state : `${pct}%`}
                         </span>
+                        {!done && !failed && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-ghost"
+                            onClick={() => void invoke("cancel_file_transfer", { transferId: tx.transfer_id }).catch((err: unknown) => setError(String(err)))}
+                          >
+                            <X size={13} /> Cancel
+                          </button>
+                        )}
                         {tx.saved_path && (
                           <div style={{ display: "flex", gap: 6 }}>
                             <button type="button" className="btn btn-sm" onClick={() => void onOpenReceivedFile(tx.transfer_id, false)}>Open</button>

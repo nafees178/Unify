@@ -531,8 +531,8 @@ fn open_received_file(state: State<'_, AppState>, transfer_id: String, show_fold
 }
 
 #[tauri::command]
-fn open_received_folder() -> Result<String, String> {
-    let received_dir = default_data_dir().join("received");
+fn open_received_folder(state: State<'_, AppState>) -> Result<String, String> {
+    let received_dir = state.peer_rt.receive_dir();
     std::fs::create_dir_all(&received_dir)
         .map_err(|e| format!("create received dir failed: {e}"))?;
     #[cfg(target_os = "windows")]
@@ -543,6 +543,31 @@ fn open_received_folder() -> Result<String, String> {
             .map_err(|e| format!("failed to open explorer: {e}"))?;
     }
     Ok(received_dir.display().to_string())
+}
+
+#[tauri::command]
+fn get_receive_folder(state: State<'_, AppState>) -> String {
+    state.peer_rt.receive_dir().display().to_string()
+}
+
+#[tauri::command]
+async fn choose_receive_folder(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let app_clone = app.clone();
+    let picked = tokio::task::spawn_blocking(move || {
+        app_clone.dialog().file().set_title("Choose default receive folder").blocking_pick_folder()
+    }).await.map_err(|e| format!("folder dialog failed: {e}"))?;
+    let Some(path) = picked else { return Ok(None); };
+    let folder = path.into_path().map_err(|e| e.to_string())?;
+    let saved = state.peer_rt.set_receive_dir(folder).map_err(|e| e.to_string())?;
+    let cfg = default_data_dir().join("receive_dir.txt");
+    let _ = std::fs::write(&cfg, saved.to_string_lossy().as_bytes());
+    Ok(Some(saved.display().to_string()))
+}
+
+#[tauri::command]
+fn cancel_file_transfer(state: State<'_, AppState>, transfer_id: String) -> Result<(), String> {
+    state.peer_rt.cancel_transfer(&transfer_id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1275,7 +1300,11 @@ fn main() {
         .enable_all()
         .build()
         .expect("failed to start tokio runtime");
-    let receive_dir = default_data_dir().join("received");
+    let receive_dir = std::fs::read_to_string(default_data_dir().join("receive_dir.txt"))
+        .ok()
+        .map(|s| PathBuf::from(s.trim()))
+        .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
+        .unwrap_or_else(|| default_data_dir().join("received"));
     let hostname = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".into());
     let peer_rt = PeerRuntime::open(&db_path, hostname, "desktop", receive_dir)
         .expect("failed to initialize persistent PeerRuntime");
@@ -1438,6 +1467,9 @@ fn main() {
             list_audit_events,
             revoke_peer,
             open_received_folder,
+            get_receive_folder,
+            choose_receive_folder,
+            cancel_file_transfer,
             pick_and_send_files,
             open_received_file,
             send_media_key,

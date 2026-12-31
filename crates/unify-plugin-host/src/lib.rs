@@ -1,3 +1,6 @@
+pub mod wasm;
+pub use wasm::{WasmLimits, WasmPluginRuntime};
+
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use unify_types::UnifyError;

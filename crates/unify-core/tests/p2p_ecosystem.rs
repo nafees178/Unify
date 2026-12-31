@@ -690,3 +690,80 @@ async fn pipelined_16mib_file_transfer_throughput_and_integrity() {
     receiver.stop().await;
     let _ = fs::remove_dir_all(&base);
 }
+
+#[tokio::test]
+async fn benchmark_small_medium_large_and_batch_transfers() {
+    let base = std::env::temp_dir().join(format!("unify-bench-suite-{}", uuid::Uuid::new_v4()));
+    let tx_dir = base.join("tx");
+    let rx_dir = base.join("rx");
+    fs::create_dir_all(&tx_dir).unwrap();
+    fs::create_dir_all(&rx_dir).unwrap();
+
+    let sender = PeerRuntime::open(&tx_dir.join("unify.db"), "Sender PC", "windows", tx_dir.join("in")).unwrap();
+    let receiver = PeerRuntime::open(&rx_dir.join("unify.db"), "Receiver Phone", "phone", rx_dir.join("in")).unwrap();
+    let _s_port = sender.start("127.0.0.1:0").await.unwrap();
+    let r_port = receiver.start("127.0.0.1:0").await.unwrap();
+
+    let (req, handle) = sender.request_pairing(format!("127.0.0.1:{r_port}")).await.unwrap();
+    let incoming = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Some(p) = receiver
+                .snapshot()
+                .pending_pairings
+                .into_iter()
+                .find(|p| matches!(p.direction, unify_core::peer_runtime::PairingDirection::Incoming))
+            {
+                break p;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    }).await.unwrap();
+    sender.accept_pairing(&req.request_id).unwrap();
+    receiver.accept_pairing(&incoming.request_id).unwrap();
+    let rx_id = handle.await.unwrap().unwrap();
+    receiver.set_native_permission(sender.local_peer_id(), "files", true).unwrap();
+
+    // Verify configurable receive directory
+    let custom_rx = base.join("custom_downloads");
+    receiver.set_receive_dir(custom_rx.clone()).unwrap();
+    assert_eq!(receiver.receive_dir(), custom_rx.canonicalize().unwrap());
+
+    // 1. Small file (4 KiB)
+    let small_path = base.join("small_4k.bin");
+    fs::write(&small_path, vec![0x42u8; 4 * 1024]).unwrap();
+    let t0 = std::time::Instant::now();
+    sender.send_file(rx_id, &small_path, "small_4k.bin").await.unwrap();
+    let d_small = t0.elapsed();
+    assert!(custom_rx.join("small_4k.bin").is_file());
+
+    // 2. Medium file (1 MiB)
+    let med_path = base.join("med_1m.bin");
+    fs::write(&med_path, vec![0xABu8; 1024 * 1024]).unwrap();
+    let t1 = std::time::Instant::now();
+    sender.send_file(rx_id, &med_path, "med_1m.bin").await.unwrap();
+    let d_med = t1.elapsed();
+    let med_mbs = 1.0 / d_med.as_secs_f64().max(0.0001);
+
+    // 3. Batch of 20 files x 64 KiB (1.25 MiB total)
+    let mut batch_paths = Vec::new();
+    for i in 0..20 {
+        let p = base.join(format!("batch_{i:02}.bin"));
+        fs::write(&p, vec![(i as u8).wrapping_mul(17); 64 * 1024]).unwrap();
+        batch_paths.push((p, format!("batch_{i:02}.bin")));
+    }
+    let t2 = std::time::Instant::now();
+    for (p, name) in &batch_paths {
+        sender.send_file(rx_id, p, name).await.unwrap();
+    }
+    let d_batch = t2.elapsed();
+    let batch_total_mib = (20.0 * 64.0) / 1024.0;
+    let batch_mbs = batch_total_mib / d_batch.as_secs_f64().max(0.0001);
+
+    println!("BENCH_SMALL_4K: {:?}", d_small);
+    println!("BENCH_MED_1M: {:.2} MiB/s ({:?})", med_mbs, d_med);
+    println!("BENCH_BATCH_20x64K: {:.2} MiB/s ({:?}, 20 files)", batch_mbs, d_batch);
+
+    sender.stop().await;
+    receiver.stop().await;
+    let _ = fs::remove_dir_all(&base);
+}

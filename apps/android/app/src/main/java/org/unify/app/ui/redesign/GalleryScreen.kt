@@ -91,6 +91,8 @@ fun RedesignedGalleryScreen(
     var tab by remember { mutableIntStateOf(0) }
     var search by remember { mutableStateOf("") }
     var photos by remember { mutableStateOf<List<LocalPhotoThumb>>(emptyList()) }
+    var totalLibraryCount by remember { mutableIntStateOf(0) }
+    var pageLimit by remember { mutableIntStateOf(60) }
     var loading by remember { mutableStateOf(false) }
     var selectMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
@@ -117,11 +119,12 @@ fun RedesignedGalleryScreen(
         }
     }
 
-    LaunchedEffect(hasPermission) {
+    LaunchedEffect(hasPermission, pageLimit) {
         if (!hasPermission) return@LaunchedEffect
         loading = true
-        photos = withContext(Dispatchers.IO) {
+        val (loaded, total) = withContext(Dispatchers.IO) {
             val out = mutableListOf<LocalPhotoThumb>()
+            var totalCount = 0
             val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
             val yesterday = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(System.currentTimeMillis() - 86_400_000L))
             val fmtDay = SimpleDateFormat("yyyy-MM-dd", Locale.US)
@@ -145,13 +148,14 @@ fun RedesignedGalleryScreen(
                     MediaStore.Files.getContentUri("external"),
                     projection, selection, selArgs, sort,
                 )?.use { cur ->
+                    totalCount = cur.count
                     val idCol = cur.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
                     val nameCol = cur.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
                     val bucketCol = cur.getColumnIndexOrThrow(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
                     val dateCol = cur.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
                     val mimeCol = cur.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
                     val durCol = cur.getColumnIndex(MediaStore.MediaColumns.DURATION)
-                    while (cur.moveToNext() && out.size < 250) {
+                    while (cur.moveToNext() && out.size < pageLimit) {
                         val id = cur.getLong(idCol)
                         val mime = cur.getString(mimeCol).orEmpty()
                         val isVideo = mime.startsWith("video/")
@@ -183,8 +187,10 @@ fun RedesignedGalleryScreen(
                     }
                 }
             }
-            out
+            out to totalCount
         }
+        photos = loaded
+        totalLibraryCount = total
         loading = false
     }
 
@@ -370,6 +376,22 @@ fun RedesignedGalleryScreen(
                                         repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                                     }
                                 }
+                            }
+                            if (photos.size < totalLibraryCount) {
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedButton(
+                                    onClick = { pageLimit += 60 },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Load more (${photos.size} of $totalLibraryCount)")
+                                }
+                            } else if (totalLibraryCount > 0) {
+                                Text(
+                                    "Showing all $totalLibraryCount items",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 6.dp),
+                                )
                             }
                         }
                     }

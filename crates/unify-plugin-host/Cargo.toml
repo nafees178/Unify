@@ -7,3 +7,4 @@ license.workspace = true
 [dependencies]
 serde.workspace = true
 unify-types.workspace = true
+wasmi = "2.0"

@@ -22,6 +22,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 static CAPTURE_RUNNING: AtomicBool = AtomicBool::new(false);
 static CACHED_ENCODER: OnceLock<String> = OnceLock::new();
+static CACHED_DDAGRAB: OnceLock<bool> = OnceLock::new();
 static ACTIVE_CAPTURE_PID: Mutex<Option<u32>> = Mutex::new(None);
 
 fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
@@ -216,6 +217,53 @@ pub fn start_display_stream(
     Ok(enc_label)
 }
 
+/// Checks ONCE whether `ffmpeg.exe` supports DXGI Desktop Duplication (`ddagrab`)
+/// for GPU-native extended-display capture (same backend class as Sunshine/Parsec).
+pub fn probe_ddagrab_cached(ffmpeg: &Path) -> bool {
+    *CACHED_DDAGRAB.get_or_init(|| {
+        hidden_command(ffmpeg)
+            .args(["-hide_banner", "-filters"])
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("ddagrab"))
+    })
+}
+
+fn build_capture_args(
+    ffmpeg: &Path,
+    encoder: &str,
+    monitor: &virtual_display::DisplayInfo,
+    fps: u32,
+    bitrate_kbps: u32,
+    use_ddagrab: bool,
+) -> Vec<String> {
+    let mut args = vec![
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(), "error".to_string(),
+        "-fflags".to_string(), "nobuffer".to_string(),
+    ];
+    if use_ddagrab && probe_ddagrab_cached(ffmpeg) {
+        // DXGI Desktop Duplication via ffmpeg's built-in `ddagrab` filter (GPU-native, far faster than GDI bitblt)
+        let filter = format!(
+            "ddagrab=output_idx=0:offset_x={}:offset_y={}:video_size={}x{}:framerate={}:draw_mouse=1:dup_frames=1,hwdownload,format=bgra",
+            monitor.x, monitor.y, monitor.width, monitor.height, fps
+        );
+        args.extend(["-f".to_string(), "lavfi".to_string(), "-i".to_string(), filter]);
+    } else {
+        args.extend([
+            "-f".to_string(), "gdigrab".to_string(),
+            "-framerate".to_string(), fps.to_string(),
+            "-offset_x".to_string(), monitor.x.to_string(),
+            "-offset_y".to_string(), monitor.y.to_string(),
+            "-video_size".to_string(), format!("{}x{}", monitor.width, monitor.height),
+            "-draw_mouse".to_string(), "1".to_string(),
+            "-i".to_string(), "desktop".to_string(),
+        ]);
+    }
+    args.extend(encoder_args(encoder, bitrate_kbps, fps));
+    args.extend(["-f".to_string(), "h264".to_string(), "pipe:1".to_string()]);
+    args
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_capture_loop(
     ffmpeg: &Path,
@@ -231,20 +279,9 @@ fn run_capture_loop(
         .block_on(runtime.start_screen_source(session_id, monitor.width, monitor.height))
         .map_err(|e| e.to_string())?;
 
-    let mut args = vec![
-        "-hide_banner".to_string(),
-        "-loglevel".to_string(), "error".to_string(),
-        "-fflags".to_string(), "nobuffer".to_string(),
-        "-f".to_string(), "gdigrab".to_string(),
-        "-framerate".to_string(), fps.to_string(),
-        "-offset_x".to_string(), monitor.x.to_string(),
-        "-offset_y".to_string(), monitor.y.to_string(),
-        "-video_size".to_string(), format!("{}x{}", monitor.width, monitor.height),
-        "-draw_mouse".to_string(), "1".to_string(),
-        "-i".to_string(), "desktop".to_string(),
-    ];
-    args.extend(encoder_args(encoder, bitrate_kbps, fps));
-    args.extend(["-f".to_string(), "h264".to_string(), "pipe:1".to_string()]);
+    // Try DXGI `ddagrab` first on primary origin; fall back cleanly to `gdigrab` for arbitrary virtual-desktop coords.
+    let try_ddagrab = monitor.x == 0 && monitor.y == 0 && probe_ddagrab_cached(ffmpeg);
+    let args = build_capture_args(ffmpeg, encoder, monitor, fps, bitrate_kbps, try_ddagrab);
 
     let mut child: Child = hidden_command(ffmpeg)
         .args(&args)

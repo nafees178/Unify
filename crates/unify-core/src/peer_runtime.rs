@@ -253,7 +253,7 @@ pub enum NativeAction {
 
 const NATIVE_FEATURES: &[&str] = &["ring", "clipboard", "handoff", "media", "notifications", "files", "health", "health_share", "gallery", "contacts", "communications", "input"];
 
-const GALLERY_MAX_ITEMS: usize = 2000;
+const GALLERY_MAX_ITEMS: usize = 100_000;
 const GALLERY_PAGE_SIZE: usize = 32;
 const GALLERY_MAX_ORIGINAL_BYTES: u64 = 512 * 1024 * 1024;
 const GALLERY_DOWNLOAD_TTL_MS: i64 = 5 * 60 * 1000;
@@ -519,6 +519,7 @@ struct SharedState {
     pending_pairings: HashMap<String, PendingApproval>,
     incoming_files: HashMap<(PeerId, Vec<u8>), Arc<Mutex<Option<IncomingFile>>>>,
     pending_native_actions: HashMap<String, oneshot::Sender<Result<String, UnifyError>>>,
+    cancelled_transfers: std::collections::HashSet<Vec<u8>>,
     last_error: Option<String>,
 }
 
@@ -646,6 +647,7 @@ impl PeerRuntime {
                 pending_pairings: HashMap::new(),
                 incoming_files: HashMap::new(),
                 pending_native_actions: HashMap::new(),
+                cancelled_transfers: std::collections::HashSet::new(),
                 last_error: None,
             })),
             event_tx,
@@ -1240,6 +1242,27 @@ impl PeerRuntime {
                 created_at_ms: ts,
             })
             .collect())
+    }
+
+    pub fn receive_dir(&self) -> PathBuf {
+        self.inner.lock().unwrap().receive_dir.clone()
+    }
+
+    pub fn set_receive_dir(&self, dir: PathBuf) -> Result<PathBuf, UnifyError> {
+        fs::create_dir_all(&dir)
+            .map_err(|e| UnifyError::TransientIo(format!("create receive dir failed: {e}")))?;
+        let canonical = dir.canonicalize().unwrap_or(dir);
+        self.inner.lock().unwrap().receive_dir = canonical.clone();
+        Ok(canonical)
+    }
+
+    pub fn cancel_transfer(&self, transfer_id_hex: &str) -> Result<(), UnifyError> {
+        let id = hex::decode(transfer_id_hex)
+            .map_err(|_| UnifyError::InvalidArgument("invalid transfer id".into()))?;
+        let mut st = self.inner.lock().unwrap();
+        st.cancelled_transfers.insert(id.clone());
+        let _ = st.db.update_file_transfer(&id, None, "cancelled", None);
+        Ok(())
     }
 
     pub fn received_file_path(&self, transfer_id: &str) -> Result<PathBuf, UnifyError> {
@@ -2931,6 +2954,9 @@ impl PeerRuntime {
         let mut inflight: std::collections::VecDeque<(v1::Envelope, u64)> = std::collections::VecDeque::with_capacity(PIPELINE_WINDOW);
         let total_chunks = unify_transfer::chunk_count(total, CHUNK)?;
         for idx in 0..total_chunks {
+            if self.inner.lock().unwrap().cancelled_transfers.contains(&transfer_id) {
+                return Err(UnifyError::UserDeclined("transfer cancelled".into()));
+            }
             if let Some((_, item)) = &gallery { self.ensure_gallery_shared(peer_id, item)?; }
             let offset = u64::from(idx) * CHUNK as u64;
             let length = (total - offset).min(CHUNK as u64) as usize;
@@ -3003,7 +3029,8 @@ impl PeerRuntime {
         self.mark_peer_reachable(peer_id);
         Ok::<_, UnifyError>((total, outcome))
         }.await;
-        let state = if result.is_ok() { "completed" } else { "failed" };
+        let was_cancelled = self.inner.lock().unwrap().cancelled_transfers.remove(&transfer_id);
+        let state = if result.is_ok() { "completed" } else if was_cancelled { "cancelled" } else { "failed" };
         self.inner.lock().unwrap().db.update_file_transfer(&transfer_id, result.as_ref().ok().map(|(bytes, _)| *bytes), state, None)?;
         result
     }

@@ -150,6 +150,7 @@ class UnifyDisplayViewerActivity : Activity(), SurfaceHolder.Callback {
                 val codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
                 val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height)
                 format.setInteger(MediaFormat.KEY_PRIORITY, 0)
+                format.setInteger(MediaFormat.KEY_OPERATING_RATE, 60)
                 if (android.os.Build.VERSION.SDK_INT >= 30) {
                     format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
                 }
@@ -157,6 +158,10 @@ class UnifyDisplayViewerActivity : Activity(), SurfaceHolder.Callback {
                 codec.start()
                 decoder = codec
                 configured = true
+                // Keyframe gate (scrcpy/SecondScrn pattern): never feed delta frames until the
+                // first SPS/PPS IDR arrives, avoiding permanent black screen on strict hardware decoders.
+                var awaitingKeyframe = true
+                var lastSeq = -1L
                 val info = MediaCodec.BufferInfo()
                 while (isActive && !stopped) {
                     val batch = UnifyCoreBridge.nativeTakeScreenPackets(sessionId)
@@ -165,18 +170,26 @@ class UnifyDisplayViewerActivity : Activity(), SurfaceHolder.Callback {
                             runOnUiThread { finishAndStop() }
                             break
                         }
-                        delay(8)
+                        delay(4)
                         continue
                     }
                     val buf = ByteBuffer.wrap(batch).order(ByteOrder.LITTLE_ENDIAN)
                     while (buf.remaining() >= 21) {
                         val len = buf.int
-                        buf.long // sequence
+                        val seq = buf.long
                         val tsUs = buf.long
                         val key = buf.get().toInt() != 0
                         if (len <= 0 || len > buf.remaining()) break
                         val data = ByteArray(len)
                         buf.get(data)
+                        if (lastSeq >= 0 && seq != lastSeq + 1) {
+                            awaitingKeyframe = true
+                        }
+                        lastSeq = seq
+                        if (awaitingKeyframe) {
+                            if (!key) continue
+                            awaitingKeyframe = false
+                        }
                         val inIdx = codec.dequeueInputBuffer(5_000)
                         if (inIdx >= 0) {
                             codec.getInputBuffer(inIdx)?.apply {
@@ -190,6 +203,8 @@ class UnifyDisplayViewerActivity : Activity(), SurfaceHolder.Callback {
                                 tsUs,
                                 if (key) MediaCodec.BUFFER_FLAG_SYNC_FRAME else 0,
                             )
+                        } else {
+                            awaitingKeyframe = true
                         }
                         var outIdx = codec.dequeueOutputBuffer(info, 0)
                         while (outIdx >= 0) {

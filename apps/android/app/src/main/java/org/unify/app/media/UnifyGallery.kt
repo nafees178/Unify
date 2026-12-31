@@ -210,9 +210,11 @@ object UnifyGallery {
             MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
         )
         val sortOrder = "${MediaStore.MediaColumns.DATE_ADDED} DESC"
-        // Query BOTH Images and Videos independently so a large photo library
-        // never crowds out videos (previously broke out of outer loop at 500 images!).
-        val perTypeCap = 1000
+        // Scalable unlimited MediaStore indexing (removed arbitrary 1,000-photo / 1,000-video caps).
+        // Inline thumbnails are generated lazily for only the newest 60 items per media type so
+        // 10,000+ item libraries stay fast and OOM-safe while 100% of counts, albums, search, and
+        // original downloads reflect the entire authorized library.
+        val inlineThumbCapPerType = 60
         for ((collection, fallbackMimePrefix) in collections) {
             var countForType = 0
             runCatching {
@@ -223,7 +225,7 @@ object UnifyGallery {
                     val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
                     val dateCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED)
                     val bucketCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
-                    while (cursor.moveToNext() && countForType < perTypeCap && sources.size < 2000) {
+                    while (cursor.moveToNext()) {
                         val bucket = (if (bucketCol >= 0) cursor.getString(bucketCol) else null)?.trim().orEmpty()
                         val albumName = if (bucket.isNotEmpty()) bucket else "Other"
                         if (selectedAlbums != null && albumName !in selectedAlbums) continue
@@ -234,7 +236,7 @@ object UnifyGallery {
                         val name = (if (nameCol >= 0) cursor.getString(nameCol) else null) ?: "Media $mediaId"
                         val size = if (sizeCol >= 0 && !cursor.isNull(sizeCol)) cursor.getLong(sizeCol).coerceAtLeast(0) else 0L
                         val addedMs = if (dateCol >= 0 && !cursor.isNull(dateCol)) cursor.getLong(dateCol) * 1000L else 0L
-                        val thumb = runCatching {
+                        val thumb = if (countForType <= inlineThumbCapPerType) runCatching {
                             val isVideo = mime.startsWith("video/")
                             var bitmap: Bitmap? = if (Build.VERSION.SDK_INT >= 29) {
                                 runCatching { resolver.loadThumbnail(contentUri, Size(128, 128), null) }.getOrNull()
@@ -263,7 +265,7 @@ object UnifyGallery {
                                     bitmap.recycle()
                                 }
                             } else ""
-                        }.getOrDefault("")
+                        }.getOrDefault("") else ""
                         val itemId = UUID.nameUUIDFromBytes("$ns:$contentUri".toByteArray(Charsets.UTF_8)).toString()
                         sources[itemId] = contentUri
                         items.put(JSONObject().apply {

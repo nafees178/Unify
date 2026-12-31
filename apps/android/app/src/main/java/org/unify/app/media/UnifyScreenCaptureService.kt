@@ -99,18 +99,21 @@ class UnifyScreenCaptureService : Service() {
             val limitWidth = if (portrait) min(requestedWidth, requestedHeight) else maxOf(requestedWidth, requestedHeight)
             val limitHeight = if (portrait) maxOf(requestedWidth, requestedHeight) else min(requestedWidth, requestedHeight)
             val scale = min(min(limitWidth.toFloat() / screenWidth, limitHeight.toFloat() / screenHeight), 1f)
-            val width = ((screenWidth * scale).toInt() / 2 * 2).coerceAtLeast(160)
-            val height = ((screenHeight * scale).toInt() / 2 * 2).coerceAtLeast(160)
+            // Align to multiples of 8 (scrcpy SurfaceEncoder hardware-encoder requirement — prevents Qualcomm/Exynos glitches)
+            val width = ((screenWidth * scale).toInt() and 7.inv()).coerceAtLeast(160)
+            val height = ((screenHeight * scale).toInt() and 7.inv()).coerceAtLeast(160)
             codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
             val targetFps = fps.coerceIn(10, 60)
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(MediaFormat.KEY_BIT_RATE, bitrate.coerceIn(250, 12_000) * 1000)
+                setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
                 setInteger(MediaFormat.KEY_FRAME_RATE, targetFps)
                 setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, targetFps.toFloat())
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
                 setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
-                setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 500_000L)
+                // scrcpy uses 100 ms so static initial screens paint immediately instead of waiting 500 ms
+                setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
                 // Low-latency realtime encoding hints (cuts hardware encode buffering dramatically)
                 setInteger(MediaFormat.KEY_PRIORITY, 0)
                 setInteger(MediaFormat.KEY_OPERATING_RATE, targetFps)
@@ -181,15 +184,16 @@ class UnifyScreenCaptureService : Service() {
                         }
                         val out = OutPacket(sequence++, info.presentationTimeUs.coerceAtLeast(0), key, packet)
                         if (!queue.offer(out)) {
-                            // Drop oldest queued delta frame so latency stays low; ask for a clean keyframe on pressure.
+                            // Drop oldest queued delta frame so latency stays low; request a fresh IDR
+                            // whenever a delta frame is discarded so the decoder never corrupts references.
                             val dropped = queue.poll()
                             if (dropped != null && dropped.key) {
                                 queue.offer(dropped)
                             } else {
                                 queue.offer(out)
-                            }
-                            if (key) {
-                                runCatching { codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }) }
+                                if (dropped != null && !key) {
+                                    runCatching { codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }) }
+                                }
                             }
                         }
                     }
