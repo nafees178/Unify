@@ -298,6 +298,12 @@ export function useUnifyAgent() {
     return invoke("get_local_health");
   };
 
+  const getClipboardSequence = async (): Promise<number | null> => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    return invoke<number>("get_clipboard_sequence");
+  };
+
   const readClipboardText = async (): Promise<string | null> => {
     const invoke = getTauriInvoke();
     if (!invoke) return null;
@@ -535,6 +541,7 @@ export function useUnifyAgent() {
     clearPeerSyncDestination,
     syncFolderToPeer,
     getLocalHealth,
+    getClipboardSequence,
     readClipboardText,
     applyClipboardText,
     sendMediaKey,

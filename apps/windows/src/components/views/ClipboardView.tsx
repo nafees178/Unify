@@ -1,11 +1,14 @@
-import { useState } from "react";
-import { Clipboard, Copy, Send, ShieldAlert } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Clipboard, Copy, RefreshCw, Send, ShieldAlert } from "lucide-react";
 import type { RuntimeSnapshot } from "../../hooks/useUnifyAgent";
 import { ToggleSwitch } from "../ui/Primitives";
+
+const AUTO_SYNC_KEY = "unify.clipboard.autosync.v1";
 
 interface ClipboardViewProps {
   runtime: RuntimeSnapshot | null;
   onSetPaused: (paused: boolean) => Promise<void>;
+  onGetSequence: () => Promise<number | null>;
   onReadLocal: () => Promise<string | null>;
   onApplyLocal: (text: string) => Promise<boolean | null>;
   onSendToPeer: (peerId: string, text: string) => Promise<string | null>;
@@ -14,6 +17,7 @@ interface ClipboardViewProps {
 export function ClipboardView({
   runtime,
   onSetPaused,
+  onGetSequence,
   onReadLocal,
   onApplyLocal,
   onSendToPeer,
@@ -26,8 +30,53 @@ export function ClipboardView({
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [autoSync, setAutoSync] = useState(() => {
+    try { return localStorage.getItem(AUTO_SYNC_KEY) === "true"; } catch { return false; }
+  });
+  const lastSeqRef = useRef<number | null>(null);
+  const lastSentRef = useRef<string>("");
 
   const selectedPeer = peers.find(p => p.peer_id === target);
+
+  useEffect(() => {
+    try { localStorage.setItem(AUTO_SYNC_KEY, String(autoSync)); } catch { /* ignore */ }
+  }, [autoSync]);
+
+  // Real Win32 GetClipboardSequenceNumber() change monitor with OTP & loop suppression.
+  useEffect(() => {
+    if (!autoSync || paused || !target || !selectedPeer?.online) {
+      lastSeqRef.current = null;
+      return;
+    }
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const seq = await onGetSequence();
+        if (cancelled || seq === null) return;
+        if (lastSeqRef.current === null) {
+          lastSeqRef.current = seq;
+          return;
+        }
+        if (seq === lastSeqRef.current) return;
+        lastSeqRef.current = seq;
+        const text = (await onReadLocal())?.trim();
+        if (!text || text === lastSentRef.current) return;
+        if (/^\d{6,8}$/.test(text)) {
+          setError("Auto-sync skipped a numeric verification code for privacy.");
+          return;
+        }
+        lastSentRef.current = text;
+        await onSendToPeer(target, text);
+        setStatus(`Auto-synced clipboard to ${selectedPeer.name}.`);
+        setHistory(h => [{ text, target: `${selectedPeer.name} (auto)`, at: new Date().toLocaleTimeString() }, ...h].slice(0, 25));
+      } catch (e) {
+        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 900);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [autoSync, paused, target, selectedPeer?.online, selectedPeer?.name, onGetSequence, onReadLocal, onSendToPeer]);
 
   async function handleSend() {
     const trimmed = draft.trim();
@@ -72,9 +121,16 @@ export function ClipboardView({
             </div>
           </div>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <span style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>Private pause</span>
-          <ToggleSwitch checked={paused} label="Private pause clipboard" onChange={next => void onSetPaused(next)} />
+        <div style={{ display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <RefreshCw size={13} style={{ color: autoSync && !paused ? "var(--connected)" : "var(--text-muted)" }} />
+            <span style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>Auto-sync PC copies</span>
+            <ToggleSwitch checked={autoSync} disabled={paused} label="Auto-sync PC clipboard copies" onChange={setAutoSync} />
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <span style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>Private pause</span>
+            <ToggleSwitch checked={paused} label="Private pause clipboard" onChange={next => void onSetPaused(next)} />
+          </div>
         </div>
       </div>
 

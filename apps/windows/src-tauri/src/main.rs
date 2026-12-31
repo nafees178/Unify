@@ -498,6 +498,22 @@ fn send_media_key(command: String) -> Result<bool, String> {
 }
 
 #[tauri::command]
+fn get_clipboard_sequence() -> u32 {
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetClipboardSequenceNumber() -> u32;
+        }
+        unsafe { GetClipboardSequenceNumber() }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        0
+    }
+}
+
+#[tauri::command]
 fn read_clipboard_text() -> Result<Option<String>, String> {
     #[cfg(target_os = "windows")]
     {
@@ -972,6 +988,7 @@ fn main() {
             pick_and_send_files,
             open_received_file,
             send_media_key,
+            get_clipboard_sequence,
             read_clipboard_text,
             apply_clipboard_text,
             get_local_health,

@@ -350,6 +350,7 @@ export function App() {
           <ClipboardView
             runtime={runtime}
             onSetPaused={agent.setClipboardPaused}
+            onGetSequence={agent.getClipboardSequence}
             onReadLocal={agent.readClipboardText}
             onApplyLocal={agent.applyClipboardText}
             onSendToPeer={agent.sendClipToPeer}

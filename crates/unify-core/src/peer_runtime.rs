@@ -2329,10 +2329,27 @@ impl PeerRuntime {
         let result = response.result.as_ref().ok_or_else(|| UnifyError::InvalidArgument("missing operation result".into()))?;
         if result.status == v1::ResultStatus::PendingApproval as i32 && matches!(request.payload, Some(v1::envelope::Payload::HandoffOffer(_) | v1::envelope::Payload::CommunicationOffer(_) | v1::envelope::Payload::MediaRequest(_))) { return Ok(response); }
         if result.status != v1::ResultStatus::Ok as i32 {
-            let detail = format!("remote operation rejected: {}", result.redacted_context);
+            let trimmed = result.redacted_context.trim();
+            let detail = if trimmed.is_empty() {
+                "remote operation rejected".to_string()
+            } else {
+                format!("remote operation rejected: {trimmed}")
+            };
             return Err(match v1::ErrorCode::try_from(result.error_code).ok() {
-                Some(v1::ErrorCode::PermissionRequired) => UnifyError::PermissionRequired("enable the feature on the receiving device and try again".into()),
-                Some(v1::ErrorCode::OsRestricted) => UnifyError::OsRestricted("receiving app could not execute the request".into()),
+                Some(v1::ErrorCode::PermissionRequired) => UnifyError::PermissionRequired(
+                    if trimmed.is_empty() {
+                        "enable the feature on the receiving device and try again".into()
+                    } else {
+                        trimmed.to_string()
+                    },
+                ),
+                Some(v1::ErrorCode::OsRestricted) => UnifyError::OsRestricted(
+                    if trimmed.is_empty() {
+                        "receiving app could not execute the request".into()
+                    } else {
+                        trimmed.to_string()
+                    },
+                ),
                 Some(v1::ErrorCode::Unsupported) => UnifyError::Unsupported(detail),
                 _ => UnifyError::TransientIo(detail),
             });
