@@ -1,13 +1,17 @@
 # Test and Build Evidence
 
-## Verified P0 Desktop Stability Test (Packaged `unify-desktop.exe` outside repo — `032d856`)
-- **Command:** `tools/test/smoke-windows-desktop.ps1` + `tools/test/smoke-windows-stability.ps1 -DurationSeconds 30` on extracted `unify-desktop.exe` (`17,251,840` bytes) from `AI/unify-windows-x64-portable.zip` (SHA-256 `29f667cfe2eca3f26a1fcba97ca717a715541b46c25777f9d97a1a60e228dfd8`).
+## Verified P0 Desktop Stability Test (Packaged `unify-desktop.exe` outside repo — `32e9ffb`)
+- **Command:** `tools/test/smoke-windows-desktop.ps1` + `tools/test/smoke-windows-stability.ps1 -DurationSeconds 30` on extracted `unify-desktop.exe` (`17,251,840` bytes) from `AI/unify-windows-x64-portable.zip` (SHA-256 `5d867a555100887ee838228f7dc5e6ce8e7095a38128c9ce320f1255d2946a2d`).
 - **Results:**
   - `smoke-windows-desktop.ps1`: **PASS** (no dev server, DB & identity present).
   - Forbidden console children (`cmd.exe`, `powershell.exe`, `pwsh.exe`, `where.exe`, `pnputil.exe`, `signtool.exe`): **0**. `FfmpegProbes`: **0**.
   - `Not Responding` count: **0**.
-  - Samples: `t=4s` `34.7 MB / 0.17s / 442 handles` → `t=29s` `34.8 MB / 0.20s / 445 handles`.
+  - Samples: `t=4s` `36.6 MB / 0.22s / 462 handles` → `t=29s` `36.7 MB / 0.30s / 464 handles`.
   - Orphaned children after exit: **0**.
+- **Android Emulator Verification (`032d856` — `AI/Unify-Android.apk`):**
+  - `smoke-android-app.ps1`: **PASS** (`org.unify.app` foreground & alive, PID 2334, `mCurrentFocus=org.unify.app.MainActivity`, 0 crashes).
+  - Rendered & visually inspected `AI/android-screenshots/`: `032d-phone-home-dark.png`, `032d-settings-dark.png`, `032d-appearance-light.png`, `032d-tablet-rail.png` (adaptive `UnifyTabletRail` verified).
+  - Visual polish bugs caught and fixed in `32e9ffb`: full-row click target for `UnifySettingsRow` toggles, neutral offline `Gallery backup` icon, Light-theme-aware `UnifyStatusBanner`. (`32e9ffb` APK compiled cleanly; emulator re-boot skipped due to `C:` dropping to `1.68 GB` free below AVD disk gate.)
 - **Unit tests:** `cargo test --locked --manifest-path apps/windows/src-tauri/Cargo.toml --bin unify-desktop` → **6/6 passed** (`allowed_scopes_exclude_unrestricted_exec`, `dpapi_round_trips_secret_bytes`, `lease_expires_and_revokes_cleanly`, `splits_annexb_idr_and_delta_access_units`, `find_ffmpeg_does_not_panic_or_spawn_console`, `native_inspection_returns_all_four_components`).
 - **Core crate tests:** `cargo test --locked -p unify-transfer -p unify-sync -p unify-input-session -p unify-automation -p unify-plugin-host` → **14/14 passed**.
 - **Frontend build:** `pnpm build` (`tsc --noEmit && vite build`) → **passed** (`dist/assets/index-CX3y1EjP.js` `399.41 kB`).
