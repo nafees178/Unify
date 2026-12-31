@@ -54,6 +54,19 @@ pub struct StoredNotification {
     pub posted_at: i64,
 }
 
+#[derive(Clone, Debug)]
+pub struct TransferHistoryRecord {
+    pub transfer_id: Vec<u8>,
+    pub peer_id: PeerId,
+    pub direction: String,
+    pub state: String,
+    pub file_name: String,
+    pub total_bytes: u64,
+    pub committed_bytes: u64,
+    pub updated_at: i64,
+    pub final_path: Option<String>,
+}
+
 impl Database {
     pub fn open(path: &Path) -> Result<Self, UnifyError> {
         let conn = Connection::open(path)
@@ -228,6 +241,36 @@ impl Database {
         tx.commit()
             .map_err(|e| UnifyError::TransientIo(format!("revoke commit failed: {e}")))?;
         Ok(GrantEpoch(new_epoch as u64))
+    }
+
+    pub fn begin_file_transfer(&self, transfer_id: &[u8], peer_id: &PeerId, direction: &str, file_name: &str, total: u64, hash: &[u8]) -> Result<(), UnifyError> {
+        let total = i64::try_from(total).map_err(|_| UnifyError::Quota("file size out of range".into()))?;
+        let now = Utc::now().timestamp_millis();
+        let tx = self.conn.unchecked_transaction().map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        tx.execute("INSERT INTO transfers(transfer_id, peer_id, direction, state, manifest_hash, collision_policy, total_bytes, created_at, updated_at) VALUES (?1, ?2, ?3, 'transferring', ?4, 'keep_both', ?5, ?6, ?6)", params![transfer_id, peer_id.as_bytes().as_slice(), direction, hash, total, now]).map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        tx.execute("INSERT INTO transfer_items(transfer_id, item_id, relative_path, bytes, content_hash, state) VALUES (?1, 0, ?2, ?3, ?4, 'transferring')", params![transfer_id, file_name, total, hash]).map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        tx.commit().map_err(|e| UnifyError::TransientIo(e.to_string()))
+    }
+
+    pub fn update_file_transfer(&self, transfer_id: &[u8], committed: Option<u64>, state: &str, final_path: Option<&str>) -> Result<(), UnifyError> {
+        let tx = self.conn.unchecked_transaction().map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        tx.execute("UPDATE transfers SET committed_bytes=COALESCE(?2, committed_bytes), state=?3, updated_at=?4 WHERE transfer_id=?1", params![transfer_id, committed.map(|n| n as i64), state, Utc::now().timestamp_millis()]).map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        tx.execute("UPDATE transfer_items SET state=?2, final_handle=COALESCE(?3, final_handle) WHERE transfer_id=?1 AND item_id=0", params![transfer_id, state, final_path]).map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        tx.commit().map_err(|e| UnifyError::TransientIo(e.to_string()))
+    }
+
+    pub fn interrupt_unfinished_transfers(&self) -> Result<(), UnifyError> {
+        self.conn.execute("UPDATE transfers SET state='interrupted' WHERE state='transferring'", []).map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn recent_file_transfers(&self) -> Result<Vec<TransferHistoryRecord>, UnifyError> {
+        let mut stmt = self.conn.prepare("SELECT t.transfer_id, t.peer_id, t.direction, t.state, i.relative_path, t.total_bytes, t.committed_bytes, t.updated_at, i.final_handle FROM transfers t JOIN transfer_items i ON t.transfer_id=i.transfer_id AND i.item_id=0 ORDER BY t.updated_at DESC LIMIT 100").map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get::<_, i64>(5)?, r.get::<_, i64>(6)?, r.get(7)?, r.get(8)?))).map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        rows.map(|row| {
+            let (transfer_id, peer, direction, state, file_name, total, committed, updated_at, final_path) = row.map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+            Ok(TransferHistoryRecord { transfer_id, peer_id: PeerId::from_bytes(&peer)?, direction, state, file_name, total_bytes: total as u64, committed_bytes: committed as u64, updated_at, final_path })
+        }).collect()
     }
 
     pub fn store_forwarded_notification(&self, record: &StoredNotification, expiry: i64, removed: bool) -> Result<(), UnifyError> {

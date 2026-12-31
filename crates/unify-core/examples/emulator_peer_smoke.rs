@@ -9,6 +9,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let qr_path = PathBuf::from(args.next().ok_or("QR output path required")?);
     let received = qr_path.with_extension("received");
+    let sample = qr_path.with_extension("sample.txt");
+    std::fs::write(&sample, b"Unify emulator file transfer verification\n")?;
     let rt = PeerRuntime::open_in_memory("Unify smoke peer", "desktop", received)?;
     rt.start("127.0.0.1:0").await?;
     let mut events = rt.subscribe();
@@ -30,7 +32,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             break unify_types::PeerId::from_bytes(&hex::decode(peer_id)?)?;
         }
     };
-    println!("Paired. Commands: clipboard, ring, stop, note, handoff, volume-up, volume-down, allow-notifications, list-notifications, send-notification, quit");
+    println!("Paired. Commands: clipboard, ring, stop, note, handoff, volume-up, volume-down, allow-notifications, list-notifications, send-notification, allow-files, file, list-transfers, quit");
     for line in lines {
         let command = line?;
         let result = match command.trim() {
@@ -42,6 +44,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "volume-up" => rt.send_media_command(peer, "vol_up").await,
             "volume-down" => rt.send_media_command(peer, "vol_down").await,
             "allow-notifications" => rt.set_native_permission(peer, "notifications", true),
+            "allow-files" => rt.set_native_permission(peer, "files", true),
+            "file" => rt.send_file(peer, &sample, "unify-smoke.txt").await.map(|_| ()),
+            "list-transfers" => { println!("{:?}", rt.snapshot().transfers); continue; }
+
             "list-notifications" => { println!("{:?}", rt.snapshot().forwarded_notifications); continue; }
             "send-notification" => rt.send_notification(peer, unify_protocol::v1::NotificationEvent {
                 notification_id: OperationId::new().as_bytes().to_vec(), revision: 1, app_label: "Unify emulator test".into(),

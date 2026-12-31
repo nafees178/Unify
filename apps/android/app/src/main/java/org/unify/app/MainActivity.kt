@@ -12,6 +12,8 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import android.webkit.MimeTypeMap
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -114,7 +116,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    UnifyApp(initialSharedText = sharedText, showNotifications = intent?.getBooleanExtra("show_notifications", false) == true)
+                    UnifyApp(initialSharedText = sharedText, showNotifications = intent?.getBooleanExtra("show_notifications", false) == true, showTransfers = intent?.getBooleanExtra("show_transfers", false) == true)
                 }
             }
         }
@@ -122,11 +124,11 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun UnifyApp(initialSharedText: String?, showNotifications: Boolean) {
+private fun UnifyApp(initialSharedText: String?, showNotifications: Boolean, showTransfers: Boolean) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("unify_prefs", Context.MODE_PRIVATE) }
     var selectedTab by remember {
-        mutableStateOf(if (showNotifications) UnifyTab.Permissions else if (initialSharedText != null) UnifyTab.Clipboard else UnifyTab.Home)
+        mutableStateOf(if (showNotifications) UnifyTab.Permissions else if (showTransfers) UnifyTab.Transfer else if (initialSharedText != null) UnifyTab.Clipboard else UnifyTab.Home)
     }
     var targetAddr by remember {
         mutableStateOf(prefs.getString("target_addr", "192.168.1.100:42420") ?: "192.168.1.100:42420")
@@ -489,7 +491,7 @@ private fun HomeTab(
                             style = MaterialTheme.typography.bodyMedium,
                         )
                         val allowed = p.optJSONArray("allowed_native_actions") ?: JSONArray()
-                        listOf("ring" to "Allow incoming ring", "clipboard" to "Allow incoming clipboard", "handoff" to "Allow incoming links", "media" to "Allow remote media control", "notifications" to "Allow incoming notifications").forEach { (feature, label) ->
+                        listOf("ring" to "Allow incoming ring", "clipboard" to "Allow incoming clipboard", "handoff" to "Allow incoming links", "media" to "Allow remote media control", "notifications" to "Allow incoming notifications", "files" to "Auto-accept files from this device").forEach { (feature, label) ->
                             val enabled = (0 until allowed.length()).any { allowed.optString(it) == feature }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Switch(checked = enabled, onCheckedChange = { value ->
@@ -627,35 +629,68 @@ private fun TransferTab(
     val activePeerId = selectedPeerId?.takeIf { id -> trustedPeersList.any { it.first == id } }
         ?: trustedPeersList.firstOrNull()?.first
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        if (activePeerId == null && inviteJson.isBlank()) {
-            onStatus("Pair a device on Home first.")
-            return@rememberLauncherForActivityResult
-        }
-        onStatus("Sending file over mutual TLS 1.3…")
+    var sending by remember { mutableStateOf(false) }
+    var savingTransferId by remember { mutableStateOf<String?>(null) }
+    val transfers = remember(stateJson) { runCatching { JSONObject(stateJson).optJSONArray("transfers") }.getOrNull() ?: JSONArray() }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        val peer = activePeerId ?: return@rememberLauncherForActivityResult
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        sending = true
+        onStatus("Sending selected files")
         scope.launch {
-            val res = withContext(Dispatchers.IO) {
-                try {
-                    val displayName = resolveDisplayName(context, uri)
-                    val tempFile = File(context.cacheDir, "unify_send_${System.currentTimeMillis()}.bin")
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        tempFile.outputStream().use { output -> input.copyTo(output) }
-                    } ?: return@withContext "error:unable to open selected file"
-                    try {
-                        if (activePeerId != null) {
-                            UnifyCoreBridge.nativeSendFileToPeer(activePeerId, tempFile.absolutePath, displayName)
-                        } else {
-                            UnifyCoreBridge.nativeSendFile(targetAddr, inviteJson, tempFile.absolutePath, displayName)
-                        }
-                    } finally {
-                        tempFile.delete()
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    var count = 0
+                    for (uri in uris) {
+                        val displayName = resolveDisplayName(context, uri)
+                        val tempFile = File.createTempFile("unify_send_", ".bin", context.cacheDir)
+                        try {
+                            context.contentResolver.openInputStream(uri)?.use { input ->
+                                tempFile.outputStream().use { output -> input.copyTo(output) }
+                            } ?: return@withContext "Unable to read selected file"
+                            val result = UnifyCoreBridge.nativeSendFileToPeer(peer, tempFile.absolutePath, displayName)
+                            if (!result.startsWith("ok:")) return@withContext "$count file(s) sent before error: $result"
+                            count++
+                        } finally { tempFile.delete() }
                     }
-                } catch (e: Exception) {
-                    "error:${e.message}"
+                    "$count file(s) delivered"
                 }
+                onStatus(res)
+            } catch (e: Exception) { onStatus("File transfer failed: " + e.message) }
+            finally { sending = false }
+        }
+    }
+
+    val savePicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val id = savingTransferId
+        savingTransferId = null
+        if (uri != null && id != null) scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    val path = UnifyCoreBridge.nativeGetReceivedFilePath(id)
+                    if (path.startsWith("error:")) return@withContext path
+                    context.contentResolver.openOutputStream(uri)?.use { out -> File(path).inputStream().use { it.copyTo(out) } }
+                        ?: return@withContext "Cannot open selected destination"
+                    "File copy saved"
+                } catch (e: Exception) { "Save failed: " + e.message }
             }
-            onStatus(res)
+            onStatus(result)
+        }
+    }
+
+    fun openReceived(id: String, share: Boolean) {
+        scope.launch {
+            try {
+                val path = withContext(Dispatchers.IO) { UnifyCoreBridge.nativeGetReceivedFilePath(id) }
+                if (path.startsWith("error:")) { onStatus(path); return@launch }
+                val file = File(path)
+                val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
+                val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "application/octet-stream"
+                val request = if (share) Intent(Intent.ACTION_SEND).apply { type = mime; putExtra(Intent.EXTRA_STREAM, uri) }
+                    else Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
+                request.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                context.startActivity(Intent.createChooser(request, if (share) "Share received file" else "Open received file"))
+            } catch (e: Exception) { onStatus("Unable to open received file: " + e.message) }
         }
     }
 
@@ -685,13 +720,38 @@ private fun TransferTab(
             }
             Button(
                 onClick = { picker.launch(arrayOf("*/*")) },
-                enabled = activePeerId != null || inviteJson.isNotBlank(),
+                enabled = activePeerId != null && !sending,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Pick & Send File")
+                Text(if (sending) "Sending…" else "Pick & Send Files")
             }
         }
     }
+    Text("Transfer history", style = MaterialTheme.typography.titleMedium)
+    if (transfers.length() == 0) Text("No transfers yet.")
+    for (index in 0 until transfers.length()) {
+        val transfer = transfers.optJSONObject(index) ?: continue
+        val id = transfer.optString("transfer_id")
+        val total = transfer.optLong("total_bytes")
+        val committed = transfer.optLong("committed_bytes")
+        val state = transfer.optString("state")
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(transfer.optString("file_name"), style = MaterialTheme.typography.titleSmall)
+                Text((if (transfer.optString("direction") == "sent") "To " else "From ") + transfer.optString("peer_name"))
+                Text("$state · $committed / $total bytes")
+                if (state == "transferring") androidx.compose.material3.LinearProgressIndicator(progress = { if (total > 0) (committed.toFloat() / total).coerceIn(0f, 1f) else 0f }, modifier = Modifier.fillMaxWidth())
+                if (state == "completed" && transfer.optString("direction") == "received") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        OutlinedButton(onClick = { openReceived(id, false) }) { Text("Open") }
+                        OutlinedButton(onClick = { openReceived(id, true) }) { Text("Share") }
+                        OutlinedButton(onClick = { savingTransferId = id; savePicker.launch(transfer.optString("file_name")) }) { Text("Save copy") }
+                    }
+                }
+            }
+        }
+    }
+
 }
 
 @Composable

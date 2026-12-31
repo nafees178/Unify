@@ -52,6 +52,7 @@ class UnifyPeerService : Service() {
     private val starting = AtomicBoolean(false)
     private var notifiedHandoffs: Set<String> = emptySet()
     private var notifiedForwarded: Set<String> = emptySet()
+    private var notifiedFiles: Set<String> = emptySet()
 
     override fun onCreate() {
         super.onCreate()
@@ -293,6 +294,7 @@ class UnifyPeerService : Service() {
             val snapshot = JSONObject(json)
             updateHandoffNotification(snapshot)
             updateForwardedNotification(snapshot)
+            updateReceivedFileNotification(snapshot)
         } catch (_: Throwable) {
         }
     }
@@ -341,6 +343,24 @@ class UnifyPeerService : Service() {
         notifiedForwarded = ids
     }
 
+    @Synchronized
+    private fun updateReceivedFileNotification(snapshot: JSONObject) {
+        val transfers = snapshot.optJSONArray("transfers") ?: return
+        val completed = (0 until transfers.length()).mapNotNull { transfers.optJSONObject(it) }
+            .filter { it.optString("direction") == "received" && it.optString("state") == "completed" && System.currentTimeMillis() - it.optLong("updated_at_ms") < 60_000 }
+        val ids = completed.map { it.optString("transfer_id") }.toSet()
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (ids.isEmpty() || ids == notifiedFiles || !manager.areNotificationsEnabled()) return
+        val open = PendingIntent.getActivity(this, 4204, Intent(this, MainActivity::class.java).putExtra("show_transfers", true), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val notification = Notification.Builder(this, "unify_files")
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("File received")
+            .setContentText("Open Unify Files to view received file(s)")
+            .setContentIntent(open).setAutoCancel(true).build()
+        manager.notify(4204, notification)
+        notifiedFiles = ids
+    }
+
     private fun detectDeviceType(): String {
         val sw = resources.configuration.smallestScreenWidthDp
         return if (sw >= 600) "tablet" else "phone"
@@ -360,6 +380,7 @@ class UnifyPeerService : Service() {
                 mgr.createNotificationChannel(channel)
                 mgr.createNotificationChannel(NotificationChannel("unify_handoff", "Incoming links", NotificationManager.IMPORTANCE_DEFAULT))
                 mgr.createNotificationChannel(NotificationChannel("unify_forwarded", "Forwarded notifications", NotificationManager.IMPORTANCE_DEFAULT))
+                mgr.createNotificationChannel(NotificationChannel("unify_files", "Received files", NotificationManager.IMPORTANCE_DEFAULT))
             } catch (e: Throwable) {
                 Log.w(TAG, "Notification channel creation failed", e)
             }

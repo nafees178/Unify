@@ -48,6 +48,9 @@ export function App() {
   const [syncDst, setSyncDst] = useState("");
   const [syncResult, setSyncResult] = useState<string | null>(null);
   const [localBattery, setLocalBattery] = useState<string | null>(null);
+  const [transferTarget, setTransferTarget] = useState("");
+  const [transferBusy, setTransferBusy] = useState(false);
+  const [transferStatus, setTransferStatus] = useState<string | null>(null);
   const [mediaTarget, setMediaTarget] = useState("");
   const [mediaStatus, setMediaStatus] = useState<string | null>(null);
   const [handoffTarget, setHandoffTarget] = useState("");
@@ -407,7 +410,7 @@ export function App() {
                   >
                     <div>
                       <strong>{p.name}</strong> ({p.peer_id_short}) · {p.device_type}
-                      {(["ring", "clipboard", "handoff", "media", "notifications"] as const).map(feature => (
+                      {(["ring", "clipboard", "handoff", "media", "notifications", "files"] as const).map(feature => (
                         <label key={feature} style={{ display: "block", fontSize: 12 }}>
                           <input type="checkbox" checked={agent.runtimeState?.trusted_peers.find(peer => peer.peer_id === p.peer_id)?.allowed_native_actions?.includes(feature) ?? false}
                             onChange={e => void agent.setNativePermission(p.peer_id, feature, e.target.checked).catch(error => setPairError(String(error)))} /> Allow incoming {feature}
@@ -897,59 +900,32 @@ export function App() {
 
         {current.id === "transfers" && (
           <section className="card" aria-live="polite">
-            <h2 style={{ marginTop: 0, fontSize: 16 }}>Transfer Center (M01)</h2>
-            <p style={{ fontSize: 13, color: "var(--text-muted)", marginTop: 0 }}>
-              Incoming verified files are saved to{" "}
-              <code>%LOCALAPPDATA%\Unify\received</code> using chunked SHA-256 staging and{" "}
-              <code>KeepBoth</code> collision safety.
-            </p>
-            <div style={{ marginBottom: 12, display: "flex", alignItems: "center", gap: 8 }}>
-              <button
-                type="button"
-                onClick={() => void handleToggleHost()}
-                style={{ padding: "8px 14px", borderRadius: 8, cursor: "pointer" }}
-              >
-                {hostRunning ? "Stop Receiving Host" : "Start Receiving Host"}
-              </button>
-              <button
-                type="button"
-                onClick={() => void agent.openReceivedFolder()}
-                style={{ padding: "8px 14px", borderRadius: 8, cursor: "pointer" }}
-              >
-                Open Received Folder
-              </button>
-              <span style={{ marginLeft: 4, fontSize: 12, color: hostRunning ? "var(--ok)" : "var(--text-muted)" }}>
-                {hostRunning ? "LISTENING on TLS 1.3" : "Host stopped"}
-              </span>
-            </div>
-            <h3 style={{ fontSize: 14, marginBottom: 8 }}>Recent Trust &amp; Transfer Activity</h3>
-            {auditEvents.length === 0 ? (
-              <p style={{ color: "var(--text-muted)", marginBottom: 0 }}>No transfer events recorded yet.</p>
-            ) : (
-              <div style={{ display: "grid", gap: 6 }}>
-                {auditEvents.slice(0, 15).map((ev, idx) => (
-                  <div
-                    key={`tx-${ev.created_at_ms}-${idx}`}
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      fontSize: 12,
-                      padding: "6px 10px",
-                      borderRadius: 6,
-                      border: "1px solid var(--border)",
-                      background: "var(--bg)",
-                    }}
-                  >
-                    <span>
-                      <strong>{ev.module_id}</strong> · {ev.action_code} ({ev.outcome})
-                    </span>
-                    <span style={{ color: "var(--text-muted)" }}>
-                      {new Date(ev.created_at_ms).toLocaleTimeString()}
-                    </span>
-                  </div>
-                ))}
+            <h2>File Transfers</h2>
+            <label>Recipient <select value={transferTarget} onChange={e => setTransferTarget(e.target.value)}>
+              <option value="">Choose trusted device</option>
+              {(agent.runtimeState?.trusted_peers ?? []).map(peer => <option key={peer.peer_id} value={peer.peer_id}>{peer.name}</option>)}
+            </select></label>
+            <button type="button" disabled={!transferTarget || transferBusy} onClick={async () => {
+              setTransferBusy(true);
+              try { setTransferStatus(await agent.pickAndSendFiles(transferTarget)); }
+              catch (error) { setTransferStatus(String(error)); }
+              finally { setTransferBusy(false); }
+            }}>{transferBusy ? "Sending…" : "Choose Files and Send"}</button>
+            <button type="button" onClick={() => void agent.openReceivedFolder()}>Open Received Folder</button>
+            {transferStatus && <p>{transferStatus}</p>}
+            <h3>Transfer History</h3>
+            {(agent.runtimeState?.transfers ?? []).length === 0 && <p>No transfers yet.</p>}
+            {(agent.runtimeState?.transfers ?? []).map(transfer => (
+              <div key={transfer.transfer_id} style={{ padding: 10, borderBottom: "1px solid var(--border)" }}>
+                <strong>{transfer.file_name}</strong> · {transfer.direction === "sent" ? "To" : "From"} {transfer.peer_name}
+                <p>{transfer.state} · {transfer.committed_bytes.toLocaleString()} / {transfer.total_bytes.toLocaleString()} bytes</p>
+                {transfer.state === "transferring" && <progress max={Math.max(transfer.total_bytes, 1)} value={transfer.committed_bytes} />}
+                {transfer.state === "completed" && transfer.direction === "received" && transfer.saved_path && (
+                  <><button type="button" onClick={() => void agent.openReceivedFile(transfer.transfer_id, false).catch(e => setTransferStatus(String(e)))}>Open File</button>
+                  <button type="button" onClick={() => void agent.openReceivedFile(transfer.transfer_id, true).catch(e => setTransferStatus(String(e)))}>Show in Folder</button></>
+                )}
               </div>
-            )}
+            ))}
           </section>
         )}
 

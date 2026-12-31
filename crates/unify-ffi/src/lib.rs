@@ -965,6 +965,14 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendClipToPeer(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeGetReceivedFilePath(
+    mut env: JNIEnv, _class: JClass, transfer_id: JString,
+ ) -> jstring {
+    let result = jstr(&mut env, transfer_id).and_then(|id| active_peer_rt()?.received_file_path(&id).map(|path| path.to_string_lossy().into_owned()).map_err(|e| e.to_string()));
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendFileToPeer(
     mut env: JNIEnv,
     _class: JClass,

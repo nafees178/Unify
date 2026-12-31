@@ -360,6 +360,51 @@ fn run_one_way_sync(
 }
 
 #[tauri::command]
+async fn pick_and_send_files(app: tauri::AppHandle, state: State<'_, AppState>, peer_id_hex: String) -> Result<String, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let peer = parse_peer_id_hex(&peer_id_hex)?;
+    let files = match app.dialog().file().set_title("Choose files to send to trusted device").blocking_pick_files() {
+        Some(files) => files,
+        None => return Ok("Selection cancelled".into()),
+    };
+    let runtime = state.peer_rt.clone();
+    let mut count = 0;
+    let mut bytes = 0u64;
+    for file in files {
+        let path = file.into_path().map_err(|e| e.to_string())?;
+        let name = path.file_name().and_then(|n| n.to_str()).ok_or("Invalid filename")?;
+        match runtime.send_file(peer, &path, name).await {
+            Ok(size) => { count += 1; bytes += size; }
+            Err(error) => return Err(format!("{count} file(s) sent before failure: {error}")),
+        }
+    }
+    Ok(format!("Sent {count} file(s), {bytes} bytes verified"))
+}
+
+#[tauri::command]
+fn open_received_file(state: State<'_, AppState>, transfer_id: String, show_folder: bool) -> Result<(), String> {
+    let path = state.peer_rt.received_file_path(&transfer_id).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "windows")]
+    {
+        if show_folder {
+            Command::new("explorer.exe").arg(format!("/select,{}", path.display())).spawn().map_err(|e| e.to_string())?;
+        } else {
+            use std::ffi::c_void;
+            use std::os::windows::ffi::OsStrExt;
+            #[link(name = "shell32")]
+            unsafe extern "system" { fn ShellExecuteW(hwnd: *mut c_void, operation: *const u16, file: *const u16, parameters: *const u16, directory: *const u16, show: i32) -> isize; }
+            let verb: Vec<u16> = "open\0".encode_utf16().collect();
+            let file: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+            let result = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), 1) };
+            if result <= 32 { return Err("Windows could not open the received file".into()); }
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    { let _ = (path, show_folder); Err("Opening received files is unsupported".into()) }
+}
+
+#[tauri::command]
 fn open_received_folder() -> Result<String, String> {
     let received_dir = default_data_dir().join("received");
     std::fs::create_dir_all(&received_dir)
@@ -710,6 +755,8 @@ fn main() {
     tokio_rt.spawn(run_native_actions(peer_rt.clone()));
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(AppState {
             core: Mutex::new(core),
             peer_rt,
@@ -720,6 +767,22 @@ fn main() {
             use tauri::menu::{Menu, MenuItem};
             use tauri::tray::TrayIconBuilder;
             use tauri::Manager;
+            use tauri_plugin_notification::NotificationExt;
+            let state = app.state::<AppState>();
+            let mut events = state.peer_rt.subscribe();
+            let handle = app.handle().clone();
+            state.tokio_rt.spawn(async move {
+                while let Ok(event) = events.recv().await {
+                    let message = match event {
+                        unify_core::PeerEvent::FileReceived { file_name, .. } => Some(("File received", file_name)),
+                        unify_core::PeerEvent::HandoffReceived { .. } => Some(("Incoming link", "Open Unify to review the link".into())),
+                        unify_core::PeerEvent::NoteReceived { .. } => Some(("Note received", "Open your Unify inbox".into())),
+                        unify_core::PeerEvent::NotificationReceived { .. } => Some(("Forwarded notification", "Open Unify to review".into())),
+                        _ => None,
+                    };
+                    if let Some((title, body)) = message { let _ = handle.notification().builder().title(title).body(body).show(); }
+                }
+            });
 
             let show_i = MenuItem::with_id(app, "show", "Show Unify", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "Quit Unify", true, None::<&str>)?;
@@ -777,6 +840,8 @@ fn main() {
             list_audit_events,
             revoke_peer,
             open_received_folder,
+            pick_and_send_files,
+            open_received_file,
             send_media_key,
             read_clipboard_text,
             apply_clipboard_text,

@@ -12,6 +12,7 @@ pub struct StagedFileWriter {
     total_bytes: u64,
     chunk_size: usize,
     written_chunks: Vec<bool>,
+    durable_bytes: u64,
 }
 
 impl StagedFileWriter {
@@ -47,6 +48,7 @@ impl StagedFileWriter {
             total_bytes,
             chunk_size,
             written_chunks: vec![false; count],
+            durable_bytes: 0,
         })
     }
 
@@ -77,8 +79,13 @@ impl StagedFileWriter {
             .map_err(|e| UnifyError::TransientIo(format!("write chunk failed: {e}")))?;
         file.sync_data()
             .map_err(|e| UnifyError::TransientIo(format!("sync_data failed: {e}")))?;
+        if !self.written_chunks[expected_idx] { self.durable_bytes += data.len() as u64; }
         self.written_chunks[expected_idx] = true;
         Ok(())
+    }
+
+    pub fn durable_bytes(&self) -> u64 {
+        self.durable_bytes
     }
 
     pub fn missing_chunks(&self) -> Vec<u32> {

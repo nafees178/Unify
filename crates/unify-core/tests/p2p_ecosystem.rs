@@ -57,6 +57,7 @@ async fn three_peer_symmetric_ecosystem_phone_tablet_without_pc() {
 
     // 2. Phone sends a note AND a file directly to Tablet.
     phone.send_note(tablet.local_peer_id(), "hello tablet direct").await.unwrap();
+    tablet.set_native_permission(phone.local_peer_id(), "files", true).unwrap();
     let sample_file = base.join("direct.txt");
     fs::write(&sample_file, b"direct phone to tablet payload").unwrap();
     let sent_bytes = phone.send_file(tablet.local_peer_id(), &sample_file, "direct.txt").await.unwrap();
@@ -72,6 +73,8 @@ async fn three_peer_symmetric_ecosystem_phone_tablet_without_pc() {
     phone.send_file(tablet.local_peer_id(), &sample_file, "direct.txt").await.unwrap();
     assert_eq!(fs::read(tablet_dir.join("direct.txt")).unwrap(), b"direct phone to tablet payload");
     assert_eq!(fs::read(tablet_dir.join("direct (1).txt")).unwrap(), b"second version");
+    assert!(tablet.snapshot().transfers.iter().all(|t| t.state == "completed" && t.saved_path.is_some()));
+    assert!(phone.snapshot().transfers.iter().all(|t| t.state == "completed"));
     assert!(phone.send_file(tablet.local_peer_id(), &sample_file, "../escape.txt").await.is_err());
 
 

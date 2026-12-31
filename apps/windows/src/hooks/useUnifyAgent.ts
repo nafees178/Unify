@@ -70,6 +70,7 @@ export interface RuntimeSnapshot {
   local_port: number;
   discovered_peers: DiscoveredPeer[];
   pending_pairings: PendingPairingView[];
+  transfers: { transfer_id: string; peer_name: string; direction: string; state: string; file_name: string; total_bytes: number; committed_bytes: number; updated_at_ms: number; saved_path: string | null }[];
   forwarded_notifications: { notification_id: string; from_peer: string; from_name: string; app_label: string; title: string; preview: string; posted_at_ms: number }[];
   pending_handoffs: { activity_id: string; from_peer: string; from_name: string; url: string; expires_at_ms: number }[];
   trusted_peers: RuntimeTrustedPeer[];
@@ -240,6 +241,17 @@ export function useUnifyAgent() {
     return invoke<boolean>("send_media_key", { command });
   };
 
+  const pickAndSendFiles = async (peerIdHex: string) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) throw new Error("Unify desktop runtime unavailable");
+    return invoke<string>("pick_and_send_files", { peerIdHex });
+  };
+  const openReceivedFile = async (transferId: string, showFolder: boolean) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) throw new Error("Unify desktop runtime unavailable");
+    await invoke<void>("open_received_file", { transferId, showFolder });
+  };
+
   const openReceivedFolder = async (): Promise<string | null> => {
     const invoke = getTauriInvoke();
     if (!invoke) return null;
@@ -377,5 +389,7 @@ export function useUnifyAgent() {
     applyClipboardText,
     sendMediaKey,
     openReceivedFolder,
+    pickAndSendFiles,
+    openReceivedFile,
   };
 }

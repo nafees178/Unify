@@ -88,6 +88,7 @@ object UnifyCoreBridge {
     external fun nativeSetPeerEndpoint(peerIdHex: String, host: String, port: Int)
     external fun nativeSendNoteToPeer(peerIdHex: String, body: String): String
     external fun nativeSendClipToPeer(peerIdHex: String, text: String): String
+    external fun nativeGetReceivedFilePath(transferId: String): String
     external fun nativeSendFileToPeer(
         peerIdHex: String,
         filePath: String,
