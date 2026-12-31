@@ -70,6 +70,7 @@ export interface RuntimeSnapshot {
   local_port: number;
   discovered_peers: DiscoveredPeer[];
   pending_pairings: PendingPairingView[];
+  forwarded_notifications: { notification_id: string; from_peer: string; from_name: string; app_label: string; title: string; preview: string; posted_at_ms: number }[];
   pending_handoffs: { activity_id: string; from_peer: string; from_name: string; url: string; expires_at_ms: number }[];
   trusted_peers: RuntimeTrustedPeer[];
   connected_peer_ids: string[];
@@ -289,6 +290,12 @@ export function useUnifyAgent() {
     return invoke<string>("send_clip_to_peer", { peerIdHex, text });
   };
 
+  const sendMediaToPeer = async (peerIdHex: string, command: string) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) throw new Error("Unify desktop runtime unavailable");
+    return invoke<string>("send_media_to_peer", { peerIdHex, command });
+  };
+
   const sendHandoffToPeer = async (peerIdHex: string, url: string) => {
     const invoke = getTauriInvoke();
     if (!invoke) throw new Error("Unify desktop runtime unavailable");
@@ -350,6 +357,7 @@ export function useUnifyAgent() {
     setNativePermission,
     setClipboardPaused,
     sendHandoffToPeer,
+    sendMediaToPeer,
     resolveHandoff,
     listLocalInterfaces,
     getQrBootstrap,

@@ -48,6 +48,8 @@ export function App() {
   const [syncDst, setSyncDst] = useState("");
   const [syncResult, setSyncResult] = useState<string | null>(null);
   const [localBattery, setLocalBattery] = useState<string | null>(null);
+  const [mediaTarget, setMediaTarget] = useState("");
+  const [mediaStatus, setMediaStatus] = useState<string | null>(null);
   const [handoffTarget, setHandoffTarget] = useState("");
   const [handoffDraft, setHandoffDraft] = useState("");
   const [handoffStatus, setHandoffStatus] = useState<string | null>(null);
@@ -405,7 +407,7 @@ export function App() {
                   >
                     <div>
                       <strong>{p.name}</strong> ({p.peer_id_short}) · {p.device_type}
-                      {(["ring", "clipboard", "handoff"] as const).map(feature => (
+                      {(["ring", "clipboard", "handoff", "media", "notifications"] as const).map(feature => (
                         <label key={feature} style={{ display: "block", fontSize: 12 }}>
                           <input type="checkbox" checked={agent.runtimeState?.trusted_peers.find(peer => peer.peer_id === p.peer_id)?.allowed_native_actions?.includes(feature) ?? false}
                             onChange={e => void agent.setNativePermission(p.peer_id, feature, e.target.checked).catch(error => setPairError(String(error)))} /> Allow incoming {feature}
@@ -846,33 +848,18 @@ export function App() {
 
         {current.id === "notifications" && (
           <section className="card" aria-live="polite">
-            <h2 style={{ marginTop: 0, fontSize: 16 }}>Forwarded Notifications (M05 · SQLite)</h2>
-            {notes.filter((n) => n.text.startsWith("[M05 ")).length === 0 ? (
-              <p style={{ color: "var(--text-muted)", marginBottom: 0 }}>
-                No forwarded Android notifications yet. Enable{" "}
-                <strong>Forward Allowed Notifications (M05)</strong> on the Android Privacy tab
-                and connect while the LAN Host is running.
-              </p>
-            ) : (
-              <div style={{ display: "grid", gap: 8 }}>
-                {notes
-                  .filter((n) => n.text.startsWith("[M05 "))
-                  .map((n) => (
-                    <div
-                      key={n.id}
-                      style={{
-                        padding: 10,
-                        borderRadius: 8,
-                        border: "1px solid var(--border)",
-                        background: "var(--bg)",
-                      }}
-                    >
-                      <div>{n.text}</div>
-                      <small style={{ color: "var(--text-muted)" }}>{n.createdAt}</small>
-                    </div>
-                  ))}
-              </div>
+            <h2>Forwarded Notifications</h2>
+            {(agent.runtimeState?.forwarded_notifications ?? []).length === 0 && (
+              <p>No forwarded notifications. Allow incoming notifications for a trusted device and select permitted apps on that device.</p>
             )}
+            {(agent.runtimeState?.forwarded_notifications ?? []).map(entry => (
+              <div key={entry.from_peer + ":" + entry.notification_id} style={{ padding: 10, borderBottom: "1px solid var(--border)" }}>
+                <strong>{entry.app_label}</strong> · {entry.from_name}
+                <p>{entry.title}</p>
+                {entry.preview && <p>{entry.preview}</p>}
+                <small>{new Date(entry.posted_at_ms).toLocaleString()}</small>
+              </div>
+            ))}
           </section>
         )}
 
@@ -968,10 +955,15 @@ export function App() {
 
         {current.id === "media" && (
           <section className="card" aria-live="polite">
-            <h2 style={{ marginTop: 0, fontSize: 16 }}>Media Controls (M15 · Win32 SendInput)</h2>
+            <h2 style={{ marginTop: 0, fontSize: 16 }}>Media Controls</h2>
             <p style={{ fontSize: 13, color: "var(--text-muted)", marginTop: 0 }}>
-              Dispatches real Windows media and volume keys to the active player session.
+              Control the active player or music volume on your selected device.
             </p>
+            <label>Device <select value={mediaTarget} onChange={e => setMediaTarget(e.target.value)}>
+              <option value="">This Windows device</option>
+              {(agent.runtimeState?.trusted_peers ?? []).map(peer => <option key={peer.peer_id} value={peer.peer_id}>{peer.name}</option>)}
+            </select></label>
+            {mediaStatus && <p>{mediaStatus}</p>}
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
               {(
                 [
@@ -986,7 +978,12 @@ export function App() {
                 <button
                   key={cmd}
                   type="button"
-                  onClick={() => void agent.sendMediaKey(cmd)}
+                  onClick={async () => {
+                    try {
+                      if (mediaTarget) setMediaStatus(await agent.sendMediaToPeer(mediaTarget, cmd));
+                      else setMediaStatus(await agent.sendMediaKey(cmd) ? "Media command dispatched on Windows" : "Windows could not dispatch the command");
+                    } catch (e) { setMediaStatus(String(e)); }
+                  }}
                   style={{ padding: "8px 14px", borderRadius: 8, cursor: "pointer" }}
                 >
                   {label}

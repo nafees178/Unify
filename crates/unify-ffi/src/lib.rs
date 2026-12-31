@@ -1021,6 +1021,39 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendHandoffToPeer(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendNotificationToPeer(
+    mut env: JNIEnv, _class: JClass, peer: JString, notification_id: JString, revision: jni::sys::jlong, app_label: JString, title: JString, preview: JString, removed: jint,
+ ) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let id = parse_peer_id(&jstr(&mut env, peer)?)?;
+        let notification_id = hex::decode(jstr(&mut env, notification_id)?).map_err(|e| e.to_string())?;
+        let event = v1::NotificationEvent {
+            notification_id, revision: u64::try_from(revision).map_err(|e| e.to_string())?,
+            app_label: jstr(&mut env, app_label)?, title: jstr(&mut env, title)?, preview_text: jstr(&mut env, preview)?,
+            removed: removed != 0, supports_reply: false, action_token: String::new(),
+        };
+        let rt = active_peer_rt()?;
+        runtime().block_on(rt.send_notification(id, event)).map_err(|e| e.to_string())?;
+        Ok("ok:notification_delivered".into())
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendMediaToPeer(
+    mut env: JNIEnv, _class: JClass, peer: JString, command: JString,
+ ) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let id = parse_peer_id(&jstr(&mut env, peer)?)?;
+        let command = jstr(&mut env, command)?;
+        let rt = active_peer_rt()?;
+        runtime().block_on(rt.send_media_command(id, &command)).map_err(|e| e.to_string())?;
+        Ok("ok:media_command_dispatched".into())
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendRingToPeer(
     mut env: JNIEnv,
     _class: JClass,

@@ -211,6 +211,12 @@ fn delete_inbox_note(state: State<'_, AppState>, id_hex: String) -> Result<usize
 }
 
 #[tauri::command]
+fn send_media_to_peer(state: State<'_, AppState>, peer_id_hex: String, command: String) -> Result<String, String> {
+    state.tokio_rt.block_on(state.peer_rt.send_media_command(parse_peer_id_hex(&peer_id_hex)?, &command)).map_err(|e| e.to_string())?;
+    Ok("Media command dispatched on receiving device".into())
+}
+
+#[tauri::command]
 fn send_handoff_to_peer(state: State<'_, AppState>, peer_id_hex: String, url: String) -> Result<String, String> {
     let peer = parse_peer_id_hex(&peer_id_hex)?;
     state.tokio_rt.block_on(state.peer_rt.send_handoff_url(peer, &url)).map_err(|e| e.to_string())?;
@@ -647,6 +653,12 @@ async fn run_native_actions(peer_rt: PeerRuntime) {
     loop {
         while let Some(request) = peer_rt.try_take_native_action() {
             let result = match request.action {
+                NativeAction::Media { command } => {
+                    match send_media_key(command) {
+                        Ok(true) => Ok(()),
+                        _ => Err(unify_types::UnifyError::OsRestricted("Windows media key dispatch failed".into())),
+                    }
+                }
                 NativeAction::Clipboard { text } => {
                     match apply_clipboard_text(text) {
                         Ok(true) => Ok(()),
@@ -757,6 +769,7 @@ fn main() {
             list_inbox_notes,
             delete_inbox_note,
             check_handoff_url,
+            send_media_to_peer,
             send_handoff_to_peer,
             resolve_handoff,
             generate_pairing_invite,

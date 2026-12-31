@@ -1,6 +1,7 @@
 use std::io::{self, BufRead};
 use std::path::PathBuf;
 use unify_core::{PeerEvent, PeerRuntime};
+use unify_types::OperationId;
 
 /// Manual smoke peer for an isolated Android emulator. Both sides must compare SAS.
 #[tokio::main]
@@ -29,7 +30,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             break unify_types::PeerId::from_bytes(&hex::decode(peer_id)?)?;
         }
     };
-    println!("Paired. Commands: clipboard, ring, stop, note, handoff, quit");
+    println!("Paired. Commands: clipboard, ring, stop, note, handoff, volume-up, volume-down, allow-notifications, list-notifications, send-notification, quit");
     for line in lines {
         let command = line?;
         let result = match command.trim() {
@@ -38,6 +39,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "stop" => rt.send_ring(peer, false).await,
             "note" => rt.send_note(peer, "Unify emulator note verification").await,
             "handoff" => rt.send_handoff_url(peer, "https://example.com/unify-smoke").await,
+            "volume-up" => rt.send_media_command(peer, "vol_up").await,
+            "volume-down" => rt.send_media_command(peer, "vol_down").await,
+            "allow-notifications" => rt.set_native_permission(peer, "notifications", true),
+            "list-notifications" => { println!("{:?}", rt.snapshot().forwarded_notifications); continue; }
+            "send-notification" => rt.send_notification(peer, unify_protocol::v1::NotificationEvent {
+                notification_id: OperationId::new().as_bytes().to_vec(), revision: 1, app_label: "Unify emulator test".into(),
+                title: "Synthetic notification".into(), preview_text: "Test preview".into(), ..Default::default()
+            }).await,
+
             "quit" => break,
             _ => { println!("Unknown command"); continue; }
         };

@@ -51,6 +51,7 @@ class UnifyPeerService : Service() {
     private var ringTimeout: Job? = null
     private val starting = AtomicBoolean(false)
     private var notifiedHandoffs: Set<String> = emptySet()
+    private var notifiedForwarded: Set<String> = emptySet()
 
     override fun onCreate() {
         super.onCreate()
@@ -228,6 +229,7 @@ class UnifyPeerService : Service() {
                 if (request.getLong("expires_at_ms") <= System.currentTimeMillis()) {
                     false
                 } else when (action.getString("kind")) {
+                    "media" -> org.unify.app.media.UnifyMediaControl.executeRemote(this@UnifyPeerService, action.getString("command"))
                     "clipboard" -> {
                         val privateMode = getSharedPreferences("unify_prefs", Context.MODE_PRIVATE).getBoolean("private_clipboard", false)
                         if (privateMode || !MainActivity.hasActiveWindow) {
@@ -288,7 +290,9 @@ class UnifyPeerService : Service() {
         try {
             val json = UnifyCoreBridge.nativeGetRuntimeState()
             _runtimeStateJson.value = json
-            updateHandoffNotification(JSONObject(json))
+            val snapshot = JSONObject(json)
+            updateHandoffNotification(snapshot)
+            updateForwardedNotification(snapshot)
         } catch (_: Throwable) {
         }
     }
@@ -314,6 +318,29 @@ class UnifyPeerService : Service() {
         notifiedHandoffs = active
     }
 
+    @Synchronized
+    private fun updateForwardedNotification(snapshot: JSONObject) {
+        val entries = snapshot.optJSONArray("forwarded_notifications") ?: return
+        val ids = (0 until entries.length()).mapNotNull { index ->
+            entries.optJSONObject(index)?.let { it.optString("from_peer") + ":" + it.optString("notification_id") }
+        }.toSet()
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (ids.isEmpty()) {
+            manager.cancel(4203)
+            notifiedForwarded = emptySet()
+            return
+        }
+        if (ids == notifiedForwarded || !manager.areNotificationsEnabled()) return
+        val open = PendingIntent.getActivity(this, 4203, Intent(this, MainActivity::class.java).putExtra("show_notifications", true), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val notification = Notification.Builder(this, "unify_forwarded")
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("Forwarded notifications")
+            .setContentText("Open Unify Settings to review " + ids.size + " notification(s)")
+            .setContentIntent(open).setAutoCancel(true).build()
+        manager.notify(4203, notification)
+        notifiedForwarded = ids
+    }
+
     private fun detectDeviceType(): String {
         val sw = resources.configuration.smallestScreenWidthDp
         return if (sw >= 600) "tablet" else "phone"
@@ -332,6 +359,7 @@ class UnifyPeerService : Service() {
                 }
                 mgr.createNotificationChannel(channel)
                 mgr.createNotificationChannel(NotificationChannel("unify_handoff", "Incoming links", NotificationManager.IMPORTANCE_DEFAULT))
+                mgr.createNotificationChannel(NotificationChannel("unify_forwarded", "Forwarded notifications", NotificationManager.IMPORTANCE_DEFAULT))
             } catch (e: Throwable) {
                 Log.w(TAG, "Notification channel creation failed", e)
             }

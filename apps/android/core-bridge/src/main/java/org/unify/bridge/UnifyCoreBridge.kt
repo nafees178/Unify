@@ -96,6 +96,8 @@ object UnifyCoreBridge {
     external fun nativeSendHandoffToPeer(peerIdHex: String, url: String): String
     external fun nativeGetHandoffUrl(activityId: String): String
     external fun nativeResolveHandoff(activityId: String, opened: Int): String
+    external fun nativeSendNotificationToPeer(peerIdHex: String, notificationId: String, revision: Long, appLabel: String, title: String, preview: String, removed: Int): String
+    external fun nativeSendMediaToPeer(peerIdHex: String, command: String): String
     external fun nativeSendRingToPeer(peerIdHex: String, start: Int): String
     external fun nativeListRuntimeNotes(limit: Int): String
     external fun nativeGetQrBootstrap(host: String): String

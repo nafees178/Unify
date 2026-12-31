@@ -44,6 +44,16 @@ pub struct StoredHandoff {
     pub expires_at: i64,
 }
 
+#[derive(Clone, Debug)]
+pub struct StoredNotification {
+    pub peer_id: PeerId,
+    pub notification_id: Vec<u8>,
+    pub revision: i64,
+    pub app_label: String,
+    pub encrypted_preview: Option<Vec<u8>>,
+    pub posted_at: i64,
+}
+
 impl Database {
     pub fn open(path: &Path) -> Result<Self, UnifyError> {
         let conn = Connection::open(path)
@@ -197,6 +207,8 @@ impl Database {
             params![peer_id.as_bytes().as_slice()],
         )
         .map_err(|e| UnifyError::TransientIo(format!("revoke grants delete failed: {e}")))?;
+        tx.execute("DELETE FROM notifications WHERE peer_id = ?1", params![peer_id.as_bytes().as_slice()])
+            .map_err(|e| UnifyError::TransientIo(format!("revoke notifications delete failed: {e}")))?;
         tx.execute("DELETE FROM handoff_items WHERE peer_id = ?1", params![peer_id.as_bytes().as_slice()])
             .map_err(|e| UnifyError::TransientIo(format!("revoke handoff delete failed: {e}")))?;
         tx.execute("DELETE FROM peer_routes WHERE peer_id = ?1", params![peer_id.as_bytes().as_slice()])
@@ -216,6 +228,32 @@ impl Database {
         tx.commit()
             .map_err(|e| UnifyError::TransientIo(format!("revoke commit failed: {e}")))?;
         Ok(GrantEpoch(new_epoch as u64))
+    }
+
+    pub fn store_forwarded_notification(&self, record: &StoredNotification, expiry: i64, removed: bool) -> Result<(), UnifyError> {
+        self.conn.execute(
+            "INSERT INTO notifications(peer_id, notification_id, revision, app_label, encrypted_preview, posted_at, expiry, removed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(peer_id, notification_id) DO UPDATE SET revision=excluded.revision, app_label=excluded.app_label, encrypted_preview=excluded.encrypted_preview, posted_at=excluded.posted_at, expiry=excluded.expiry, removed=excluded.removed
+             WHERE excluded.revision > notifications.revision",
+            params![record.peer_id.as_bytes().as_slice(), record.notification_id, record.revision, record.app_label, record.encrypted_preview, record.posted_at, expiry, if removed { 1 } else { 0 }],
+        ).map_err(|e| UnifyError::TransientIo(format!("store forwarded notification: {e}")))?;
+        Ok(())
+    }
+
+    pub fn forwarded_notifications(&self, now_ms: i64) -> Result<Vec<StoredNotification>, UnifyError> {
+        let mut stmt = self.conn.prepare("SELECT peer_id, notification_id, revision, app_label, encrypted_preview, posted_at FROM notifications WHERE removed=0 AND expiry>?1 ORDER BY posted_at DESC LIMIT 100")
+            .map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        let rows = stmt.query_map(params![now_ms], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
+            .map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        rows.map(|row| {
+            let (peer, notification_id, revision, app_label, encrypted_preview, posted_at) = row.map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+            Ok(StoredNotification { peer_id: PeerId::from_bytes(&peer)?, notification_id, revision, app_label, encrypted_preview, posted_at })
+        }).collect()
+    }
+
+    pub fn expire_notifications(&self, now_ms: i64) -> Result<(), UnifyError> {
+        self.conn.execute("DELETE FROM notifications WHERE expiry<=?1", params![now_ms]).map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        Ok(())
     }
 
     pub fn store_handoff(&self, activity_id: &[u8], peer_id: &PeerId, encrypted: &[u8], expires_at: i64) -> Result<(), UnifyError> {

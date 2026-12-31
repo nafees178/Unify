@@ -134,6 +134,42 @@ async fn three_peer_symmetric_ecosystem_phone_tablet_without_pc() {
     assert!(tablet.snapshot().pending_handoffs.is_empty());
     assert!(tablet.handoff_url(&offer.activity_id).is_err());
 
+    assert!(phone.send_media_command(target_id, "vol_up").await.is_err());
+    tablet.set_native_permission(phone.local_peer_id(), "media", true).unwrap();
+    assert!(phone.send_media_command(target_id, "unknown").await.is_err());
+    let sender = phone.clone();
+    let media = tokio::spawn(async move { sender.send_media_command(target_id, "vol_up").await });
+    let request = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(request) = tablet.try_take_native_action() { break request; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    assert!(matches!(request.action, NativeAction::Media { ref command } if command == "vol_up"));
+    assert!(!media.is_finished());
+    assert!(tablet.complete_native_action(&request.request_id, Ok(())));
+    media.await.unwrap().unwrap();
+
+    let mut notification = unify_protocol::v1::NotificationEvent {
+        notification_id: vec![5; 16], revision: 1, app_label: "Test app".into(),
+        title: "Test notification".into(), preview_text: "A test preview".into(), ..Default::default()
+    };
+    assert!(phone.send_notification(target_id, notification.clone()).await.is_err());
+    tablet.set_native_permission(phone.local_peer_id(), "notifications", true).unwrap();
+    phone.send_notification(target_id, notification.clone()).await.unwrap();
+    assert_eq!(tablet.snapshot().forwarded_notifications[0].title, "Test notification");
+    notification.revision = 2;
+    notification.title = "Updated notification".into();
+    phone.send_notification(target_id, notification.clone()).await.unwrap();
+    notification.revision = 1;
+    notification.title = "Stale notification".into();
+    phone.send_notification(target_id, notification.clone()).await.unwrap();
+    assert_eq!(tablet.snapshot().forwarded_notifications[0].title, "Updated notification");
+    notification.revision = 3;
+    notification.removed = true;
+    phone.send_notification(target_id, notification).await.unwrap();
+    assert!(tablet.snapshot().forwarded_notifications.is_empty());
+
     // 3. Pair PC with Phone and Tablet simultaneously.
     let mut pc_rx = pc.subscribe();
     let (p_pc_view, p_pc_task) = phone.request_pairing(format!("127.0.0.1:{pc_port}")).await.unwrap();

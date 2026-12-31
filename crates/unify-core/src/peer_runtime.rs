@@ -134,6 +134,17 @@ pub struct PendingHandoffView {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ForwardedNotificationView {
+    pub notification_id: String,
+    pub from_peer: String,
+    pub from_name: String,
+    pub app_label: String,
+    pub title: String,
+    pub preview: String,
+    pub posted_at_ms: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RuntimeSnapshot {
     pub running: bool,
     pub mode: AvailabilityMode,
@@ -145,6 +156,7 @@ pub struct RuntimeSnapshot {
     pub discovered_peers: Vec<DiscoveredPeer>,
     pub pending_pairings: Vec<PendingPairingView>,
     pub pending_handoffs: Vec<PendingHandoffView>,
+    pub forwarded_notifications: Vec<ForwardedNotificationView>,
     pub trusted_peers: Vec<TrustedPeerView>,
     pub connected_peer_ids: Vec<String>,
     pub clipboard_paused: bool,
@@ -185,17 +197,23 @@ pub struct NativeActionRequest {
 pub enum NativeAction {
     Ring { duration_seconds: u32, vibrate: bool },
     Clipboard { text: String },
+    Media { command: String },
 }
 
-const NATIVE_FEATURES: &[&str] = &["ring", "clipboard", "handoff"];
+const NATIVE_FEATURES: &[&str] = &["ring", "clipboard", "handoff", "media", "notifications"];
 
 impl NativeAction {
     fn feature(&self) -> &'static str {
         match self {
             Self::Ring { .. } => "ring",
             Self::Clipboard { .. } => "clipboard",
+            Self::Media { .. } => "media",
         }
     }
+}
+
+fn valid_media_command(command: &str) -> bool {
+    matches!(command, "play_pause" | "next" | "prev" | "vol_up" | "vol_down" | "mute")
 }
 
 fn native_permission(db: &Database, peer: &PeerRecord, feature: &str) -> Result<bool, UnifyError> {
@@ -275,6 +293,23 @@ fn visible_handoffs(st: &SharedState) -> Vec<PendingHandoffView> {
         if peer.trust_state != TrustState::Trusted || !native_permission(&st.db, &peer, "handoff").unwrap_or(false) { return None; }
         let url = decrypt_handoff(&st.identity, &record)?;
         Some(PendingHandoffView { activity_id: hex::encode(&record.activity_id), from_peer: record.peer_id.to_hex(), from_name: peer.alias.unwrap_or(peer.reported_name), url, expires_at_ms: record.expires_at })
+    }).collect()
+}
+
+fn notification_preview(identity: &LocalIdentity, record: &unify_db::StoredNotification) -> Option<(String, String)> {
+    let encrypted = record.encrypted_preview.as_ref()?;
+    let nonce = encrypted.get(..12)?.try_into().ok()?;
+    let mut sealed = encrypted.get(12..)?.to_vec();
+    let plain = local_record_key(identity, b"encrypted notification").ok()?.open_in_place(aead::Nonce::assume_unique_for_key(nonce), aead::Aad::from(handoff_aad(record.peer_id, &record.notification_id)), &mut sealed).ok()?;
+    serde_json::from_slice(plain).ok()
+}
+
+fn visible_notifications(st: &SharedState) -> Vec<ForwardedNotificationView> {
+    st.db.forwarded_notifications(Utc::now().timestamp_millis()).unwrap_or_default().into_iter().filter_map(|record| {
+        let peer = st.db.get_peer(&record.peer_id).ok().flatten()?;
+        if peer.trust_state != TrustState::Trusted || !native_permission(&st.db, &peer, "notifications").unwrap_or(false) { return None; }
+        let (title, preview) = notification_preview(&st.identity, &record)?;
+        Some(ForwardedNotificationView { notification_id: hex::encode(&record.notification_id), from_peer: record.peer_id.to_hex(), from_name: peer.alias.unwrap_or(peer.reported_name), app_label: record.app_label, title, preview, posted_at_ms: record.posted_at })
     }).collect()
 }
 
@@ -688,6 +723,7 @@ impl PeerRuntime {
                     let peers = {
                         let st = self.inner.lock().unwrap();
                         let _ = st.db.expire_handoffs(Utc::now().timestamp_millis());
+                        let _ = st.db.expire_notifications(Utc::now().timestamp_millis());
                         if st.mode != AvailabilityMode::Available { continue; }
                         st.db.list_trusted_peers().unwrap_or_default().into_iter().map(|p| p.peer_id).collect::<Vec<_>>()
                     };
@@ -818,6 +854,7 @@ impl PeerRuntime {
             }).cloned().collect(),
             pending_pairings,
             pending_handoffs: visible_handoffs(&st),
+            forwarded_notifications: visible_notifications(&st),
             trusted_peers,
             connected_peer_ids,
             clipboard_paused: st.db.clipboard_paused().unwrap_or(true),
@@ -1467,6 +1504,15 @@ impl PeerRuntime {
                 let _ = self.event_tx.send(PeerEvent::HandoffReceived { from_peer: sender_id.to_hex(), url });
                 self.write_pending_handoff(stream, local_id, sender_id, env.message_id).await?;
             }
+            Some(v1::envelope::Payload::MediaCommand(media)) => {
+                if !valid_media_command(&media.command) { return Err(UnifyError::Unsupported("unknown media command".into())); }
+                self.execute_native_action(sender_id, NativeAction::Media { command: media.command.clone() }).await?;
+                {
+                    let st = self.inner.lock().unwrap();
+                    let _ = st.db.record_audit(Some(&sender_id), "m15.media", &media.command, "dispatched", None);
+                }
+                self.write_ack(stream, local_id, sender_id, env.message_id).await?;
+            }
             Some(v1::envelope::Payload::RingRequest(req)) => {
                 let active = req.duration_seconds > 0;
                 if req.duration_seconds > 30 {
@@ -1490,22 +1536,27 @@ impl PeerRuntime {
                 self.write_ack(stream, local_id, sender_id, env.message_id).await?;
             }
             Some(v1::envelope::Payload::NotificationEvent(notif)) => {
+                if notif.notification_id.len() != 16 || notif.revision == 0 || notif.revision > i64::MAX as u64 || notif.app_label.len() > 320 || notif.title.len() > 512 || notif.preview_text.len() > 640 || notif.supports_reply || !notif.action_token.is_empty() {
+                    return Err(UnifyError::InvalidArgument("invalid notification event".into()));
+                }
                 {
                     let st = self.inner.lock().unwrap();
-                    let _ = st.db.record_audit(
-                        Some(&sender_id),
-                        "m05.notifications",
-                        "notification_received",
-                        &notif.title,
-                        None,
-                    );
+                    let peer = st.db.get_peer(&sender_id)?.ok_or_else(|| UnifyError::Untrusted("unknown peer".into()))?;
+                    if !native_permission(&st.db, &peer, "notifications")? { return Err(UnifyError::PermissionRequired("allow incoming notifications on receiving device".into())); }
+                    let encrypted_preview = if notif.removed { None } else {
+                        let mut nonce = [0u8; 12];
+                        rand::thread_rng().fill_bytes(&mut nonce);
+                        let mut sealed = serde_json::to_vec(&(&notif.title, &notif.preview_text)).map_err(|_| UnifyError::InvalidArgument("invalid notification text".into()))?;
+                        local_record_key(&st.identity, b"encrypted notification")?.seal_in_place_append_tag(aead::Nonce::assume_unique_for_key(nonce), aead::Aad::from(handoff_aad(sender_id, &notif.notification_id)), &mut sealed).map_err(|_| UnifyError::TransientIo("notification encryption failed".into()))?;
+                        Some([nonce.as_slice(), sealed.as_slice()].concat())
+                    };
+                    let record = unify_db::StoredNotification { peer_id: sender_id, notification_id: notif.notification_id, revision: notif.revision as i64, app_label: notif.app_label.clone(), encrypted_preview, posted_at: now };
+                    st.db.store_forwarded_notification(&record, now + 24 * 60 * 60 * 1000, notif.removed)?;
+                    let _ = st.db.record_audit(Some(&sender_id), "m05.notifications", if notif.removed { "removed" } else { "received" }, "ok", None);
                 }
-                let _ = self.event_tx.send(PeerEvent::NotificationReceived {
-                    from_peer: sender_id.to_hex(),
-                    app_name: notif.app_label,
-                    title: notif.title,
-                    body: notif.preview_text,
-                });
+                if !notif.removed {
+                    let _ = self.event_tx.send(PeerEvent::NotificationReceived { from_peer: sender_id.to_hex(), app_name: notif.app_label, title: notif.title, body: notif.preview_text });
+                }
                 self.write_ack(stream, local_id, sender_id, env.message_id).await?;
             }
             Some(v1::envelope::Payload::TransferOffer(offer)) => {
@@ -1871,6 +1922,37 @@ impl PeerRuntime {
         write_envelope(&mut tls, &env, MAX_FRAME_BYTES).await?;
         let mut buf = BytesMut::new();
         Self::read_operation_result(&mut tls, &mut buf, &env).await?;
+        self.mark_peer_reachable(peer_id);
+        Ok(())
+    }
+
+    pub async fn send_notification(&self, peer_id: PeerId, notification: v1::NotificationEvent) -> Result<(), UnifyError> {
+        let mut tls = self.connect_trusted_peer(peer_id).await?;
+        let env = v1::Envelope {
+            protocol_major: PROTOCOL_MAJOR, protocol_minor: PROTOCOL_MINOR,
+            message_id: OperationId::new().as_bytes().to_vec(), sender_id: self.local_peer_id().as_bytes().to_vec(), recipient_id: peer_id.as_bytes().to_vec(),
+            module_id: "m05.notifications".into(), message_kind: v1::MessageKind::Event as i32, schema_version: 1,
+            payload: Some(v1::envelope::Payload::NotificationEvent(notification)), ..Default::default()
+        };
+        write_envelope(&mut tls, &env, MAX_FRAME_BYTES).await?;
+        Self::read_operation_result(&mut tls, &mut BytesMut::new(), &env).await?;
+        self.mark_peer_reachable(peer_id);
+        Ok(())
+    }
+
+    pub async fn send_media_command(&self, peer_id: PeerId, command: &str) -> Result<(), UnifyError> {
+        if !valid_media_command(command) { return Err(UnifyError::Unsupported("unknown media command".into())); }
+        let mut tls = self.connect_trusted_peer(peer_id).await?;
+        let env = v1::Envelope {
+            protocol_major: PROTOCOL_MAJOR, protocol_minor: PROTOCOL_MINOR,
+            message_id: OperationId::new().as_bytes().to_vec(),
+            sender_id: self.local_peer_id().as_bytes().to_vec(), recipient_id: peer_id.as_bytes().to_vec(),
+            module_id: "m15.media".into(), message_kind: v1::MessageKind::Request as i32, schema_version: 1,
+            payload: Some(v1::envelope::Payload::MediaCommand(v1::MediaCommand { command: command.to_string() })),
+            ..Default::default()
+        };
+        write_envelope(&mut tls, &env, MAX_FRAME_BYTES).await?;
+        Self::read_operation_result(&mut tls, &mut BytesMut::new(), &env).await?;
         self.mark_peer_reachable(peer_id);
         Ok(())
     }

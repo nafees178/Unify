@@ -4,52 +4,76 @@ import android.app.Notification
 import android.content.Context
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import org.unify.bridge.UnifyCoreBridge
-import java.util.concurrent.Executors
+import java.security.MessageDigest
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
-/**
- * Opt-in NotificationListenerService for M05 Unified Notification Center (§8 M05-T01).
- *
- * Privacy invariants:
- * - Never enabled automatically; user must grant access in Android Settings.
- * - Filters out ongoing/system/private/OTP-like notifications BEFORE serialization.
- * - Never retains message history or logs private notification payloads.
- */
+/** Explicit source-side notification forwarding using the authenticated runtime. */
 class UnifyNotificationListener : NotificationListenerService() {
-    private val executor = Executors.newSingleThreadExecutor()
+    private val executor = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(64))
+    private val lastRevision = AtomicLong(0)
+    private val delivered = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    private fun excluded(sbn: StatusBarNotification): Boolean {
+        val notification = sbn.notification
+        return sbn.packageName == packageName || sbn.packageName == "android" || sbn.packageName == "com.android.systemui" ||
+            notification.visibility == Notification.VISIBILITY_SECRET ||
+            (notification.flags and (Notification.FLAG_ONGOING_EVENT or Notification.FLAG_GROUP_SUMMARY)) != 0
+    }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        val notification = sbn?.notification ?: return
-        if ((notification.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
-        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
-        if (notification.visibility == Notification.VISIBILITY_SECRET) return
-
-        val extras = notification.extras ?: return
+        val item = sbn ?: return
+        if (excluded(item)) return
+        val pkg = item.packageName
+        val label = runCatching {
+            val info = packageManager.getApplicationInfo(pkg, 0)
+            packageManager.getApplicationLabel(info).toString()
+        }.getOrDefault(pkg).take(80)
+        _observedApps.update { previous -> (previous + (pkg to label)).entries.toList().takeLast(100).associate { it.toPair() } }
+        val extras = item.notification.extras ?: return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
         if (looksLikeOtp(title) || looksLikeOtp(text)) return
-
-        val pkg = sbn.packageName ?: return
         val prefs = getSharedPreferences("unify_prefs", Context.MODE_PRIVATE)
-        val forwardEnabled = prefs.getBoolean("m05_forward_enabled", false)
-        if (!forwardEnabled) return
-
-        val addr = prefs.getString("target_addr", "").orEmpty()
-        val invite = prefs.getString("invite_json", "").orEmpty()
-        if (addr.isBlank() || invite.isBlank()) return
-
-        if (allowedPackages.isNotEmpty() && !allowedPackages.contains(pkg)) return
-
-        val preview = text.take(160)
-        executor.execute {
-            UnifyCoreBridge.nativeSendNotification(addr, invite, pkg, title.take(120), preview)
-        }
-        onAllowedNotification?.invoke(pkg, sbn.key, System.currentTimeMillis())
+        val previewAllowed = prefs.getBoolean("m05_preview_enabled", false) && item.notification.visibility == Notification.VISIBILITY_PUBLIC
+        forward(item, label, if (previewAllowed) title.take(120) else "New notification", if (previewAllowed) text.take(160) else "", false)
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
-        val key = sbn?.key ?: return
-        onNotificationRemoved?.invoke(key)
+        val item = sbn ?: return
+        if (excluded(item)) return
+        forward(item, item.packageName.take(80), "", "", true)
+    }
+
+    private fun forward(item: StatusBarNotification, label: String, title: String, preview: String, removed: Boolean) {
+        val prefs = getSharedPreferences("unify_prefs", Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("m05_forward_enabled", false)) return
+        if (item.packageName !in prefs.getStringSet("m05_allowed_apps", emptySet()).orEmpty()) return
+        val peer = prefs.getString("m05_target_peer", "").orEmpty()
+        if (peer.isBlank()) return
+        val pkg = item.packageName
+        val id = MessageDigest.getInstance("SHA-256").digest(item.key.toByteArray(Charsets.UTF_8)).take(16).joinToString("") { "%02x".format(it.toInt() and 255) }
+        val revision = lastRevision.updateAndGet { previous -> maxOf(previous + 1, System.currentTimeMillis()) }
+        try {
+            executor.execute {
+                // Recheck consent after queueing. Do not send queued data after opt-out or target change.
+                if (!prefs.getBoolean("m05_forward_enabled", false) || peer != prefs.getString("m05_target_peer", "") ||
+                    pkg !in prefs.getStringSet("m05_allowed_apps", emptySet()).orEmpty()) return@execute
+                if (removed && delivered[id] != peer) return@execute
+                val result = UnifyCoreBridge.nativeSendNotificationToPeer(peer, id, revision, label, title, preview, if (removed) 1 else 0)
+                if (result.startsWith("ok:")) {
+                    if (removed) delivered.remove(id) else delivered[id] = peer
+                    _lastForwardStatus.value = "Notification delivered"
+                } else _lastForwardStatus.value = result
+            }
+        } catch (_: RejectedExecutionException) { _lastForwardStatus.value = "Notification queue full" }
     }
 
     override fun onDestroy() {
@@ -58,20 +82,14 @@ class UnifyNotificationListener : NotificationListenerService() {
     }
 
     companion object {
-        @Volatile
-        var allowedPackages: Set<String> = emptySet()
-
-        @Volatile
-        var onAllowedNotification: ((pkg: String, key: String, postedAtMs: Long) -> Unit)? = null
-
-        @Volatile
-        var onNotificationRemoved: ((key: String) -> Unit)? = null
+        private val _observedApps = MutableStateFlow<Map<String, String>>(emptyMap())
+        val observedApps = _observedApps.asStateFlow()
+        private val _lastForwardStatus = MutableStateFlow<String?>(null)
+        val lastForwardStatus = _lastForwardStatus.asStateFlow()
 
         fun looksLikeOtp(text: String): Boolean {
             val lower = text.lowercase()
-            if (lower.contains("verification code") || lower.contains("one-time") || lower.contains("otp")) {
-                return true
-            }
+            if (lower.contains("verification code") || lower.contains("one-time") || lower.contains("otp") || lower.contains("private key")) return true
             return Regex("""\b\d{6,8}\b""").containsMatchIn(text)
         }
     }

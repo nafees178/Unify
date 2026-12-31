@@ -69,6 +69,7 @@ import org.unify.app.discovery.UnifyDiscovery
 import org.unify.app.media.UnifyGallery
 import org.unify.app.media.UnifyMediaControl
 import org.unify.app.network.UnifyHotspot
+import org.unify.app.notifications.UnifyNotificationListener
 import org.unify.app.scanner.UnifyScanner
 import org.unify.app.service.UnifyPeerService
 import org.unify.app.stylus.UnifyStylusPad
@@ -113,7 +114,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    UnifyApp(initialSharedText = sharedText)
+                    UnifyApp(initialSharedText = sharedText, showNotifications = intent?.getBooleanExtra("show_notifications", false) == true)
                 }
             }
         }
@@ -121,11 +122,11 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun UnifyApp(initialSharedText: String?) {
+private fun UnifyApp(initialSharedText: String?, showNotifications: Boolean) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("unify_prefs", Context.MODE_PRIVATE) }
     var selectedTab by remember {
-        mutableStateOf(if (initialSharedText != null) UnifyTab.Clipboard else UnifyTab.Home)
+        mutableStateOf(if (showNotifications) UnifyTab.Permissions else if (initialSharedText != null) UnifyTab.Clipboard else UnifyTab.Home)
     }
     var targetAddr by remember {
         mutableStateOf(prefs.getString("target_addr", "192.168.1.100:42420") ?: "192.168.1.100:42420")
@@ -488,7 +489,7 @@ private fun HomeTab(
                             style = MaterialTheme.typography.bodyMedium,
                         )
                         val allowed = p.optJSONArray("allowed_native_actions") ?: JSONArray()
-                        listOf("ring" to "Allow incoming ring", "clipboard" to "Allow incoming clipboard", "handoff" to "Allow incoming links").forEach { (feature, label) ->
+                        listOf("ring" to "Allow incoming ring", "clipboard" to "Allow incoming clipboard", "handoff" to "Allow incoming links", "media" to "Allow remote media control", "notifications" to "Allow incoming notifications").forEach { (feature, label) ->
                             val enabled = (0 until allowed.length()).any { allowed.optString(it) == feature }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Switch(checked = enabled, onCheckedChange = { value ->
@@ -1034,71 +1035,19 @@ private fun ToolsTab(
                 Button(onClick = { UnifyMediaControl.playPause(context) }) { Text("Play / Pause") }
                 OutlinedButton(onClick = { UnifyMediaControl.next(context) }) { Text("Next") }
             }
-            Text("Remote PC Media & Controller (M14 / M15 over TLS 1.3)", style = MaterialTheme.typography.bodySmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(
-                    enabled = inviteJson.isNotBlank(),
-                    onClick = {
-                        scope.launch {
-                            onStatus(withContext(Dispatchers.IO) {
-                                UnifyCoreBridge.nativeSendMediaCommand(targetAddr, inviteJson, "prev")
-                            })
-                        }
-                    },
-                ) { Text("PC Prev") }
-                Button(
-                    enabled = inviteJson.isNotBlank(),
-                    onClick = {
-                        scope.launch {
-                            onStatus(withContext(Dispatchers.IO) {
-                                UnifyCoreBridge.nativeSendMediaCommand(targetAddr, inviteJson, "play_pause")
-                            })
-                        }
-                    },
-                ) { Text("PC Play") }
-                OutlinedButton(
-                    enabled = inviteJson.isNotBlank(),
-                    onClick = {
-                        scope.launch {
-                            onStatus(withContext(Dispatchers.IO) {
-                                UnifyCoreBridge.nativeSendMediaCommand(targetAddr, inviteJson, "next")
-                            })
-                        }
-                    },
-                ) { Text("PC Next") }
+            Text("Remote media controls for selected device", style = MaterialTheme.typography.bodySmall)
+            Text("Playback commands on Android require media-session access; volume controls use music volume.", style = MaterialTheme.typography.bodySmall)
+            listOf(listOf("prev" to "Prev", "play_pause" to "Play / Pause", "next" to "Next"), listOf("vol_down" to "Vol −", "mute" to "Mute", "vol_up" to "Vol +")).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    row.forEach { (command, label) ->
+                        OutlinedButton(enabled = activePeerId != null, onClick = {
+                            val id = activePeerId ?: return@OutlinedButton
+                            scope.launch { onStatus(withContext(Dispatchers.IO) { UnifyCoreBridge.nativeSendMediaToPeer(id, command) }) }
+                        }) { Text(label) }
+                    }
+                }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(
-                    enabled = inviteJson.isNotBlank(),
-                    onClick = {
-                        scope.launch {
-                            onStatus(withContext(Dispatchers.IO) {
-                                UnifyCoreBridge.nativeSendMediaCommand(targetAddr, inviteJson, "vol_down")
-                            })
-                        }
-                    },
-                ) { Text("Vol −") }
-                OutlinedButton(
-                    enabled = inviteJson.isNotBlank(),
-                    onClick = {
-                        scope.launch {
-                            onStatus(withContext(Dispatchers.IO) {
-                                UnifyCoreBridge.nativeSendMediaCommand(targetAddr, inviteJson, "mute")
-                            })
-                        }
-                    },
-                ) { Text("Mute") }
-                OutlinedButton(
-                    enabled = inviteJson.isNotBlank(),
-                    onClick = {
-                        scope.launch {
-                            onStatus(withContext(Dispatchers.IO) {
-                                UnifyCoreBridge.nativeSendMediaCommand(targetAddr, inviteJson, "vol_up")
-                            })
-                        }
-                    },
-                ) { Text("Vol +") }
-            }
+            Text("Legacy controller diagnostics", style = MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedButton(
                     enabled = inviteJson.isNotBlank(),
@@ -1418,6 +1367,16 @@ private fun PermissionsTab() {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("unify_prefs", Context.MODE_PRIVATE) }
     var m05Enabled by remember { mutableStateOf(prefs.getBoolean("m05_forward_enabled", false)) }
+    var previews by remember { mutableStateOf(prefs.getBoolean("m05_preview_enabled", false)) }
+    var notificationTarget by remember { mutableStateOf(prefs.getString("m05_target_peer", "").orEmpty()) }
+    var allowedApps by remember { mutableStateOf(prefs.getStringSet("m05_allowed_apps", emptySet()).orEmpty()) }
+    val observedApps by UnifyNotificationListener.observedApps.collectAsState()
+    val forwardingStatus by UnifyNotificationListener.lastForwardStatus.collectAsState()
+    val runtimeJson by UnifyPeerService.runtimeStateJson.collectAsState()
+    val snapshot = remember(runtimeJson) { runCatching { JSONObject(runtimeJson) }.getOrDefault(JSONObject()) }
+    val devices = snapshot.optJSONArray("trusted_peers") ?: JSONArray()
+    val incoming = snapshot.optJSONArray("forwarded_notifications") ?: JSONArray()
+
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1441,6 +1400,39 @@ private fun PermissionsTab() {
                         prefs.edit().putBoolean("m05_forward_enabled", it).apply()
                     },
                 )
+            }
+            Text("Notification recipient", style = MaterialTheme.typography.titleSmall)
+            if (devices.length() == 0) Text("Pair a device first.")
+            for (index in 0 until devices.length()) {
+                val peer = devices.optJSONObject(index) ?: continue
+                val id = peer.optString("peer_id")
+                OutlinedButton(onClick = { notificationTarget = id; prefs.edit().putString("m05_target_peer", id).apply() }) {
+                    Text((if (notificationTarget == id) "Selected: " else "") + peer.optString("name"))
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(checked = previews, onCheckedChange = { previews = it; prefs.edit().putBoolean("m05_preview_enabled", it).apply() })
+                Text("Include public notification previews")
+            }
+            Text("Allowed apps", style = MaterialTheme.typography.titleSmall)
+            if (observedApps.isEmpty()) Text("App names appear here when eligible notifications arrive after notification access is enabled.")
+            (allowedApps.associateWith { it } + observedApps).toSortedMap().forEach { (id, label) ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = id in allowedApps, onCheckedChange = { enabled ->
+                        allowedApps = if (enabled) allowedApps + id else allowedApps - id
+                        prefs.edit().putStringSet("m05_allowed_apps", allowedApps).apply()
+                    })
+                    Text(label)
+                }
+            }
+            forwardingStatus?.let { Text(it) }
+            Text("Received notifications", style = MaterialTheme.typography.titleMedium)
+            if (incoming.length() == 0) Text("No forwarded notifications")
+            for (index in 0 until incoming.length()) {
+                val entry = incoming.optJSONObject(index) ?: continue
+                Text(entry.optString("app_label") + " · " + entry.optString("from_name"))
+                Text(entry.optString("title"))
+                if (entry.optString("preview").isNotBlank()) Text(entry.optString("preview"))
             }
             OutlinedButton(
                 onClick = {
