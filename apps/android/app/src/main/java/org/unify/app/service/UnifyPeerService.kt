@@ -166,6 +166,8 @@ class UnifyPeerService : Service() {
                     ?.get(1)
                     ?.toIntOrNull() ?: 0
                 _lastError.value = null
+                runCatching { UnifyGallery.restoreSelections(this@UnifyPeerService, JSONObject(UnifyCoreBridge.nativeGetRuntimeState())) }
+                    .onFailure { _lastError.value = "Could not restore gallery selection" }
                 _initState.value = "available"
                 updateNotification("Available on port $port — discoverable")
 
@@ -215,7 +217,11 @@ class UnifyPeerService : Service() {
                 pollJob = serviceScope.launch {
                     var cycles = 0
                     while (isActive) {
-                        if (cycles++ % 20 == 0) { discovery.refreshKnownPeers(); sampleHealth() }
+                        if (cycles++ % 20 == 0) {
+                            discovery.refreshKnownPeers()
+                            sampleHealth()
+                            runCatching { UnifyGallery.restoreSelections(this@UnifyPeerService, JSONObject(UnifyCoreBridge.nativeGetRuntimeState()), onlyChanged = true) }
+                        }
                         refreshSnapshot()
                         delay(1500)
                     }

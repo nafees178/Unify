@@ -504,7 +504,11 @@ private fun HomeTab(
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Switch(checked = enabled, onCheckedChange = { value ->
                                     scope.launch {
-                                        val result = withContext(Dispatchers.IO) { UnifyCoreBridge.nativeSetNativePermission(pId, feature, if (value) 1 else 0) }
+                                        val result = withContext(Dispatchers.IO) {
+                                            UnifyCoreBridge.nativeSetNativePermission(pId, feature, if (value) 1 else 0).also {
+                                                if (!it.startsWith("error:") && feature == "gallery" && !value) org.unify.app.media.UnifyGallery.forgetSelection(context, pId)
+                                            }
+                                        }
                                         onStatus(result)
                                     }
                                 })
@@ -528,6 +532,7 @@ private fun HomeTab(
                             OutlinedButton(onClick = {
                                 scope.launch(Dispatchers.IO) {
                                     val r = UnifyCoreBridge.nativeRevokePeer(pId)
+                                    if (!r.startsWith("error:")) org.unify.app.media.UnifyGallery.forgetSelection(context, pId)
                                     withContext(Dispatchers.Main) { onStatus("Revoked $pName: $r") }
                                 }
                             }) { Text("Remove") }

@@ -100,3 +100,6 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+
+# Kotlin build session cache
+.kotlin/

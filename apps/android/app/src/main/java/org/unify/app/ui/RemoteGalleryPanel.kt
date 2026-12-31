@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -41,6 +42,9 @@ fun RemoteGalleryPanel(peerId: String?, peerName: String?, onStatus: (String) ->
     var pickerPeer by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var search by remember(peerId) { mutableStateOf("") }
+    var mediaType by remember(peerId) { mutableStateOf("") }
+    var album by remember(peerId) { mutableStateOf("") }
+    var selected by remember(peerId) { mutableStateOf<Map<String, JSONObject>>(emptyMap()) }
     var page by remember(peerId) { mutableStateOf<JSONObject?>(null) }
     var message by remember(peerId) { mutableStateOf("") }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -51,15 +55,7 @@ fun RemoteGalleryPanel(peerId: String?, peerName: String?, onStatus: (String) ->
             scope.launch {
                 val result = withContext(Dispatchers.IO) {
                     runCatching {
-                        val selection = UnifyGallery.selectedCatalog(context.contentResolver, uris)
-                        val grant = UnifyCoreBridge.nativeSetNativePermission(recipient, "gallery", 1)
-                        if (grant.startsWith("error:")) grant else {
-                            val shared = UnifyCoreBridge.nativeSetSharedGallery(recipient, selection.items.toString())
-                            if (shared.startsWith("error:")) shared else {
-                                UnifyGallery.replaceSharedSources(recipient, selection.sources)
-                                "Shared ${selection.items.length()} selected media items"
-                            }
-                        }
+                        UnifyGallery.shareSelection(context, recipient, uris)
                     }.getOrElse { "error:${it.message ?: "Unable to read selection"}" }
                 }
                 message = result
@@ -73,7 +69,7 @@ fun RemoteGalleryPanel(peerId: String?, peerName: String?, onStatus: (String) ->
         val source = peerId ?: return
         busy = true
         scope.launch {
-            val result = withContext(Dispatchers.IO) { UnifyCoreBridge.nativeBrowseGallery(source, offset, search, "", "") }
+            val result = withContext(Dispatchers.IO) { UnifyCoreBridge.nativeBrowseGallery(source, offset, search, album, mediaType) }
             if (result.startsWith("error:")) {
                 page = null
                 message = result
@@ -89,7 +85,7 @@ fun RemoteGalleryPanel(peerId: String?, peerName: String?, onStatus: (String) ->
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Gallery", style = MaterialTheme.typography.titleMedium)
             Text(peerName?.let { "Selected device: $it" } ?: "Select a trusted device above")
-            Text("Only photos and videos you select will be shared with this device while Unify is running.")
+            Text("Only the photos and videos you select are shared with this device. Unify remembers your selection until you stop sharing or revoke access.")
             Button(enabled = peerId != null && !busy, onClick = {
                 pickerPeer = peerId
                 picker.launch(arrayOf("image/*", "video/*"))
@@ -98,14 +94,24 @@ fun RemoteGalleryPanel(peerId: String?, peerName: String?, onStatus: (String) ->
                 val id = peerId ?: return@OutlinedButton
                 scope.launch {
                     val result = withContext(Dispatchers.IO) {
-                        UnifyCoreBridge.nativeSetNativePermission(id, "gallery", 0).also { if (!it.startsWith("error:")) UnifyGallery.clearSharedSources(id) }
+                        UnifyCoreBridge.nativeSetNativePermission(id, "gallery", 0).also { if (!it.startsWith("error:")) UnifyGallery.forgetSelection(context, id) }
                     }
                     message = if (result.startsWith("error:")) result else "Gallery sharing stopped"
                     onStatus(message)
                 }
             }) { Text("Stop sharing my gallery") }
-            OutlinedTextField(value = search, onValueChange = { search = it.take(80) }, label = { Text("Search shared media") }, enabled = !busy, modifier = Modifier.fillMaxWidth())
-            Button(enabled = peerId != null && !busy, onClick = { browse(0) }) { Text(if (busy) "Working…" else "Browse device gallery") }
+            OutlinedTextField(value = search, onValueChange = { search = it.take(80); page = null; selected = emptyMap() }, label = { Text("Search shared media") }, enabled = !busy, modifier = Modifier.fillMaxWidth())
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("" to "All", "image/" to "Photos", "video/" to "Videos").forEach { (type, title) ->
+                    FilterChip(selected = mediaType == type, enabled = !busy, onClick = {
+                        mediaType = type
+                        page = null
+                        selected = emptyMap()
+                    }, label = { Text(title) })
+                }
+            }
+            OutlinedTextField(value = album, onValueChange = { album = it.take(80); page = null; selected = emptyMap() }, label = { Text("Album (optional)") }, enabled = !busy, modifier = Modifier.fillMaxWidth())
+            Button(enabled = peerId != null && !busy, onClick = { selected = emptyMap(); browse(0) }) { Text(if (busy) "Working…" else "Browse device gallery") }
             if (message.isNotEmpty()) Text(message)
             page?.let { displayed ->
                 Text("${displayed.optInt("photos")} photos · ${displayed.optInt("videos")} videos")
@@ -124,6 +130,10 @@ fun RemoteGalleryPanel(peerId: String?, peerName: String?, onStatus: (String) ->
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (bitmap != null) Image(bitmap.asImageBitmap(), item.optString("display_name"), Modifier.size(64.dp))
                         Column {
+                            val itemId = item.optString("item_id")
+                            FilterChip(selected = selected.containsKey(itemId), enabled = !busy, onClick = {
+                                selected = if (selected.containsKey(itemId)) selected - itemId else selected + (itemId to item)
+                            }, label = { Text("Select") })
                             Text(item.optString("display_name"))
                             Text("${item.optString("album")} · ${item.optLong("size_bytes") / 1024} KB", style = MaterialTheme.typography.bodySmall)
                             OutlinedButton(enabled = peerId != null && !busy, onClick = {
@@ -139,6 +149,25 @@ fun RemoteGalleryPanel(peerId: String?, peerName: String?, onStatus: (String) ->
                         }
                     }
                 }
+                if (selected.isNotEmpty()) OutlinedButton(enabled = !busy, onClick = {
+                    val source = peerId ?: return@OutlinedButton
+                    val requests = selected.values.toList()
+                    busy = true
+                    scope.launch {
+                        var accepted = 0
+                        var failure = ""
+                        withContext(Dispatchers.IO) {
+                            for (item in requests) {
+                                val result = UnifyCoreBridge.nativeRequestGalleryDownload(source, item.toString())
+                                if (result.startsWith("error:")) { failure = result; break }
+                                accepted++
+                            }
+                        }
+                        message = "$accepted original requests accepted. See Files for progress. $failure"
+                        onStatus(message)
+                        busy = false
+                    }
+                }) { Text("Download selected (${selected.size})") }
                 if (displayed.optBoolean("has_more")) OutlinedButton(enabled = !busy, onClick = { browse(displayed.optInt("next_offset")) }) { Text("Next page") }
             }
         }

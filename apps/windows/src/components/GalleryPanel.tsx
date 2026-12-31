@@ -17,7 +17,7 @@ export function GalleryPanel({ peers, browse, download }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
-  const [selected, setSelected] = useState<string[]>([]);
+  const [selected, setSelected] = useState<GalleryItem[]>([]);
   const [loadedFilter, setLoadedFilter] = useState("");
   const currentFilter = JSON.stringify([target, search, album, mediaType]);
   const selectedPeer = peers.find(peer => peer.peer_id === target);
@@ -27,7 +27,7 @@ export function GalleryPanel({ peers, browse, download }: Props) {
     setBusy(true);
     setError("");
     setStatus("");
-    setSelected([]);
+    if (!next || currentFilter !== loadedFilter) setSelected([]);
     setPreview(undefined);
     try {
       const response = await browse(target, next ? page?.next_offset ?? 0 : 0, search, album, mediaType);
@@ -85,7 +85,7 @@ export function GalleryPanel({ peers, browse, download }: Props) {
         {page.items.length === 0 && <p>No matching items have been shared with this device.</p>}
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(130px, 1fr))", gap: 12 }}>
           {page.items.map(item => <div key={item.item_id} className="card" style={{ overflow: "hidden", padding: 8 }}>
-            <label><input type="checkbox" disabled={busy} checked={selected.includes(item.item_id)} onChange={e => setSelected(ids => e.target.checked ? [...ids, item.item_id] : ids.filter(id => id !== item.item_id))} /> Select</label>
+            <label><input type="checkbox" disabled={busy} checked={selected.some(entry => entry.item_id === item.item_id)} onChange={e => setSelected(items => e.target.checked ? [...items, item] : items.filter(entry => entry.item_id !== item.item_id))} /> Select</label>
             <button onClick={() => setPreview(item)} style={{ width: "100%", textAlign: "left", padding: 0 }}>
             {item.thumbnail_jpeg_base64 ? <img alt={item.display_name} src={`data:image/jpeg;base64,${item.thumbnail_jpeg_base64}`} style={{ width: "100%", aspectRatio: "4 / 3", objectFit: "cover", borderRadius: 6 }} /> : <div style={{ padding: 24, background: "var(--bg)" }}>{item.mime_type.startsWith("video/") ? "Video" : "Photo"}</div>}
             <div style={{ overflowWrap: "anywhere" }}>{item.display_name}</div>
@@ -96,7 +96,7 @@ export function GalleryPanel({ peers, browse, download }: Props) {
         <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
           <button disabled={busy} onClick={() => void load()}>First page</button>
           <button disabled={busy || !page.has_more || currentFilter !== loadedFilter} onClick={() => void load(true)}>Next page</button>
-          <button disabled={busy || selected.length === 0} onClick={() => void downloadItems(page.items.filter(item => selected.includes(item.item_id)))}>Download selected ({selected.length})</button>
+          <button disabled={busy || selected.length === 0} onClick={() => void downloadItems(selected)}>Download selected ({selected.length})</button>
         </div>
       </>}
       {preview && selectedPeer && <div className="card" style={{ marginTop: 16 }}>
