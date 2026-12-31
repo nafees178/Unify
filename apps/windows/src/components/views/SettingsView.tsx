@@ -1,16 +1,33 @@
 import { useState } from "react";
-import { Activity, Cpu, Info, Palette, Shield, Sliders } from "lucide-react";
+import { Activity, Cpu, Info, Palette, RefreshCw, Shield, Sliders } from "lucide-react";
 import type { AgentStatus, AuditEvent, RuntimeSnapshot } from "../../hooks/useUnifyAgent";
 import { ToggleSwitch } from "../ui/Primitives";
 
 export type ThemeChoice = "dark" | "light" | "system";
 
-interface SystemComponentsStatus {
+export interface ComponentInfo {
+  id: string;
+  name: string;
+  role: string;
+  installed: boolean;
+  ready: boolean;
+  status: string;
+  version: string | null;
+  signature: string;
+  compatibility: string;
+  details: string;
+  installable: boolean;
+  removable: boolean;
+}
+
+export interface SystemComponentsStatus {
+  components?: ComponentInfo[];
   virtual_display_driver: string;
   virtual_display_pipe: string;
   virtual_microphone: string;
   virtual_camera: string;
   virtual_gamepad: string;
+  video_encoder?: string | null;
 }
 
 interface SettingsViewProps {
@@ -21,6 +38,9 @@ interface SettingsViewProps {
   localIps: string[];
   auditEvents: AuditEvent[];
   systemComponents: SystemComponentsStatus | null;
+  onRefreshComponents: () => Promise<void>;
+  onInstallComponent: (id: string) => Promise<string>;
+  onUninstallComponent: (id: string) => Promise<string>;
   onSetAvailability: (mode: "available" | "paused" | "offline") => void;
   onSetClipboardPaused: (paused: boolean) => void;
 }
@@ -44,10 +64,75 @@ export function SettingsView({
   localIps,
   auditEvents,
   systemComponents,
+  onRefreshComponents,
+  onInstallComponent,
+  onUninstallComponent,
   onSetAvailability,
   onSetClipboardPaused,
 }: SettingsViewProps) {
   const [cat, setCat] = useState<Category>("general");
+  const [compBusy, setCompBusy] = useState<string | null>(null);
+  const [compMsg, setCompMsg] = useState("");
+  const [compErr, setCompErr] = useState("");
+
+  const items: ComponentInfo[] = systemComponents?.components ?? [
+    {
+      id: "virtual_display",
+      name: "Virtual Display Driver",
+      role: "IddCx 1.11 virtual monitor for true extended desktop (MttVDD)",
+      installed: systemComponents?.virtual_display_driver === "detected" || systemComponents?.virtual_display_driver === "ready",
+      ready: systemComponents?.virtual_display_driver === "detected" || systemComponents?.virtual_display_driver === "ready",
+      status: systemComponents?.virtual_display_driver ?? "not_installed",
+      version: null,
+      signature: "SignPath Foundation",
+      compatibility: "Windows 10/11 x64",
+      details: "",
+      installable: true,
+      removable: false,
+    },
+    {
+      id: "virtual_microphone",
+      name: "Virtual Microphone",
+      role: "System recording endpoint for Android wireless mic",
+      installed: false,
+      ready: false,
+      status: "not_installed",
+      version: null,
+      signature: "Optional signed driver",
+      compatibility: "Windows 10/11 x64",
+      details: "",
+      installable: false,
+      removable: false,
+    },
+    {
+      id: "virtual_camera",
+      name: "Virtual Camera",
+      role: "Media Foundation virtual webcam source",
+      installed: false,
+      ready: false,
+      status: "not_installed",
+      version: null,
+      signature: "Media Foundation COM source",
+      compatibility: "Windows 11+",
+      details: "",
+      installable: false,
+      removable: false,
+    },
+    {
+      id: "virtual_gamepad",
+      name: "Virtual Gamepad",
+      role: "Virtual Xbox 360 / DS4 controller bus",
+      installed: false,
+      ready: false,
+      status: "not_installed",
+      version: null,
+      signature: "Optional ViGEmBus 1.22.0",
+      compatibility: "Windows 10/11 x64",
+      details: "",
+      installable: false,
+      removable: false,
+    },
+  ];
 
   return (
     <div className="settings-layout">
@@ -133,7 +218,7 @@ export function SettingsView({
 
         {cat === "privacy" && (
           <div>
-            <h2 className="section-heading" style={{ marginBottom: 10 }}>Privacy & security</h2>
+            <h2 className="section-heading" style={{ marginBottom: 10 }}>Privacy &amp; security</h2>
             <div className="settings-row">
               <div>
                 <div className="settings-row-title">Pause clipboard sync</div>
@@ -156,28 +241,95 @@ export function SettingsView({
         )}
 
         {cat === "components" && (
-          <div>
-            <h2 className="section-heading" style={{ marginBottom: 10 }}>System Components</h2>
-            <p className="page-subtitle" style={{ fontSize: 13, marginBottom: 10 }}>
-              Optional Windows drivers extend Unify with native virtual hardware devices.
-            </p>
-            {[
-              {
-                name: "Virtual Display Driver (IddCx)",
-                status: systemComponents?.virtual_display_driver === "detected" ? "Detected" : "Not installed",
-                ok: systemComponents?.virtual_display_driver === "detected",
-                desc: "Required for true extended desktop monitors (VirtualDrivers/Virtual-Display-Driver).",
-              },
-              { name: "Virtual Microphone (SysVAD)", status: "Not installed", ok: false, desc: "Exposes your phone microphone to other Windows apps." },
-              { name: "Virtual Camera (Media Foundation)", status: "Not installed", ok: false, desc: "Exposes your phone camera as a Windows webcam." },
-              { name: "Virtual Gamepad (VHF)", status: "Not installed", ok: false, desc: "Optional controller emulation for games." },
-            ].map(comp => (
-              <div key={comp.name} className="settings-row">
-                <div>
-                  <div className="settings-row-title">{comp.name}</div>
-                  <div className="settings-row-desc">{comp.desc}</div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+              <div>
+                <h2 className="section-heading">System Components</h2>
+                <p className="page-subtitle" style={{ fontSize: 13 }}>
+                  Optional Windows drivers extend Unify with native virtual hardware devices.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={compBusy === "refresh"}
+                onClick={async () => {
+                  setCompBusy("refresh");
+                  setCompErr("");
+                  await onRefreshComponents();
+                  setCompBusy(null);
+                }}
+              >
+                <RefreshCw size={13} /> Refresh
+              </button>
+            </div>
+            {compMsg && <div className="alert ok">{compMsg}</div>}
+            {compErr && <div className="alert danger">{compErr}</div>}
+
+            {items.map(comp => (
+              <div key={comp.id} className="card card-compact" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+                  <div>
+                    <div className="settings-row-title">
+                      {comp.name} {comp.version ? <span style={{ color: "var(--text-muted)", fontWeight: 400 }}>v{comp.version}</span> : null}
+                    </div>
+                    <div className="settings-row-desc">{comp.role}</div>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <span className={`pill ${comp.ready ? "ok" : comp.installed ? "accent" : "warn"}`}>
+                      {comp.ready ? "Ready" : comp.installed ? "Installed" : "Not installed"}
+                    </span>
+                    {comp.installable && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={compBusy === comp.id}
+                        onClick={async () => {
+                          setCompBusy(comp.id);
+                          setCompErr("");
+                          setCompMsg("");
+                          try {
+                            setCompMsg(await onInstallComponent(comp.id));
+                            await onRefreshComponents();
+                          } catch (e) {
+                            setCompErr(e instanceof Error ? e.message : String(e));
+                          } finally {
+                            setCompBusy(null);
+                          }
+                        }}
+                      >
+                        Install
+                      </button>
+                    )}
+                    {comp.removable && (
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-sm"
+                        disabled={compBusy === comp.id}
+                        onClick={async () => {
+                          setCompBusy(comp.id);
+                          setCompErr("");
+                          setCompMsg("");
+                          try {
+                            setCompMsg(await onUninstallComponent(comp.id));
+                            await onRefreshComponents();
+                          } catch (e) {
+                            setCompErr(e instanceof Error ? e.message : String(e));
+                          } finally {
+                            setCompBusy(null);
+                          }
+                        }}
+                      >
+                        Uninstall
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <span className={`pill ${comp.ok ? "ok" : "warn"}`}>{comp.status}</span>
+                <div style={{ fontSize: 12, color: "var(--text-muted)", display: "flex", gap: 14, flexWrap: "wrap" }}>
+                  <span>Signature: {comp.signature}</span>
+                  <span>{comp.compatibility}</span>
+                </div>
+                {comp.details && <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>{comp.details}</div>}
               </div>
             ))}
           </div>
@@ -202,8 +354,8 @@ export function SettingsView({
                 </div>
               </div>
               <div className="card card-compact">
-                <div className="row-subtitle">Schema version</div>
-                <div className="row-title">v{status?.schema_version ?? "—"}</div>
+                <div className="row-subtitle">Video encoder</div>
+                <div className="row-title">{systemComponents?.video_encoder ?? "Not found"}</div>
               </div>
             </div>
 

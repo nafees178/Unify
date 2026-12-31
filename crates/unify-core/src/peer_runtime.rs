@@ -244,13 +244,14 @@ pub enum NativeAction {
     Ring { duration_seconds: u32, vibrate: bool },
     Clipboard { text: String },
     Media { command: String },
+    Input { action: String, dx: i32, dy: i32 },
     GalleryDownload { item_id: String, download_id: String },
     ContactQuery { search: String, offset: u32 },
     SyncProviderProbe { root: String, relative_path: String, hash: String, size_bytes: u64 },
     SyncProviderCommit { root: String, relative_path: String, hash: String, size_bytes: u64, staged_path: String },
 }
 
-const NATIVE_FEATURES: &[&str] = &["ring", "clipboard", "handoff", "media", "notifications", "files", "health", "health_share", "gallery", "contacts", "communications"];
+const NATIVE_FEATURES: &[&str] = &["ring", "clipboard", "handoff", "media", "notifications", "files", "health", "health_share", "gallery", "contacts", "communications", "input"];
 
 const GALLERY_MAX_ITEMS: usize = 500;
 const GALLERY_PAGE_SIZE: usize = 32;
@@ -291,6 +292,7 @@ impl NativeAction {
             Self::Ring { .. } => "ring",
             Self::Clipboard { .. } => "clipboard",
             Self::Media { .. } => "media",
+            Self::Input { .. } => "input",
             Self::GalleryDownload { .. } => "gallery",
             Self::ContactQuery { .. } => "contacts",
             Self::SyncProviderProbe { .. } | Self::SyncProviderCommit { .. } => "sync_provider",
@@ -2041,6 +2043,17 @@ impl PeerRuntime {
                 }
                 self.write_ack(stream, local_id, sender_id, env.message_id).await?;
             }
+            Some(v1::envelope::Payload::InputCommand(input)) => {
+                if input.action.is_empty() || input.action.len() > 512 {
+                    return Err(UnifyError::InvalidArgument("invalid input command".into()));
+                }
+                self.execute_native_action(sender_id, NativeAction::Input {
+                    action: input.action.clone(),
+                    dx: input.dx,
+                    dy: input.dy,
+                }).await?;
+                self.write_ack(stream, local_id, sender_id, env.message_id).await?;
+            }
             Some(v1::envelope::Payload::RingRequest(req)) => {
                 let active = req.duration_seconds > 0;
                 if req.duration_seconds > 30 {
@@ -2753,6 +2766,29 @@ impl PeerRuntime {
             sender_id: self.local_peer_id().as_bytes().to_vec(), recipient_id: peer_id.as_bytes().to_vec(),
             module_id: "m15.media".into(), message_kind: v1::MessageKind::Request as i32, schema_version: 1,
             payload: Some(v1::envelope::Payload::MediaCommand(v1::MediaCommand { command: command.to_string() })),
+            ..Default::default()
+        };
+        write_envelope(&mut tls, &env, MAX_FRAME_BYTES).await?;
+        Self::read_operation_result(&mut tls, &mut BytesMut::new(), &env).await?;
+        self.mark_peer_reachable(peer_id);
+        Ok(())
+    }
+
+    pub async fn send_input_command(&self, peer_id: PeerId, action: &str, dx: i32, dy: i32) -> Result<(), UnifyError> {
+        if action.is_empty() || action.len() > 512 {
+            return Err(UnifyError::InvalidArgument("invalid input command".into()));
+        }
+        let mut tls = self.connect_trusted_peer(peer_id).await?;
+        let env = v1::Envelope {
+            protocol_major: PROTOCOL_MAJOR, protocol_minor: PROTOCOL_MINOR,
+            message_id: OperationId::new().as_bytes().to_vec(),
+            sender_id: self.local_peer_id().as_bytes().to_vec(), recipient_id: peer_id.as_bytes().to_vec(),
+            module_id: "m14.input".into(), message_kind: v1::MessageKind::Request as i32, schema_version: 1,
+            payload: Some(v1::envelope::Payload::InputCommand(v1::InputCommand {
+                action: action.to_string(),
+                dx,
+                dy,
+            })),
             ..Default::default()
         };
         write_envelope(&mut tls, &env, MAX_FRAME_BYTES).await?;

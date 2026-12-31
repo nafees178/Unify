@@ -2,11 +2,15 @@
 
 #[cfg(windows)]
 mod audio_loopback;
+mod display_capture;
+mod proximity_automation;
+mod remote_input;
+mod system_components;
 mod virtual_display;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::State;
 use unify_core::{AvailabilityMode, NativeAction, PeerRuntime, RuntimeSnapshot, UnifyCore};
 use unify_types::{Capability, OperationId, PeerId};
@@ -16,6 +20,7 @@ struct AppState {
     peer_rt: PeerRuntime,
     tokio_rt: tokio::runtime::Runtime,
     host_proc: Mutex<Option<Child>>,
+    automation: proximity_automation::SharedAutomationState,
 }
 
 fn parse_peer_id_hex(hex_str: &str) -> Result<PeerId, String> {
@@ -509,15 +514,168 @@ fn send_vdd_command(command: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn check_system_components() -> serde_json::Value {
-    let vdd_pipe_present = virtual_display::probe_vdd_pipe();
-    serde_json::json!({
-        "virtual_display_driver": if vdd_pipe_present { "detected" } else { "not_installed" },
-        "virtual_display_pipe": virtual_display::VDD_NAMED_PIPE,
-        "virtual_microphone": "not_installed",
-        "virtual_camera": "not_installed",
-        "virtual_gamepad": "not_installed",
-    })
+fn check_system_components() -> system_components::SystemComponentsReport {
+    system_components::inspect_all()
+}
+
+#[tauri::command]
+fn install_system_component(component_id: String) -> Result<String, String> {
+    system_components::install_component(&component_id)
+}
+
+#[tauri::command]
+fn uninstall_system_component(component_id: String) -> Result<String, String> {
+    system_components::uninstall_component(&component_id)
+}
+
+#[tauri::command]
+async fn start_extended_display(
+    state: State<'_, AppState>,
+    peer_id_hex: String,
+    width: u32,
+    height: u32,
+    fps: u32,
+    bitrate_kbps: u32,
+    orientation: u32,
+) -> Result<serde_json::Value, String> {
+    let monitor = virtual_display::activate_extended_display(width, height, fps, orientation)?;
+    let peer = parse_peer_id_hex(&peer_id_hex)?;
+    let session_id = state
+        .peer_rt
+        .request_extended_display(peer, monitor.width, monitor.height, fps.clamp(15, 60), bitrate_kbps.clamp(500, 20_000))
+        .await
+        .map_err(|e| {
+            let _ = virtual_display::deactivate_extended_display();
+            e.to_string()
+        })?;
+    let encoder = display_capture::start_display_stream(
+        state.peer_rt.clone(),
+        state.tokio_rt.handle().clone(),
+        session_id.clone(),
+        monitor.clone(),
+        fps.clamp(15, 60),
+        bitrate_kbps.clamp(500, 20_000),
+        true,
+    )
+    .map_err(|e| {
+        let _ = virtual_display::deactivate_extended_display();
+        e
+    })?;
+    Ok(serde_json::json!({
+        "session_id": session_id,
+        "encoder": encoder,
+        "monitor": monitor,
+    }))
+}
+
+#[tauri::command]
+fn stop_extended_display(state: State<'_, AppState>, session_id: Option<String>) -> Result<(), String> {
+    if let Some(id) = session_id {
+        state.peer_rt.stop_media_session(&id);
+        let rt = state.peer_rt.clone();
+        state.tokio_rt.spawn(async move { rt.cancel_media_session(&id).await; });
+    }
+    virtual_display::deactivate_extended_display()
+}
+
+#[tauri::command]
+fn configure_virtual_display_mode(
+    device_name: String,
+    width: u32,
+    height: u32,
+    refresh_hz: u32,
+    orientation: u32,
+) -> Result<(), String> {
+    virtual_display::configure_display_mode(&device_name, width, height, refresh_hz, orientation)
+}
+
+#[tauri::command]
+async fn request_continuity_camera(
+    state: State<'_, AppState>,
+    peer_id_hex: String,
+    width: u32,
+    height: u32,
+    fps: u32,
+    bitrate_kbps: u32,
+) -> Result<String, String> {
+    state
+        .peer_rt
+        .request_continuity_camera(parse_peer_id_hex(&peer_id_hex)?, width, height, fps, bitrate_kbps)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn grant_input_lease(duration_seconds: u64) -> remote_input::InputLeaseStatus {
+    remote_input::grant_input_lease(duration_seconds)
+}
+
+#[tauri::command]
+fn revoke_input_lease() -> remote_input::InputLeaseStatus {
+    remote_input::revoke_input_lease()
+}
+
+#[tauri::command]
+fn get_input_lease_status() -> remote_input::InputLeaseStatus {
+    remote_input::lease_status()
+}
+
+#[tauri::command]
+async fn send_input_to_peer(
+    state: State<'_, AppState>,
+    peer_id_hex: String,
+    action: String,
+    dx: i32,
+    dy: i32,
+) -> Result<(), String> {
+    state
+        .peer_rt
+        .send_input_command(parse_peer_id_hex(&peer_id_hex)?, &action, dx, dy)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_automation_state(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let guard = state.automation.lock().map_err(|_| "automation lock poisoned".to_string())?;
+    Ok(serde_json::json!({
+        "proximity": guard.proximity,
+        "rules": guard.rules,
+        "history": guard.history,
+    }))
+}
+
+#[tauri::command]
+fn toggle_automation_rule(state: State<'_, AppState>, rule_id: String, enabled: bool) -> Result<(), String> {
+    let mut guard = state.automation.lock().map_err(|_| "automation lock poisoned".to_string())?;
+    if let Some(rule) = guard.rules.iter_mut().find(|r| r.id == rule_id) {
+        rule.enabled = enabled;
+        Ok(())
+    } else {
+        Err("Automation rule not found".into())
+    }
+}
+
+#[tauri::command]
+fn configure_proximity_lock(
+    state: State<'_, AppState>,
+    enabled: bool,
+    peer_id: Option<String>,
+    debounce_seconds: u64,
+    cooldown_seconds: u64,
+) -> Result<proximity_automation::ProximityLockConfig, String> {
+    let mut guard = state.automation.lock().map_err(|_| "automation lock poisoned".to_string())?;
+    guard.proximity.enabled = enabled;
+    guard.proximity.peer_id = peer_id;
+    guard.proximity.debounce_seconds = debounce_seconds.clamp(5, 300);
+    guard.proximity.cooldown_seconds = cooldown_seconds.clamp(30, 1800);
+    guard.proximity.warning_active = false;
+    guard.proximity.status = if enabled {
+        "Armed (lock-only; never auto-unlocks)".into()
+    } else {
+        "Disabled (lock-only; never auto-unlocks)".into()
+    };
+    Ok(guard.proximity.clone())
 }
 
 #[tauri::command]
@@ -872,6 +1030,12 @@ async fn run_native_actions(peer_rt: PeerRuntime) {
                         _ => Err(unify_types::UnifyError::OsRestricted("Windows media key dispatch failed".into())),
                     }
                 }
+                NativeAction::Input { action, dx, dy } => {
+                    match remote_input::execute_input_command(&action, dx, dy) {
+                        Ok(()) => Ok(()),
+                        Err(e) => Err(unify_types::UnifyError::PermissionRequired(e)),
+                    }
+                }
                 NativeAction::Clipboard { text } => {
                     match apply_clipboard_text(text) {
                         Ok(true) => Ok(()),
@@ -922,6 +1086,8 @@ fn main() {
     let _ = tokio_rt.block_on(peer_rt.start("0.0.0.0:0"));
     tokio_rt.spawn(run_native_actions(peer_rt.clone()));
 
+    let automation = Arc::new(Mutex::new(proximity_automation::AutomationState::default()));
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -930,6 +1096,7 @@ fn main() {
             peer_rt,
             tokio_rt,
             host_proc: Mutex::new(None),
+            automation,
         })
         .setup(|app| {
             use tauri::menu::{Menu, MenuItem};
@@ -938,9 +1105,16 @@ fn main() {
             use tauri_plugin_notification::NotificationExt;
             let state = app.state::<AppState>();
             let mut events = state.peer_rt.subscribe();
+            let auto_state = state.automation.clone();
             let handle = app.handle().clone();
             state.tokio_rt.spawn(async move {
                 while let Ok(event) = events.recv().await {
+                    if matches!(event, unify_core::PeerEvent::PeerDisconnected { .. } | unify_core::PeerEvent::PeerRevoked { .. }) {
+                        remote_input::release_all_inputs();
+                    }
+                    if let Some((title, body)) = proximity_automation::handle_peer_event(&auto_state, &event) {
+                        let _ = handle.notification().builder().title(&title).body(&body).show();
+                    }
                     let message = match event {
                         unify_core::PeerEvent::FileReceived { file_name, .. } => Some(("File received", file_name)),
                         unify_core::PeerEvent::HandoffReceived { .. } => Some(("Incoming link", "Open Unify to review the link".into())),
@@ -949,6 +1123,42 @@ fn main() {
                         _ => None,
                     };
                     if let Some((title, body)) = message { let _ = handle.notification().builder().title(title).body(body).show(); }
+                }
+            });
+            // Proximity lock background monitor (lock-only — never auto-unlocks)
+            let prox_state = state.automation.clone();
+            let prox_rt = state.peer_rt.clone();
+            state.tokio_rt.spawn(async move {
+                let mut disconnected_since: Option<std::time::Instant> = None;
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    let (enabled, target_peer, debounce_s, cooldown_s, last_locked) = {
+                        let Ok(g) = prox_state.lock() else { continue; };
+                        (g.proximity.enabled, g.proximity.peer_id.clone(), g.proximity.debounce_seconds, g.proximity.cooldown_seconds, g.proximity.last_locked_ms)
+                    };
+                    if !enabled { disconnected_since = None; continue; }
+                    let Some(pid) = target_peer else { continue; };
+                    let online = prox_rt.snapshot().trusted_peers.iter().any(|p| p.peer_id == pid && p.online);
+                    if online {
+                        disconnected_since = None;
+                        if let Ok(mut g) = prox_state.lock() {
+                            g.proximity.warning_active = false;
+                            g.proximity.status = "Armed — watched device connected".into();
+                        }
+                        continue;
+                    }
+                    let since = *disconnected_since.get_or_insert_with(std::time::Instant::now);
+                    let now = proximity_automation::now_ms();
+                    let cooling = last_locked.is_some_and(|t| now - t < (cooldown_s as i64) * 1000);
+                    if !cooling && since.elapsed().as_secs() >= debounce_s {
+                        let _ = proximity_automation::lock_workstation();
+                        disconnected_since = None;
+                        if let Ok(mut g) = prox_state.lock() {
+                            g.proximity.last_locked_ms = Some(now);
+                            g.proximity.warning_active = false;
+                            g.proximity.status = "Locked workstation after device departed".into();
+                        }
+                    }
                 }
             });
 
@@ -1013,7 +1223,20 @@ fn main() {
             send_media_key,
             get_virtual_display_status,
             send_vdd_command,
+            start_extended_display,
+            stop_extended_display,
+            configure_virtual_display_mode,
+            request_continuity_camera,
             check_system_components,
+            install_system_component,
+            uninstall_system_component,
+            grant_input_lease,
+            revoke_input_lease,
+            get_input_lease_status,
+            send_input_to_peer,
+            get_automation_state,
+            toggle_automation_rule,
+            configure_proximity_lock,
             get_clipboard_sequence,
             read_clipboard_text,
             apply_clipboard_text,

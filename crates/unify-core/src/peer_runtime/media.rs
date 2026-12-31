@@ -111,7 +111,11 @@ fn valid_request(request: &v1::MediaRequest) -> bool {
     if request.media_id.len() != 16 || request.expires_at_ms <= Utc::now().timestamp_millis() || request.expires_at_ms > Utc::now().timestamp_millis() + 120_000 { return false; }
     match request.kind.as_str() {
         "android_mirror" => request.codec == "h264_annexb" && (160..=1920).contains(&request.width) && (160..=1920).contains(&request.height)
-            && request.width % 2 == 0 && request.height % 2 == 0 && (5..=30).contains(&request.fps) && (250..=8_000).contains(&request.bitrate_kbps) && request.sample_rate_hz == 0 && request.channels == 0 && request.packet_ms == 0,
+            && request.width % 2 == 0 && request.height % 2 == 0 && (5..=60).contains(&request.fps) && (250..=12_000).contains(&request.bitrate_kbps) && request.sample_rate_hz == 0 && request.channels == 0 && request.packet_ms == 0,
+        "windows_display" => request.codec == "h264_annexb" && (320..=3840).contains(&request.width) && (240..=2160).contains(&request.height)
+            && request.width % 2 == 0 && request.height % 2 == 0 && (15..=120).contains(&request.fps) && (500..=20_000).contains(&request.bitrate_kbps) && request.sample_rate_hz == 0 && request.channels == 0 && request.packet_ms == 0,
+        "android_camera" => request.codec == "h264_annexb" && (320..=1920).contains(&request.width) && (240..=1920).contains(&request.height)
+            && request.width % 2 == 0 && request.height % 2 == 0 && (15..=60).contains(&request.fps) && (250..=12_000).contains(&request.bitrate_kbps) && request.sample_rate_hz == 0 && request.channels == 0 && request.packet_ms == 0,
         "windows_audio" | "wireless_mic" => request.codec == "pcm_s16le" && request.sample_rate_hz == 48_000 && request.packet_ms == 20 && request.channels == if request.kind == "windows_audio" { 2 } else { 1 }
             && request.width == 0 && request.height == 0 && request.fps == 0 && request.bitrate_kbps == request.sample_rate_hz * request.channels * 16 / 1000,
         _ => false,
@@ -131,6 +135,16 @@ fn valid_open(request: &v1::MediaRequest, open: &v1::MediaStreamOpen) -> bool {
 impl PeerRuntime {
     pub async fn request_screen_mirror(&self, peer: PeerId, width: u32, height: u32, fps: u32, bitrate_kbps: u32) -> Result<String, UnifyError> {
         let request = v1::MediaRequest { media_id: OperationId::new().as_bytes().to_vec(), kind: "android_mirror".into(), codec: "h264_annexb".into(), width, height, fps, bitrate_kbps, expires_at_ms: Utc::now().timestamp_millis() + 120_000, ..Default::default() };
+        self.request_media(peer, request).await
+    }
+
+    pub async fn request_extended_display(&self, peer: PeerId, width: u32, height: u32, fps: u32, bitrate_kbps: u32) -> Result<String, UnifyError> {
+        let request = v1::MediaRequest { media_id: OperationId::new().as_bytes().to_vec(), kind: "windows_display".into(), codec: "h264_annexb".into(), width, height, fps, bitrate_kbps, expires_at_ms: Utc::now().timestamp_millis() + 120_000, ..Default::default() };
+        self.request_media(peer, request).await
+    }
+
+    pub async fn request_continuity_camera(&self, peer: PeerId, width: u32, height: u32, fps: u32, bitrate_kbps: u32) -> Result<String, UnifyError> {
+        let request = v1::MediaRequest { media_id: OperationId::new().as_bytes().to_vec(), kind: "android_camera".into(), codec: "h264_annexb".into(), width, height, fps, bitrate_kbps, expires_at_ms: Utc::now().timestamp_millis() + 120_000, ..Default::default() };
         self.request_media(peer, request).await
     }
 
@@ -168,8 +182,8 @@ impl PeerRuntime {
         if !valid_request(&request) { return Err(UnifyError::InvalidArgument("invalid mirror request".into())); }
         let mut st = self.inner.lock().unwrap();
         let supported = match request.kind.as_str() {
-            "android_mirror" | "wireless_mic" => matches!(st.device_type.as_str(), "phone" | "tablet" | "android"),
-            "windows_audio" => matches!(st.device_type.as_str(), "desktop" | "laptop" | "windows"),
+            "android_mirror" | "wireless_mic" | "android_camera" => matches!(st.device_type.as_str(), "phone" | "tablet" | "android"),
+            "windows_audio" | "windows_display" => matches!(st.device_type.as_str(), "desktop" | "laptop" | "windows"),
             _ => false,
         };
         if !supported { return Err(UnifyError::Unsupported("media source unavailable on this platform".into())); }

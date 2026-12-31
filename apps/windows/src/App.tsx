@@ -31,7 +31,7 @@ import { DisplayLayoutView } from "./components/views/DisplayLayoutView";
 import { MediaPlayerView } from "./components/views/MediaPlayerView";
 import { ControlView } from "./components/views/ControlView";
 import { AutomationView, ExtensionsView } from "./components/views/AutomationExtensionsView";
-import { SettingsView, type ThemeChoice } from "./components/views/SettingsView";
+import { SettingsView, type SystemComponentsStatus, type ThemeChoice } from "./components/views/SettingsView";
 import { RequestCenterDrawer } from "./components/views/RequestCenterDrawer";
 
 interface NoteEntry {
@@ -73,13 +73,7 @@ export function App() {
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
   const [localIps, setLocalIps] = useState<string[]>([]);
   const [localBattery, setLocalBattery] = useState<{ percent: number; charging: boolean } | null>(null);
-  const [systemComponents, setSystemComponents] = useState<{
-    virtual_display_driver: string;
-    virtual_display_pipe: string;
-    virtual_microphone: string;
-    virtual_camera: string;
-    virtual_gamepad: string;
-  } | null>(null);
+  const [systemComponents, setSystemComponents] = useState<SystemComponentsStatus | null>(null);
   const [clipAutoSync, setClipAutoSync] = useState(() => {
     try { return localStorage.getItem(CLIP_AUTO_KEY) === "true"; } catch { return false; }
   });
@@ -473,6 +467,8 @@ export function App() {
             peers={trusted}
             sessions={runtime?.media_sessions ?? []}
             getDisplayStatus={agent.getVirtualDisplayStatus}
+            startExtendedDisplay={agent.startExtendedDisplay}
+            stopExtendedDisplay={agent.stopExtendedDisplay}
             requestMirror={agent.requestScreenMirror}
             takePackets={agent.takeScreenPackets}
             stopSession={agent.stopMediaSession}
@@ -492,9 +488,24 @@ export function App() {
           />
         );
       case "control":
-        return <ControlView peers={trusted} />;
+        return (
+          <ControlView
+            peers={trusted}
+            getLeaseStatus={agent.getInputLeaseStatus}
+            grantLease={agent.grantInputLease}
+            revokeLease={agent.revokeInputLease}
+            sendInput={agent.sendInputToPeer}
+          />
+        );
       case "automation":
-        return <AutomationView />;
+        return (
+          <AutomationView
+            peers={trusted}
+            getAutomationState={agent.getAutomationState}
+            toggleRule={agent.toggleAutomationRule}
+            configureProximity={agent.configureProximityLock}
+          />
+        );
       case "extensions":
         return <ExtensionsView />;
       case "settings":
@@ -507,6 +518,12 @@ export function App() {
             localIps={localIps}
             auditEvents={auditEvents}
             systemComponents={systemComponents}
+            onRefreshComponents={async () => {
+              const next = await agent.checkSystemComponents();
+              if (next) setSystemComponents(next);
+            }}
+            onInstallComponent={agent.installSystemComponent}
+            onUninstallComponent={agent.uninstallSystemComponent}
             onSetAvailability={mode => void agent.setAvailability(mode)}
             onSetClipboardPaused={paused => void agent.setClipboardPaused(paused)}
           />

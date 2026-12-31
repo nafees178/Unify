@@ -1,23 +1,24 @@
 # Unify — Current State
 
-Latest implemented work is on local `main` at commit `91c6e9e` (not pushed). Exact distribution revision and SHA-256 hashes are in `AI/BUILD_INFO.json` and `AI/SHA256SUMS.txt`. The full 24-module scope remains active.
+All 24 modules remain in scope. See `AI/BUILD_INFO.json` and `AI/SHA256SUMS.txt` for the exact matching distribution commit and SHA-256 checksums.
 
-## Completed in this redesign & repair checkpoint (`f0a5b7e` → `22b1484` → `91c6e9e`)
+## Newly Implemented & Verified in This Execution Pass
 
-- **Critical runtime fixes**:
-  - `apps/windows/src/lib/binaryIpc.ts` normalizes Tauri binary IPC responses (`ArrayBuffer`, `Uint8Array` with non-zero `byteOffset`, `number[]`) and validates media packet batches, fixing the `DataView` constructor error in `ScreenMirrorPanel.tsx` and `AudioStreamingPanel.tsx` (`6/6` Node unit tests passing).
-  - `UnifyMediaControl.kt` upgraded with `executeRemoteDetailed(...)` and `getCurrentSessionInfo(...)`, returning explicit failure codes (`permission_required`, `no_active_session`, `volume_fixed`, `action_unsupported`, `unknown_command`) instead of opaque booleans.
-  - `tools/test/smoke-android-app.ps1` migrated from `Start-Process` to `System.Diagnostics.Process` with async stdout/stderr capture to fix PowerShell 5.1 `$proc.ExitCode` handling.
-- **Windows desktop redesign (`lucide-react`, Dark/Light/System themes)**:
-  - Exact graphite/indigo palette (`#101318`, `#151820`, `#1D222C`, `#818CF8`, `#F1F5F9`, `#69D6A3`), zero exposed `M01`–`M24` module IDs in the UI.
-  - Device-first shell (`WORKSPACE`, `CONTINUITY`, `Settings`, search + request bell, `Ecosystem online` / `Local network · Encrypted` status bar), global `RequestCenterDrawer`, and dedicated views (`OverviewView`, `DevicesView`, `FilesView`, `GalleryPanel`, `MediaPlayerView`, `DisplayLayoutView`, `CommunicationsPanel`, `ClipboardView`, `NotificationsView`, `InboxView`, `ControlView`, `AutomationExtensionsView`, `SettingsView`).
-- **Android redesign**:
-  - Custom Material 3 `UnifyTheme.kt` matching the exact graphite/indigo design tokens.
-  - Adaptive `NavigationBar` (phones) / `NavigationRail` (tablets/landscape `≥ 600dp`), `My ecosystem` header with live status dot, and redesigned `HomeTab` with a 3×2 Quick Actions grid and zero technical IDs/ports/IPs on Home.
-- **Verification**:
-  - `binaryIpc.ts` unit tests: `6/6` passed.
-  - `cargo test -p unify-core --test p2p_ecosystem --locked`: `2/2` passed.
-  - Windows `pnpm build`, `cargo build --release`, and `tools/test/smoke-windows-desktop.ps1`: passed.
-  - Android `unify-ffi` (`arm64-v8a` & `x86_64`) and `assembleDebug`: passed.
-  - Matching distribution `tools/build/build-distribution.ps1`: built cleanly from `91c6e9e403d11b23875f1d196af19fae41c7513f`.
-  - Emulator visual check: `emulator-5554` showed a system `"Settings isn't responding"` ANR dialog (zero Unify crashes), so visual inspection of the latest APK on a clean emulator or physical device remains open.
+- **Virtual Display Driver (`M02`) — INSTALLED & HARDWARE-VERIFIED on this Windows 11 PC**:
+  - Downloaded, SHA-256 verified (`9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066`), and Authenticode-verified `VirtualDrivers/Virtual-Display-Driver 26.12.3` (MIT, SignPath Foundation UMDF2 IddCx, `signtool verify /pa` 0 errors/0 warnings).
+  - Installed cleanly with owner approval (**Secure Boot ON, HVCI ON**, no reboot required) via reproducible [install-vdd.ps1](../../tools/drivers/install-vdd.ps1) / [uninstall-vdd.ps1](../../tools/drivers/uninstall-vdd.ps1).
+  - Fixed a critical **UTF-16LE wire protocol bug** in [virtual_display.rs](../../apps/windows/src-tauri/src/virtual_display.rs) discovered by reading upstream `MttVDD/Driver.cpp` (`GETSETTINGS` returns UTF-16LE `SETTINGS DEBUG=false LOG=false`).
+  - Verified real monitor creation (`\\.\DISPLAY27`, 1920×1080 @ `(1920,0)`) via Win32 `SetDisplayConfig(SDC_APPLY | SDC_TOPOLOGY_EXTEND)`, **live NVIDIA RTX 4060 `h264_nvenc` capture + decode (`91,252` bytes, exit code `0`)**, and safe restore via `SDC_TOPOLOGY_INTERNAL`.
+  - Added [display_capture.rs](../../apps/windows/src-tauri/src/display_capture.rs) (`h264_nvenc` → `h264_qsv` → `h264_mf` → `libx264` auto-probe, Annex-B AU splitter) and fullscreen Android hardware `MediaCodec` viewer [UnifyDisplayViewerActivity.kt](../../apps/android/app/src/main/java/org/unify/app/media/UnifyDisplayViewerActivity.kt) with touch/stylus return channel.
+- **System Components Manager (`Settings → System Components`)**:
+  - Added [system_components.rs](../../apps/windows/src-tauri/src/system_components.rs) with real PnP/endpoint/version/signature/encoder detection for Virtual Display, Virtual Microphone, Virtual Camera, and Virtual Gamepad plus UAC-guided Install/Uninstall for VDD.
+  - Staged and signature-verified `VirtualDrivers/Virtual-Audio-Driver 25.7.14` and `nefarius/ViGEmBus v1.22.0` under `AI/driver-staging/` (not installed system-wide pending separate owner approval).
+- **Authenticated `PeerRuntime` Remote Input & Windows Ink Stylus (`M04`/`M14`/`M22`)**:
+  - Added `NativeAction::Input` (`"input"` permission), `InputCommand` handling, and `send_input_command` in `crates/unify-core/src/peer_runtime.rs`.
+  - Added `nativeSendPeerInput`, `nativeRequestExtendedDisplay`, and `nativeTakeScreenPackets` in `crates/unify-ffi/src/lib.rs` and `UnifyCoreBridge.kt`.
+  - Implemented [remote_input.rs](../../apps/windows/src-tauri/src/remote_input.rs) using Win32 `SendInput` and `CreateSyntheticPointerDevice(PT_PEN)` (pressure, tilt, hover, eraser, auto-release on disconnect/revoke/expiry) and wired live stylus streaming from Android `MainActivity.kt`.
+- **Proximity Lock (`M18`) & Live Automation Rules (`M24`)**:
+  - Implemented [proximity_automation.rs](../../apps/windows/src-tauri/src/proximity_automation.rs) subscribing to real `PeerEvent`s (`peer_connected`, `file_received`, `peer_disconnected`) with lock-only `LockWorkStation()` monitor (never auto-unlocks) and wired it into `AutomationExtensionsView.tsx`.
+- **Screen Mirroring (`M08`) Hardening**:
+  - Copied `EncodedVideoChunk` payloads into standalone `Uint8Array` buffers in `ScreenMirrorPanel.tsx` alongside `binaryIpc.ts`.
+  - Added `windows_display` and `android_camera` session types to `crates/unify-core/src/peer_runtime/media.rs`.

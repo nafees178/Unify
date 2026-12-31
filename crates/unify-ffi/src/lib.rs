@@ -1117,6 +1117,80 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeMediaSessionActive
     0
 }
 
+/// Sends an authenticated remote controller / stylus command over `PeerRuntime`.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendPeerInput(
+    mut env: JNIEnv,
+    _class: JClass,
+    peer_id_hex: JString,
+    action: JString,
+    dx: jint,
+    dy: jint,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let peer = parse_peer_id(&jstr(&mut env, peer_id_hex)?)?;
+        let act = jstr(&mut env, action)?;
+        runtime()
+            .block_on(active_peer_rt()?.send_input_command(peer, &act, dx, dy))
+            .map_err(|e| e.to_string())?;
+        Ok("ok".into())
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+/// Requests an extended Windows display stream (`windows_display`) over `PeerRuntime`.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeRequestExtendedDisplay(
+    mut env: JNIEnv,
+    _class: JClass,
+    peer_id_hex: JString,
+    width: jint,
+    height: jint,
+    fps: jint,
+    bitrate_kbps: jint,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let peer = parse_peer_id(&jstr(&mut env, peer_id_hex)?)?;
+        runtime()
+            .block_on(active_peer_rt()?.request_extended_display(
+                peer,
+                u32::try_from(width).map_err(|e| e.to_string())?,
+                u32::try_from(height).map_err(|e| e.to_string())?,
+                u32::try_from(fps).map_err(|e| e.to_string())?,
+                u32::try_from(bitrate_kbps).map_err(|e| e.to_string())?,
+            ))
+            .map_err(|e| e.to_string())
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+/// Drains buffered H.264 Annex-B video packets for an active viewer session
+/// using the same 21-byte little-endian header format as the Windows viewer.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeTakeScreenPackets(
+    mut env: JNIEnv,
+    _class: JClass,
+    session: JString,
+) -> jbyteArray {
+    let bytes: Vec<u8> = (|| -> Result<Vec<u8>, String> {
+        let id = jstr(&mut env, session)?;
+        let packets = active_peer_rt()?.take_screen_packets(&id);
+        let mut out = Vec::new();
+        for packet in packets {
+            out.extend_from_slice(&(packet.encoded.len() as u32).to_le_bytes());
+            out.extend_from_slice(&packet.sequence.to_le_bytes());
+            out.extend_from_slice(&packet.timestamp_us.to_le_bytes());
+            out.push(u8::from(packet.key_frame));
+            out.extend_from_slice(&packet.encoded);
+        }
+        Ok(out)
+    })()
+    .unwrap_or_default();
+    env.byte_array_from_slice(&bytes)
+        .map(|a| a.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeBrowseContacts(
     mut env: JNIEnv, _class: JClass, peer: JString, search: JString, offset: jint,

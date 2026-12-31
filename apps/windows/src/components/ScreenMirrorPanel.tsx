@@ -97,7 +97,9 @@ export function ScreenMirrorPanel({ peers, sessions, request, packets, stop }: P
             }
             needsKey = false;
           }
-          decoder?.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp, data: encoded }));
+          const copy = new Uint8Array(encoded.byteLength);
+          copy.set(encoded);
+          decoder?.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp, data: copy }));
         }
         animation = requestAnimationFrame(() => void pump());
       } catch (failure) {

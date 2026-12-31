@@ -1,12 +1,12 @@
 # Technical Debt and Engineering Gaps
 
 - Secure identity protection (DPAPI/Android Keystore) and database protection/migration remain pending; existing certificate pins and per-peer grants stay enforced.
-- Existing legacy host and invitation entry points remain in the source; ordinary production feature flows must migrate to symmetric PeerRuntime. Scanner and legacy input paths need particular review.
-- File transfer persistent resume, manual approval, cancellation, retry, failure cleanup and larger concurrent transfer acceptance remain open.
-- Android clipboard foreground restriction requires explicit action queue and privacy controls; contact and album caching/backup need secure durable configuration.
-- Full persistent folder jobs, watcher/scheduler, causal reconciliation and version restoration are pending. SAF source staging retains a 512 MB bound and provider commit needs rename support.
-- Real-time LAN media uses bounded authenticated TLS packets with H.264/PCM. Head-of-line blocking, compressed audio, richer jitter management, adaptive bitrate tuning, capture orientation, native output selection and actual latency/CPU/battery measurements remain open. Native virtual display/camera/microphone drivers are independent pending engineering.
-- Android AGP 8.7.3 warns about compileSdk 36. Cargo warns about unused workspace/contract dependencies. Track toolchain updates independently from feature changes.
-- Emulator ADB intermittently goes offline or hangs during force-stop and UI hierarchy reads. The bounded smoke command now records a failure and preserves correctly generated artifacts. Physical LAN and native playback acceptance remain distinct.
-- Tauri native binary, Android persisted SQLite notes, native notification forwarding and symmetric discovery are already integrated; historical debt items about their absence are closed for the implemented scope.
-- Read `REQUIREMENTS_LEDGER.json` for 24-module feature gaps and `BLOCKERS.md` for actual external restrictions.
+- Existing legacy host and invitation entry points remain in source; new input/stylus flows now use symmetric `PeerRuntime` (`NativeAction::Input` + `"input"` permission). Legacy scanner transfer references need final migration.
+- Extended display capture currently relies on `ffmpeg.exe` (`h264_nvenc` → `h264_qsv` → `h264_mf` → `libx264`) for low-latency encoding; end-user installers should bundle or guide ffmpeg acquisition, or migrate to direct Windows Graphics Capture + Media Foundation MFT in-process.
+- Virtual Display Driver (`MttVDD 26.12.3`) responds reliably to UTF-16LE `GETSETTINGS`; `PING` and `GETIDDCXFEATURES` replies require XML logging enabled (`SendLogsThroughPipe`). `SETDISPLAYCOUNT 0` retains the root monitor in `26.12.3`, so Unify cleanly detaches/restores via Win32 `SetDisplayConfig(SDC_APPLY | SDC_TOPOLOGY_INTERNAL)`.
+- Virtual Microphone (SysVAD/VB-CABLE), Virtual Camera (Media Foundation COM source), and Virtual Gamepad (ViGEmBus/VHF) remain uninstalled/optional on this machine pending approval and WHQL compatibility checks.
+- File transfer persistent resume, manual approval, cancellation, retry, and large concurrent transfer acceptance remain open.
+- Scheduled automated gallery backup worker, full persistent folder-sync jobs/bidirectional reconciliation, and sandboxed WASM/process plugin runtime remain pending.
+- Real-time LAN media uses bounded authenticated TLS packets with H.264/PCM. Head-of-line blocking, compressed audio (Opus), richer jitter management, and adaptive bitrate tuning remain open (`algesten/str0m` evaluation per `ADR-0005`).
+- Android AGP 8.7.3 warns about compileSdk 36. Cargo warns about unused workspace dependencies (`unify-input-session`, `unify-media-session`).
+- Emulator ADB intermittently hangs during force-stop/UI reads; physical 3-device LAN acceptance remains distinct from emulator and unit tests.

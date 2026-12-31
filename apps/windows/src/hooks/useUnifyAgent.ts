@@ -320,15 +320,122 @@ export function useUnifyAgent() {
   };
 
   const checkSystemComponents = async (): Promise<{
+    components?: Array<{
+      id: string;
+      name: string;
+      role: string;
+      installed: boolean;
+      ready: boolean;
+      status: string;
+      version: string | null;
+      signature: string;
+      compatibility: string;
+      details: string;
+      installable: boolean;
+      removable: boolean;
+    }>;
     virtual_display_driver: string;
     virtual_display_pipe: string;
     virtual_microphone: string;
     virtual_camera: string;
     virtual_gamepad: string;
+    video_encoder?: string | null;
   } | null> => {
     const invoke = getTauriInvoke();
     if (!invoke) return null;
     return invoke("check_system_components");
+  };
+
+  const installSystemComponent = async (componentId: string): Promise<string> => {
+    const invoke = getTauriInvoke();
+    if (!invoke) throw new Error("Unify desktop runtime unavailable");
+    return invoke<string>("install_system_component", { componentId });
+  };
+
+  const uninstallSystemComponent = async (componentId: string): Promise<string> => {
+    const invoke = getTauriInvoke();
+    if (!invoke) throw new Error("Unify desktop runtime unavailable");
+    return invoke<string>("uninstall_system_component", { componentId });
+  };
+
+  const startExtendedDisplay = async (
+    peerIdHex: string,
+    width: number,
+    height: number,
+    fps: number,
+    bitrateKbps: number,
+    orientation: number,
+  ) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) throw new Error("Unify desktop runtime unavailable");
+    return invoke<{
+      session_id: string;
+      encoder: string;
+      monitor: {
+        id: string;
+        device_name?: string;
+        name: string;
+        width: number;
+        height: number;
+        refresh_hz: number;
+        x: number;
+        y: number;
+        primary: boolean;
+        is_virtual: boolean;
+      };
+    }>("start_extended_display", { peerIdHex, width, height, fps, bitrateKbps, orientation });
+  };
+
+  const stopExtendedDisplay = async (sessionId?: string) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return;
+    await invoke<void>("stop_extended_display", { sessionId: sessionId ?? null });
+  };
+
+  const getInputLeaseStatus = async () => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    return invoke<{ active: boolean; expires_at_ms: number; left_held: boolean; right_held: boolean; pen_down: boolean }>("get_input_lease_status");
+  };
+
+  const grantInputLease = async (durationSeconds: number) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    return invoke<{ active: boolean; expires_at_ms: number; left_held: boolean; right_held: boolean; pen_down: boolean }>("grant_input_lease", { durationSeconds });
+  };
+
+  const revokeInputLease = async () => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    return invoke<{ active: boolean; expires_at_ms: number; left_held: boolean; right_held: boolean; pen_down: boolean }>("revoke_input_lease");
+  };
+
+  const sendInputToPeer = async (peerIdHex: string, action: string, dx: number, dy: number) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) throw new Error("Unify desktop runtime unavailable");
+    await invoke<void>("send_input_to_peer", { peerIdHex, action, dx, dy });
+  };
+
+  const getAutomationState = async () => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    return invoke<{
+      proximity: { enabled: boolean; peer_id: string | null; debounce_seconds: number; cooldown_seconds: number; last_locked_ms: number | null; warning_active: boolean; status: string };
+      rules: Array<{ id: string; name: string; trigger: string; action: string; enabled: boolean; cooldown_seconds: number; last_run_ms: number | null; run_count: number }>;
+      history: Array<{ rule_id: string; rule_name: string; outcome: string; timestamp_ms: number }>;
+    }>("get_automation_state");
+  };
+
+  const toggleAutomationRule = async (ruleId: string, enabled: boolean) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return;
+    await invoke<void>("toggle_automation_rule", { ruleId, enabled });
+  };
+
+  const configureProximityLock = async (enabled: boolean, peerId: string | null, debounceSeconds: number, cooldownSeconds: number) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    return invoke<{ enabled: boolean; peer_id: string | null; debounce_seconds: number; cooldown_seconds: number; last_locked_ms: number | null; warning_active: boolean; status: string }>("configure_proximity_lock", { enabled, peerId, debounceSeconds, cooldownSeconds });
   };
 
   const getClipboardSequence = async (): Promise<number | null> => {
@@ -575,7 +682,18 @@ export function useUnifyAgent() {
     syncFolderToPeer,
     getLocalHealth,
     getVirtualDisplayStatus,
+    startExtendedDisplay,
+    stopExtendedDisplay,
     checkSystemComponents,
+    installSystemComponent,
+    uninstallSystemComponent,
+    getInputLeaseStatus,
+    grantInputLease,
+    revokeInputLease,
+    sendInputToPeer,
+    getAutomationState,
+    toggleAutomationRule,
+    configureProximityLock,
     getClipboardSequence,
     readClipboardText,
     applyClipboardText,

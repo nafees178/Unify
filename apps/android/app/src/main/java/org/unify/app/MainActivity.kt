@@ -374,7 +374,32 @@ private fun UnifyApp(initialSharedText: String?, showNotifications: Boolean, sho
             }
             for (index in 0 until mediaSessions.length()) {
                 val session = mediaSessions.optJSONObject(index) ?: continue
-                if (session.optString("direction") != "source" || session.optString("state") !in setOf("pending", "active")) continue
+                val direction = session.optString("direction")
+                val kind = session.optString("kind")
+                val state = session.optString("state")
+                if (kind == "windows_display" && direction == "viewer" && state in setOf("pending", "active")) {
+                    val id = session.optString("session_id")
+                    val peerId = session.optString("peer_id")
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(if (state == "active") "Extended display ready" else "Connecting extended display…", style = MaterialTheme.typography.titleMedium)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = {
+                                    context.startActivity(
+                                        Intent(context, org.unify.app.media.UnifyDisplayViewerActivity::class.java)
+                                            .putExtra(org.unify.app.media.UnifyDisplayViewerActivity.EXTRA_SESSION_ID, id)
+                                            .putExtra(org.unify.app.media.UnifyDisplayViewerActivity.EXTRA_PEER_ID, peerId)
+                                            .putExtra(org.unify.app.media.UnifyDisplayViewerActivity.EXTRA_WIDTH, session.optInt("width", 1920))
+                                            .putExtra(org.unify.app.media.UnifyDisplayViewerActivity.EXTRA_HEIGHT, session.optInt("height", 1080))
+                                    )
+                                }) { Text("Open Display") }
+                                OutlinedButton(onClick = { UnifyCoreBridge.nativeStopMediaSession(id) }) { Text("Stop") }
+                            }
+                        }
+                    }
+                    continue
+                }
+                if (direction != "source" || state !in setOf("pending", "active")) continue
                 val id = session.optString("session_id")
                 val peers = runCatching { JSONObject(runtimeJson).optJSONArray("trusted_peers") }.getOrNull() ?: JSONArray()
                 val peerName = (0 until peers.length()).mapNotNull { peers.optJSONObject(it) }.firstOrNull { it.optString("peer_id") == session.optString("peer_id") }?.optString("name") ?: "Paired device"
@@ -1678,14 +1703,52 @@ private fun ToolsTab(
         }
     }
 
+    val stylusRuntimeJson by UnifyPeerService.runtimeStateJson.collectAsState()
+    val stylusPeers = remember(stylusRuntimeJson) {
+        val arr = runCatching { JSONObject(stylusRuntimeJson).optJSONArray("trusted_peers") }.getOrNull() ?: JSONArray()
+        (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+            .filter { it.optBoolean("online") && it.optString("device_type") in setOf("desktop", "laptop", "windows") }
+    }
+    val stylusScope = rememberCoroutineScope()
+    var stylusSendEnabled by remember { mutableStateOf(false) }
     var stylusReadout by remember { mutableStateOf("Draw below to read hardware pressure, tilt, and eraser axes.") }
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("M22 Drawing Tablet / Stylus Pad", style = MaterialTheme.typography.titleMedium)
+            Text("Stylus Bridge (Windows Ink)", style = MaterialTheme.typography.titleMedium)
             Text(stylusReadout, style = MaterialTheme.typography.bodySmall)
+            val targetPc = stylusPeers.firstOrNull()
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Switch(
+                    checked = stylusSendEnabled && targetPc != null,
+                    enabled = targetPc != null,
+                    onCheckedChange = { stylusSendEnabled = it },
+                )
+                Text(
+                    if (targetPc != null) "Stream to ${targetPc.optString("name")}" else "No online PC paired",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
             UnifyStylusPad(
                 onSample = { pt ->
                     stylusReadout = "x=${"%.2f".format(pt.normX)} y=${"%.2f".format(pt.normY)} p=${"%.2f".format(pt.pressure)} tilt=${"%.2f".format(pt.tiltRad)} eraser=${pt.isEraser}"
+                    if (stylusSendEnabled && targetPc != null) {
+                        val pid = targetPc.optString("peer_id")
+                        val tiltDeg = Math.toDegrees(pt.tiltRad.toDouble()).toInt().coerceIn(-90, 90)
+                        val json = JSONObject()
+                            .put("x", pt.normX.toDouble())
+                            .put("y", pt.normY.toDouble())
+                            .put("pressure", pt.pressure.toDouble())
+                            .put("tilt_x", tiltDeg)
+                            .put("tilt_y", 0)
+                            .put("hover", false)
+                            .put("eraser", pt.isEraser)
+                            .put("contact", true)
+                            .put("display_index", 0)
+                            .toString()
+                        stylusScope.launch(Dispatchers.IO) {
+                            UnifyCoreBridge.nativeSendPeerInput(pid, "stylus:$json", 0, 0)
+                        }
+                    }
                 },
             )
         }

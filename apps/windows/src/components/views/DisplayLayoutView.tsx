@@ -1,18 +1,21 @@
 import { useEffect, useState } from "react";
-import { Monitor, MonitorUp, RefreshCw, Tablet } from "lucide-react";
+import { Monitor, MonitorUp, RefreshCw, Square, Tablet } from "lucide-react";
 import type { MediaSession, RuntimeTrustedPeer } from "../../hooks/useUnifyAgent";
 import { ScreenMirrorPanel } from "../ScreenMirrorPanel";
 
 export interface RealDisplayInfo {
   id: string;
+  device_name?: string;
   name: string;
   width: number;
   height: number;
   refresh_hz: number;
   x: number;
   y: number;
+  orientation?: number;
   primary: boolean;
   is_virtual: boolean;
+  is_vdd?: boolean;
 }
 
 interface DisplayBox extends RealDisplayInfo {
@@ -27,38 +30,75 @@ interface DisplayLayoutViewProps {
   sessions: MediaSession[];
   getDisplayStatus: () => Promise<{
     driver_pipe_present: boolean;
+    driver_responding?: boolean;
+    driver_version?: string | null;
+    extended_active?: boolean;
     pipe_path: string;
     status: string;
     displays: RealDisplayInfo[];
   } | null>;
+  startExtendedDisplay: (
+    peerId: string,
+    width: number,
+    height: number,
+    fps: number,
+    bitrateKbps: number,
+    orientation: number,
+  ) => Promise<{ session_id: string; encoder: string; monitor: RealDisplayInfo }>;
+  stopExtendedDisplay: (sessionId?: string) => Promise<void>;
   requestMirror: (peerId: string, width: number, height: number, fps: number, bitrateKbps: number) => Promise<string>;
   takePackets: (sessionId: string) => Promise<ArrayBuffer>;
   stopSession: (sessionId: string) => Promise<void>;
 }
 
+const LAYOUT_KEY = "unify.display.layout.v1";
+
 function layoutDisplays(raw: RealDisplayInfo[]): DisplayBox[] {
   if (raw.length === 0) return [];
+  let saved: Record<string, { boxX: number; boxY: number }> = {};
+  try {
+    const rawSaved = localStorage.getItem(LAYOUT_KEY);
+    if (rawSaved) saved = JSON.parse(rawSaved);
+  } catch { /* ignore */ }
   const scale = 0.075;
   const minX = Math.min(...raw.map(d => d.x));
   const minY = Math.min(...raw.map(d => d.y));
-  return raw.map(d => ({
-    ...d,
-    boxX: 28 + Math.round((d.x - minX) * scale),
-    boxY: 56 + Math.round((d.y - minY) * scale),
-    boxW: Math.max(106, Math.min(220, Math.round(d.width * scale))),
-    boxH: Math.max(66, Math.min(140, Math.round(d.height * scale))),
-  }));
+  return raw.map(d => {
+    const s = saved[d.device_name ?? d.id];
+    return {
+      ...d,
+      boxX: s?.boxX ?? (28 + Math.round((d.x - minX) * scale)),
+      boxY: s?.boxY ?? (56 + Math.round((d.y - minY) * scale)),
+      boxW: Math.max(106, Math.min(220, Math.round(d.width * scale))),
+      boxH: Math.max(66, Math.min(140, Math.round(d.height * scale))),
+    };
+  });
 }
 
 export function DisplayLayoutView({
   peers,
   sessions,
   getDisplayStatus,
+  startExtendedDisplay,
+  stopExtendedDisplay,
   requestMirror,
   takePackets,
   stopSession,
 }: DisplayLayoutViewProps) {
+  const androidPeers = peers.filter(p => ["phone", "tablet", "android"].includes(p.device_type));
   const [driverPresent, setDriverPresent] = useState(false);
+  const [driverVersion, setDriverVersion] = useState<string | null>(null);
+  const [extendedActive, setExtendedActive] = useState(false);
+  const [extPeer, setExtPeer] = useState(() => androidPeers.find(p => p.online)?.peer_id ?? androidPeers[0]?.peer_id ?? "");
+  const [extRes, setExtRes] = useState("1920x1080");
+  const [extFps, setExtFps] = useState(60);
+  const [extBitrate, setExtBitrate] = useState(6000);
+  const [extOrientation, setExtOrientation] = useState(0);
+  const [extSessionId, setExtSessionId] = useState("");
+  const [extEncoder, setExtEncoder] = useState("");
+  const [extBusy, setExtBusy] = useState(false);
+  const [extError, setExtError] = useState("");
+
   const [displays, setDisplays] = useState<DisplayBox[]>([]);
   const [selectedId, setSelectedId] = useState("1");
   const [loading, setLoading] = useState(false);
@@ -70,6 +110,8 @@ export function DisplayLayoutView({
       const res = await getDisplayStatus();
       if (res) {
         setDriverPresent(res.driver_pipe_present);
+        setDriverVersion(res.driver_version ?? null);
+        setExtendedActive(Boolean(res.extended_active));
         const mapped = layoutDisplays(res.displays);
         setDisplays(mapped);
         if (mapped.length > 0 && !mapped.some(d => d.id === selectedId)) {
@@ -88,6 +130,41 @@ export function DisplayLayoutView({
   }, []);
 
   const selected = displays.find(d => d.id === selectedId) ?? displays[0];
+  const selectedExtPeer = androidPeers.find(p => p.peer_id === extPeer);
+
+  const handleExtend = async () => {
+    if (!selectedExtPeer?.online || extBusy) return;
+    setExtBusy(true);
+    setExtError("");
+    const [w, h] = extRes.split("x").map(Number);
+    try {
+      const out = await startExtendedDisplay(extPeer, w || 1920, h || 1080, extFps, extBitrate, extOrientation);
+      setExtSessionId(out.session_id);
+      setExtEncoder(out.encoder);
+      setExtendedActive(true);
+      await refresh();
+    } catch (err) {
+      setExtError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setExtBusy(false);
+    }
+  };
+
+  const handleStopExtend = async () => {
+    setExtBusy(true);
+    setExtError("");
+    try {
+      await stopExtendedDisplay(extSessionId || undefined);
+      setExtSessionId("");
+      setExtEncoder("");
+      setExtendedActive(false);
+      await refresh();
+    } catch (err) {
+      setExtError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setExtBusy(false);
+    }
+  };
 
   const handlePointerDown = (e: React.PointerEvent, item: DisplayBox) => {
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -99,8 +176,8 @@ export function DisplayLayoutView({
     if (!dragState) return;
     const dx = e.clientX - dragState.startX;
     const dy = e.clientY - dragState.startY;
-    setDisplays(prev =>
-      prev.map(d =>
+    setDisplays(prev => {
+      const next = prev.map(d =>
         d.id === dragState.id
           ? {
               ...d,
@@ -108,31 +185,99 @@ export function DisplayLayoutView({
               boxY: Math.max(8, Math.min(232 - d.boxH, dragState.origY + dy)),
             }
           : d,
-      ),
-    );
+      );
+      try {
+        const map: Record<string, { boxX: number; boxY: number }> = {};
+        for (const item of next) map[item.device_name ?? item.id] = { boxX: item.boxX, boxY: item.boxY };
+        localStorage.setItem(LAYOUT_KEY, JSON.stringify(map));
+      } catch { /* ignore */ }
+      return next;
+    });
   };
 
   const handlePointerUp = () => setDragState(null);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+      {/* Extended Display Controls (VDD 26.12.3 + hardware H.264 stream) */}
+      <div className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+          <div>
+            <h3 className="section-heading">Extended display</h3>
+            <p className="page-subtitle" style={{ fontSize: 13 }}>
+              Add an independent Windows desktop monitor and stream it live to a paired tablet or phone.
+            </p>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <span className={`pill ${driverPresent ? "ok" : "warn"}`}>
+              {driverPresent
+                ? `Virtual Display Driver ${driverVersion ? `v${driverVersion}` : "ready"}`
+                : "Virtual display driver not installed"}
+            </span>
+            {extEncoder && <span className="pill accent">Encoder: {extEncoder}</span>}
+          </div>
+        </div>
+
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <select className="select" aria-label="Target tablet" value={extPeer} disabled={extendedActive || extBusy} onChange={e => setExtPeer(e.target.value)}>
+            <option value="">Select tablet or phone…</option>
+            {androidPeers.map(p => (
+              <option key={p.peer_id} value={p.peer_id}>{p.name} · {p.online ? "Online" : "Offline"}</option>
+            ))}
+          </select>
+          <select className="select" aria-label="Resolution" value={extRes} disabled={extendedActive || extBusy} onChange={e => setExtRes(e.target.value)}>
+            <option value="1280x720">1280 × 720 (720p)</option>
+            <option value="1920x1080">1920 × 1080 (1080p)</option>
+            <option value="2560x1440">2560 × 1440 (1440p)</option>
+          </select>
+          <select className="select" aria-label="Refresh rate" value={extFps} disabled={extendedActive || extBusy} onChange={e => setExtFps(Number(e.target.value))}>
+            <option value={30}>30 FPS</option>
+            <option value={60}>60 FPS</option>
+          </select>
+          <select className="select" aria-label="Orientation" value={extOrientation} disabled={extendedActive || extBusy} onChange={e => setExtOrientation(Number(e.target.value))}>
+            <option value={0}>Landscape</option>
+            <option value={90}>Portrait</option>
+          </select>
+          <select className="select" aria-label="Stream bitrate" value={extBitrate} disabled={extendedActive || extBusy} onChange={e => setExtBitrate(Number(e.target.value))}>
+            <option value={2500}>2.5 Mbps</option>
+            <option value={6000}>6 Mbps</option>
+            <option value={12000}>12 Mbps</option>
+          </select>
+          {!extendedActive ? (
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={!driverPresent || !selectedExtPeer?.online || extBusy}
+              onClick={() => void handleExtend()}
+            >
+              <MonitorUp size={14} /> Extend Display
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-danger"
+              disabled={extBusy}
+              onClick={() => void handleStopExtend()}
+            >
+              <Square size={13} /> Stop &amp; Restore
+            </button>
+          )}
+        </div>
+        {extError && <div className="alert danger" role="alert">{extError}</div>}
+      </div>
+
       {/* Real Windows Monitor Arrangement */}
       <div className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
           <div>
             <h3 className="section-heading">Display arrangement</h3>
             <p className="page-subtitle" style={{ fontSize: 13 }}>
-              Detected Windows monitors ({displays.length}). Drag to preview placement.
+              Detected Windows monitors ({displays.length}). Drag to save your visual layout.
             </p>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <span className={`pill ${driverPresent ? "ok" : "warn"}`}>
-              {driverPresent ? "Virtual display driver detected" : "Virtual display driver not installed"}
-            </span>
-            <button type="button" className="btn btn-sm" disabled={loading} onClick={() => void refresh()}>
-              <RefreshCw size={13} /> Refresh
-            </button>
-          </div>
+          <button type="button" className="btn btn-sm" disabled={loading} onClick={() => void refresh()}>
+            <RefreshCw size={13} /> Refresh
+          </button>
         </div>
 
         <div
@@ -178,11 +323,6 @@ export function DisplayLayoutView({
                 {selected.is_virtual ? " · Virtual" : ""}
               </span>
             </div>
-            {!driverPresent && (
-              <span style={{ color: "var(--text-muted)", fontSize: 12.5 }}>
-                Check Settings → System Components to see Virtual Display Driver status.
-              </span>
-            )}
           </div>
         ) : null}
       </div>

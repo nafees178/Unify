@@ -54,6 +54,11 @@
 
         <service android:name=".audio.UnifyAudioSessionService" android:exported="false" android:foregroundServiceType="mediaPlayback|microphone" />
         <service android:name=".media.UnifyScreenCaptureService" android:exported="false" android:foregroundServiceType="mediaProjection" />
+        <activity
+            android:name=".media.UnifyDisplayViewerActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
 
         <!-- M05 opt-in NotificationListenerService (disabled until user explicitly grants access in OS Settings) -->
         <service

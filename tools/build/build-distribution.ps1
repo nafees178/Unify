@@ -31,6 +31,10 @@ try {
     if ((git rev-parse HEAD).Trim() -ne $commit -or (git status --porcelain)) { throw 'Source changed during distribution build.' }
     $portable = New-Item -ItemType Directory -Path (Join-Path $stage 'portable') -Force
     Copy-Item apps/windows/src-tauri/target/release/unify-desktop.exe,target/release/unify-win-agent.exe,target/release/unify-cli.exe,LICENSE,NOTICE,README.md -Destination $portable.FullName
+    if (Test-Path 'tools/drivers') {
+        $drvOut = New-Item -ItemType Directory -Path (Join-Path $portable.FullName 'tools/drivers') -Force
+        Copy-Item 'tools/drivers/*.ps1' -Destination $drvOut.FullName
+    }
     $zip = Join-Path $stage 'unify-windows-x64-portable.zip'
     $apk = Join-Path $stage 'Unify-Android.apk'
     Compress-Archive -Path "$portable/*" -DestinationPath $zip
