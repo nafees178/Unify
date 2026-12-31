@@ -224,12 +224,15 @@ pub enum NativeAction {
     Ring { duration_seconds: u32, vibrate: bool },
     Clipboard { text: String },
     Media { command: String },
+    GalleryDownload { item_id: String, download_id: String },
 }
 
 const NATIVE_FEATURES: &[&str] = &["ring", "clipboard", "handoff", "media", "notifications", "files", "health", "health_share", "gallery"];
 
 const GALLERY_MAX_ITEMS: usize = 500;
 const GALLERY_PAGE_SIZE: usize = 32;
+const GALLERY_MAX_ORIGINAL_BYTES: u64 = 512 * 1024 * 1024;
+const GALLERY_DOWNLOAD_TTL_MS: i64 = 5 * 60 * 1000;
 
 fn valid_gallery_item(item: &v1::GalleryItem) -> bool {
     !item.item_id.is_empty() && item.item_id.len() <= 64 && item.item_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
@@ -265,6 +268,7 @@ impl NativeAction {
             Self::Ring { .. } => "ring",
             Self::Clipboard { .. } => "clipboard",
             Self::Media { .. } => "media",
+            Self::GalleryDownload { .. } => "gallery",
         }
     }
 }
@@ -288,6 +292,35 @@ struct IncomingFile {
     file_name: String,
     expected_hash: [u8; 32],
     total_bytes: u64,
+    requested_gallery: bool,
+}
+
+struct GalleryDownloadGrant {
+    item_id: String,
+    file_name: String,
+    size_bytes: u64,
+    expires_at_ms: i64,
+}
+
+impl GalleryDownloadGrant {
+    fn from_item(item: &v1::GalleryItem) -> Result<Self, UnifyError> {
+        if !valid_gallery_item(item) || item.size_bytes > GALLERY_MAX_ORIGINAL_BYTES {
+            return Err(UnifyError::Quota("gallery original exceeds supported download size".into()));
+        }
+        let path = sanitize_relative_path(&item.display_name)?;
+        if path.components().count() != 1 || path == Path::new(".unify-staging") {
+            return Err(UnifyError::InvalidArgument("invalid gallery filename".into()));
+        }
+        Ok(Self {
+            item_id: item.item_id.clone(), file_name: path.to_string_lossy().into_owned(), size_bytes: item.size_bytes,
+            expires_at_ms: Utc::now().timestamp_millis() + GALLERY_DOWNLOAD_TTL_MS,
+        })
+    }
+
+    fn matches_file(&self, name: &str, size: u64, now: i64) -> bool {
+        self.expires_at_ms > now && self.file_name == name && size <= GALLERY_MAX_ORIGINAL_BYTES
+            && (self.size_bytes == 0 || self.size_bytes == size)
+    }
 }
 
 const ROUTE_HINT_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
@@ -387,11 +420,24 @@ struct SharedState {
     peer_rtt: HashMap<PeerId, u64>,
     local_health: Option<v1::HealthSnapshot>,
     gallery_catalogs: HashMap<PeerId, Vec<v1::GalleryItem>>,
+    incoming_gallery_downloads: HashMap<(PeerId, Vec<u8>), GalleryDownloadGrant>,
+    outgoing_gallery_downloads: HashMap<(PeerId, Vec<u8>), GalleryDownloadGrant>,
     last_health_send: HashMap<PeerId, i64>,
     pending_pairings: HashMap<String, PendingApproval>,
     incoming_files: HashMap<(PeerId, Vec<u8>), Arc<Mutex<Option<IncomingFile>>>>,
     pending_native_actions: HashMap<String, oneshot::Sender<Result<(), UnifyError>>>,
     last_error: Option<String>,
+}
+
+impl SharedState {
+    fn expire_gallery_downloads(&mut self, now: i64) {
+        let expired: Vec<_> = self.incoming_gallery_downloads.iter().filter(|(_, grant)| grant.expires_at_ms <= now).map(|(key, _)| key.clone()).collect();
+        for key in expired {
+            self.incoming_gallery_downloads.remove(&key);
+            let _ = self.db.update_file_transfer(&key.1, None, "expired", None);
+        }
+        self.outgoing_gallery_downloads.retain(|_, grant| grant.expires_at_ms > now);
+    }
 }
 
 /// Decentralized, symmetric peer-to-peer runtime shared by Windows and Android.
@@ -493,6 +539,8 @@ impl PeerRuntime {
                 peer_rtt: HashMap::new(),
                 local_health: None,
                 gallery_catalogs: HashMap::new(),
+                incoming_gallery_downloads: HashMap::new(),
+                outgoing_gallery_downloads: HashMap::new(),
                 last_health_send: HashMap::new(),
                 pending_pairings: HashMap::new(),
                 incoming_files: HashMap::new(),
@@ -619,7 +667,10 @@ impl PeerRuntime {
         }
         let mut st = self.inner.lock().unwrap();
         st.db.set_native_permission(&peer_id, &format!("native.{feature}"), enabled)?;
-        if feature == "gallery" && !enabled { st.gallery_catalogs.remove(&peer_id); }
+        if feature == "gallery" && !enabled {
+            st.gallery_catalogs.remove(&peer_id);
+            st.outgoing_gallery_downloads.retain(|(peer, _), _| *peer != peer_id);
+        }
         Ok(())
     }
 
@@ -640,6 +691,7 @@ impl PeerRuntime {
             return Err(UnifyError::PermissionRequired("enable gallery sharing for this device".into()));
         }
         items.sort_by(|a, b| b.added_at_ms.cmp(&a.added_at_ms).then_with(|| a.item_id.cmp(&b.item_id)));
+        st.outgoing_gallery_downloads.retain(|(peer, _), _| *peer != peer_id);
         st.gallery_catalogs.insert(peer_id, items);
         Ok(())
     }
@@ -839,9 +891,10 @@ impl PeerRuntime {
                 _ = shutdown.changed() => break,
                 _ = interval.tick() => {
                     let peers = {
-                        let st = self.inner.lock().unwrap();
+                        let mut st = self.inner.lock().unwrap();
                         let _ = st.db.expire_handoffs(Utc::now().timestamp_millis());
                         let _ = st.db.expire_notifications(Utc::now().timestamp_millis());
+                        st.expire_gallery_downloads(Utc::now().timestamp_millis());
                         if st.mode != AvailabilityMode::Available { continue; }
                         st.db.list_trusted_peers().unwrap_or_default().into_iter().map(|p| p.peer_id).collect::<Vec<_>>()
                     };
@@ -886,6 +939,9 @@ impl PeerRuntime {
         st.connected_peers.clear();
         st.peer_rtt.clear();
         st.gallery_catalogs.clear();
+        for (_, id) in st.incoming_gallery_downloads.keys() { let _ = st.db.update_file_transfer(id, None, "interrupted", None); }
+        st.incoming_gallery_downloads.clear();
+        st.outgoing_gallery_downloads.clear();
         st.pending_native_actions.clear();
         let _ = self.event_tx.send(PeerEvent::StateChanged {
             mode: AvailabilityMode::Offline,
@@ -1057,6 +1113,12 @@ impl PeerRuntime {
         st.peer_rtt.remove(peer_id);
         st.last_health_send.remove(peer_id);
         st.gallery_catalogs.remove(peer_id);
+        let cancelled: Vec<_> = st.incoming_gallery_downloads.keys().filter(|(peer, _)| peer == peer_id).cloned().collect();
+        for key in cancelled {
+            st.incoming_gallery_downloads.remove(&key);
+            let _ = st.db.update_file_transfer(&key.1, None, "cancelled", None);
+        }
+        st.outgoing_gallery_downloads.retain(|(peer, _), _| peer != peer_id);
         st.peer_endpoints.remove(peer_id);
         st.route_last_saved.remove(peer_id);
         let _ = st.db.record_audit(
@@ -1650,6 +1712,29 @@ impl PeerRuntime {
                 let _ = self.event_tx.send(PeerEvent::HandoffReceived { from_peer: sender_id.to_hex(), url });
                 self.write_pending_handoff(stream, local_id, sender_id, env.message_id).await?;
             }
+            Some(v1::envelope::Payload::GalleryDownload(download)) => {
+                if download.download_id.len() != 16 { return Err(UnifyError::InvalidArgument("invalid gallery download ID".into())); }
+                let key = (sender_id, download.download_id.clone());
+                {
+                    let mut st = self.inner.lock().unwrap();
+                    let peer = st.db.get_peer(&sender_id)?.ok_or_else(|| UnifyError::Untrusted("unknown peer".into()))?;
+                    if !native_permission(&st.db, &peer, "gallery")? { return Err(UnifyError::PermissionRequired("gallery access withdrawn".into())); }
+                    let item = st.gallery_catalogs.get(&sender_id).and_then(|items| items.iter().find(|item| item.item_id == download.item_id))
+                        .ok_or_else(|| UnifyError::NotFound("gallery item is no longer shared".into()))?;
+                    let grant = GalleryDownloadGrant::from_item(item)?;
+                    st.outgoing_gallery_downloads.retain(|_, grant| grant.expires_at_ms > now);
+                    if st.outgoing_gallery_downloads.contains_key(&key) || st.outgoing_gallery_downloads.len() >= 64 {
+                        return Err(UnifyError::Busy("gallery download queue unavailable".into()));
+                    }
+                    st.outgoing_gallery_downloads.insert(key.clone(), grant);
+                }
+                let result = self.execute_native_action(sender_id, NativeAction::GalleryDownload {
+                    item_id: download.item_id, download_id: hex::encode(&download.download_id),
+                }).await;
+                if result.is_err() { self.inner.lock().unwrap().outgoing_gallery_downloads.remove(&key); }
+                result?;
+                self.write_ack(stream, local_id, sender_id, env.message_id).await?;
+            }
             Some(v1::envelope::Payload::GalleryQuery(query)) => {
                 if query.search.len() > 256 || query.album.len() > 128 || !matches!(query.media_type.as_str(), "" | "image/" | "video/") {
                     return Err(UnifyError::InvalidArgument("invalid gallery filter".into()));
@@ -1755,7 +1840,13 @@ impl PeerRuntime {
                 {
                     let mut st = self.inner.lock().unwrap();
                     let peer = st.db.get_peer(&sender_id)?.ok_or_else(|| UnifyError::Untrusted("unknown peer".into()))?;
-                    if !native_permission(&st.db, &peer, "files")? { return Err(UnifyError::PermissionRequired("allow incoming files on receiving device".into())); }
+                    let requested_gallery = !offer.gallery_download_id.is_empty();
+                    let file_name = safe_rel.to_string_lossy().into_owned();
+                    if requested_gallery {
+                        if offer.gallery_download_id != offer.transfer_id || !st.incoming_gallery_downloads.get(&key).is_some_and(|grant| grant.matches_file(&file_name, offer.total_bytes, now)) {
+                            return Err(UnifyError::PermissionRequired("gallery original was not requested or the request expired".into()));
+                        }
+                    } else if !native_permission(&st.db, &peer, "files")? { return Err(UnifyError::PermissionRequired("allow incoming files on receiving device".into())); }
                     if st.incoming_files.contains_key(&key) {
                         return Err(UnifyError::Conflict("transfer already active".into()));
                     }
@@ -1765,11 +1856,17 @@ impl PeerRuntime {
                     let stage_dir = st.receive_dir.join(".unify-staging");
                     let stage_id = format!("{}_{}", sender_id.to_hex(), hex::encode(&offer.transfer_id));
                     let writer = StagedFileWriter::create(&stage_dir, &stage_id, 0, offer.total_bytes, offer.chunk_size as usize)?;
-                    let record_id = OperationId::new().as_bytes().to_vec();
-                    let file_name = safe_rel.to_string_lossy().into_owned();
-                    st.db.begin_file_transfer(&record_id, &sender_id, "received", &file_name, offer.total_bytes, &expected_hash)?;
+                    let record_id = if requested_gallery {
+                        st.db.activate_gallery_download(&offer.transfer_id, offer.total_bytes, &expected_hash)?;
+                        st.incoming_gallery_downloads.remove(&key);
+                        offer.transfer_id.clone()
+                    } else {
+                        let id = OperationId::new().as_bytes().to_vec();
+                        st.db.begin_file_transfer(&id, &sender_id, "received", &file_name, offer.total_bytes, &expected_hash)?;
+                        id
+                    };
                     st.incoming_files.insert(key, Arc::new(Mutex::new(Some(IncomingFile {
-                        writer, record_id, file_name, expected_hash, total_bytes: offer.total_bytes,
+                        writer, record_id, file_name, expected_hash, total_bytes: offer.total_bytes, requested_gallery,
                     }))));
                 }
                 self.write_ack(stream, local_id, sender_id, env.message_id).await?;
@@ -1782,8 +1879,10 @@ impl PeerRuntime {
                     .map_err(|_| UnifyError::InvalidArgument("invalid chunk hash".into()))?;
                 let entry = { let st = self.inner.lock().unwrap();
                     let peer = st.db.get_peer(&sender_id)?.ok_or_else(|| UnifyError::Untrusted("unknown peer".into()))?;
-                    if !native_permission(&st.db, &peer, "files")? { return Err(UnifyError::PermissionRequired("file permission withdrawn".into())); }
-                    st.incoming_files.get(&(sender_id, chunk.transfer_id)).cloned().ok_or_else(|| UnifyError::NotFound("unknown transfer".into()))?
+                    let entry = st.incoming_files.get(&(sender_id, chunk.transfer_id)).cloned().ok_or_else(|| UnifyError::NotFound("unknown transfer".into()))?;
+                    let requested = entry.lock().unwrap().as_ref().is_some_and(|file| file.requested_gallery);
+                    if !requested && !native_permission(&st.db, &peer, "files")? { return Err(UnifyError::PermissionRequired("file permission withdrawn".into())); }
+                    entry
                 };
                 let (record_id, committed, total) = tokio::task::spawn_blocking(move || {
                     let mut guard = entry.lock().unwrap();
@@ -1798,9 +1897,12 @@ impl PeerRuntime {
                 let (file, receive_dir) = {
                     let mut st = self.inner.lock().unwrap();
                     let peer = st.db.get_peer(&sender_id)?.ok_or_else(|| UnifyError::Untrusted("unknown peer".into()))?;
-                    if !native_permission(&st.db, &peer, "files")? { return Err(UnifyError::PermissionRequired("file permission withdrawn".into())); }
-                    let entry = st.incoming_files.remove(&(sender_id, commit.transfer_id))
+                    let key = (sender_id, commit.transfer_id);
+                    let entry = st.incoming_files.get(&key).cloned()
                         .ok_or_else(|| UnifyError::NotFound("unknown transfer".into()))?;
+                    let requested = entry.lock().unwrap().as_ref().is_some_and(|file| file.requested_gallery);
+                    if !requested && !native_permission(&st.db, &peer, "files")? { return Err(UnifyError::PermissionRequired("file permission withdrawn".into())); }
+                    st.incoming_files.remove(&key);
                     (entry, st.receive_dir.clone())
                 };
                 let record_id = file.lock().unwrap().as_ref().ok_or_else(|| UnifyError::NotFound("transfer already closed".into()))?.record_id.clone();
@@ -2166,6 +2268,64 @@ impl PeerRuntime {
         Ok(page)
     }
 
+    /// Authorize exactly one incoming original in response to a user-selected item.
+    pub async fn request_gallery_download(&self, peer_id: PeerId, item: v1::GalleryItem) -> Result<(), UnifyError> {
+        let grant = GalleryDownloadGrant::from_item(&item)?;
+        let download_id = OperationId::new().as_bytes().to_vec();
+        let key = (peer_id, download_id.clone());
+        {
+            let mut st = self.inner.lock().unwrap();
+            let now = Utc::now().timestamp_millis();
+            if st.mode != AvailabilityMode::Available || !st.db.get_peer(&peer_id)?.is_some_and(|peer| peer.trust_state == TrustState::Trusted) {
+                return Err(UnifyError::Offline("gallery source is unavailable or untrusted".into()));
+            }
+            st.expire_gallery_downloads(now);
+            if st.incoming_gallery_downloads.len() >= 64 { return Err(UnifyError::Busy("gallery download queue full".into())); }
+            st.db.begin_gallery_download(&download_id, &peer_id, &grant.file_name, grant.size_bytes)?;
+            st.incoming_gallery_downloads.insert(key.clone(), grant);
+        }
+        let result = async {
+            let mut tls = self.connect_trusted_peer(peer_id).await?;
+            let env = v1::Envelope {
+                protocol_major: PROTOCOL_MAJOR, protocol_minor: PROTOCOL_MINOR,
+                message_id: OperationId::new().as_bytes().to_vec(),
+                sender_id: self.local_peer_id().as_bytes().to_vec(), recipient_id: peer_id.as_bytes().to_vec(),
+                module_id: "m07.gallery".into(), message_kind: v1::MessageKind::Request as i32, schema_version: 1,
+                payload: Some(v1::envelope::Payload::GalleryDownload(v1::GalleryDownload { item_id: item.item_id, download_id })), ..Default::default()
+            };
+            write_envelope(&mut tls, &env, MAX_FRAME_BYTES).await?;
+            Self::read_operation_result(&mut tls, &mut BytesMut::new(), &env).await?;
+            Ok(())
+        }.await;
+        if result.is_err() {
+            let mut st = self.inner.lock().unwrap();
+            if st.incoming_gallery_downloads.remove(&key).is_some() { let _ = st.db.update_file_transfer(&key.1, None, "failed", None); }
+        }
+        result
+    }
+
+    fn ensure_gallery_shared(&self, peer_id: PeerId, item_id: &str) -> Result<(), UnifyError> {
+        let st = self.inner.lock().unwrap();
+        let peer = st.db.get_peer(&peer_id)?.filter(|peer| peer.trust_state == TrustState::Trusted)
+            .ok_or_else(|| UnifyError::Untrusted("unknown gallery recipient".into()))?;
+        if st.mode != AvailabilityMode::Available || !native_permission(&st.db, &peer, "gallery")? || !st.gallery_catalogs.get(&peer_id).is_some_and(|items| items.iter().any(|item| item.item_id == item_id)) {
+            return Err(UnifyError::PermissionRequired("gallery selection is no longer shared".into()));
+        }
+        Ok(())
+    }
+
+    /// Called by the platform after staging the selected content URI in private storage.
+    pub async fn send_gallery_file(&self, peer_id: PeerId, item_id: &str, download_id: Vec<u8>, file_path: &Path) -> Result<u64, UnifyError> {
+        self.ensure_gallery_shared(peer_id, item_id)?;
+        let size = tokio::fs::metadata(file_path).await.map_err(|e| UnifyError::TransientIo(e.to_string()))?.len();
+        let grant = self.inner.lock().unwrap().outgoing_gallery_downloads.remove(&(peer_id, download_id.clone()))
+            .ok_or_else(|| UnifyError::PermissionRequired("gallery download is no longer authorized".into()))?;
+        if grant.item_id != item_id || !grant.matches_file(&grant.file_name, size, Utc::now().timestamp_millis()) {
+            return Err(UnifyError::PermissionRequired("selected media changed or expired".into()));
+        }
+        self.send_file_inner(peer_id, file_path, &grant.file_name, Some((download_id, item_id.to_string()))).await
+    }
+
     pub async fn send_notification(&self, peer_id: PeerId, notification: v1::NotificationEvent) -> Result<(), UnifyError> {
         let mut tls = self.connect_trusted_peer(peer_id).await?;
         let env = v1::Envelope {
@@ -2231,6 +2391,10 @@ impl PeerRuntime {
         file_path: &Path,
         display_name: &str,
     ) -> Result<u64, UnifyError> {
+        self.send_file_inner(peer_id, file_path, display_name, None).await
+    }
+
+    async fn send_file_inner(&self, peer_id: PeerId, file_path: &Path, display_name: &str, gallery: Option<(Vec<u8>, String)>) -> Result<u64, UnifyError> {
         let safe_name = sanitize_relative_path(display_name)?
             .to_string_lossy()
             .into_owned();
@@ -2248,9 +2412,10 @@ impl PeerRuntime {
         let file_hash = hasher.finalize();
         file.seek(std::io::SeekFrom::Start(0)).await.map_err(|e| UnifyError::TransientIo(format!("seek file failed: {e}")))?;
         let local_id = self.local_peer_id();
-        let transfer_id = OperationId::new().as_bytes().to_vec();
+        let transfer_id = gallery.as_ref().map(|(id, _)| id.clone()).unwrap_or_else(|| OperationId::new().as_bytes().to_vec());
         self.inner.lock().unwrap().db.begin_file_transfer(&transfer_id, &peer_id, "sent", &safe_name, total, &file_hash)?;
         let result = async {
+        if let Some((_, item)) = &gallery { self.ensure_gallery_shared(peer_id, item)?; }
         let mut tls = self.connect_trusted_peer(peer_id).await?;
         let mut buf = BytesMut::new();
 
@@ -2271,6 +2436,7 @@ impl PeerRuntime {
                 label: safe_name,
                 chunk_size: CHUNK as u32,
                 bulk_grant_token: Vec::new(),
+                gallery_download_id: gallery.as_ref().map(|(id, _)| id.clone()).unwrap_or_default(),
             })),
             ..Default::default()
         };
@@ -2278,6 +2444,7 @@ impl PeerRuntime {
         Self::read_operation_result(&mut tls, &mut buf, &offer).await?;
 
         for idx in 0..unify_transfer::chunk_count(total, CHUNK)? {
+            if let Some((_, item)) = &gallery { self.ensure_gallery_shared(peer_id, item)?; }
             let offset = u64::from(idx) * CHUNK as u64;
             let length = (total - offset).min(CHUNK as u64) as usize;
             let slice = &mut buffer[..length];
@@ -2308,6 +2475,7 @@ impl PeerRuntime {
             let committed = offset + length as u64;
             if committed == total || committed % (1024 * 1024) == 0 { self.inner.lock().unwrap().db.update_file_transfer(&transfer_id, Some(committed), "transferring", None)?; }
         }
+        if let Some((_, item)) = &gallery { self.ensure_gallery_shared(peer_id, item)?; }
         let commit = v1::Envelope {
             message_id: OperationId::new().as_bytes().to_vec(),
             protocol_major: PROTOCOL_MAJOR,

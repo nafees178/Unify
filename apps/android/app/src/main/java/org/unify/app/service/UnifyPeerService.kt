@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,6 +28,7 @@ import org.json.JSONObject
 import org.unify.app.alarm.UnifyAlarm
 import org.unify.app.MainActivity
 import org.unify.app.discovery.UnifyDiscovery
+import org.unify.app.media.UnifyGallery
 import org.unify.bridge.UnifyCoreBridge
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -48,6 +50,9 @@ class UnifyPeerService : Service() {
     private lateinit var discovery: UnifyDiscovery
     private var pollJob: Job? = null
     private var actionJob: Job? = null
+    private var galleryJob: Job? = null
+    private data class GalleryJob(val peer: String, val item: String, val download: String)
+    private val galleryQueue = Channel<GalleryJob>(16)
     private var ringTimeout: Job? = null
     private val starting = AtomicBoolean(false)
     private var notifiedHandoffs: Set<String> = emptySet()
@@ -195,6 +200,10 @@ class UnifyPeerService : Service() {
                 }
 
                 actionJob?.cancel()
+                galleryJob?.cancel()
+                galleryJob = serviceScope.launch {
+                    for (job in galleryQueue) sendGalleryOriginal(job)
+                }
                 actionJob = serviceScope.launch {
                     while (isActive) {
                         val request = UnifyCoreBridge.nativeTakeNextAction()
@@ -230,6 +239,12 @@ class UnifyPeerService : Service() {
                 if (request.getLong("expires_at_ms") <= System.currentTimeMillis()) {
                     false
                 } else when (action.getString("kind")) {
+                    "gallery_download" -> {
+                        val peer = request.getString("from_peer")
+                        val item = action.getString("item_id")
+                        val download = action.getString("download_id")
+                        UnifyGallery.originalUri(peer, item) != null && galleryQueue.trySend(GalleryJob(peer, item, download)).isSuccess
+                    }
                     "media" -> org.unify.app.media.UnifyMediaControl.executeRemote(this@UnifyPeerService, action.getString("command"))
                     "clipboard" -> {
                         val privateMode = getSharedPreferences("unify_prefs", Context.MODE_PRIVATE).getBoolean("private_clipboard", false)
@@ -269,9 +284,29 @@ class UnifyPeerService : Service() {
         UnifyCoreBridge.nativeCompleteAction(requestId, if (success) 1 else 0)
     }
 
+    private fun sendGalleryOriginal(job: GalleryJob) {
+        var staged: File? = null
+        try {
+            val uri = UnifyGallery.originalUri(job.peer, job.item) ?: error("Gallery selection was removed")
+            val file = File.createTempFile("gallery-", ".original", cacheDir)
+            staged = file
+            UnifyGallery.stageOriginal(contentResolver, uri, file)
+            val result = UnifyCoreBridge.nativeSendGalleryFile(job.peer, job.item, job.download, file.absolutePath)
+            if (result.startsWith("error:")) _lastError.value = result
+        } catch (e: Exception) {
+            _lastError.value = "Gallery original could not be sent: ${e.message ?: e.javaClass.simpleName}"
+        } finally {
+            staged?.delete()
+        }
+    }
+
     private fun stopPeerEngine() {
         actionJob?.cancel()
         actionJob = null
+        galleryJob?.cancel()
+        galleryJob = null
+        while (galleryQueue.tryReceive().isSuccess) { }
+        UnifyGallery.clearSharedSources()
         ringTimeout?.cancel()
         UnifyAlarm.stopLocalRing(this)
         pollJob?.cancel()

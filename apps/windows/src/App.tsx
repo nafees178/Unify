@@ -979,7 +979,7 @@ export function App() {
           </section>
         )}
 
-        {current.id === "gallery" && <GalleryPanel peers={agent.runtimeState?.trusted_peers ?? []} browse={agent.browseGallery} />}
+        {current.id === "gallery" && <GalleryPanel peers={agent.runtimeState?.trusted_peers ?? []} browse={agent.browseGallery} download={agent.downloadGalleryItem} />}
 
         {current.id === "gallery" && (
           <section className="card" aria-live="polite">

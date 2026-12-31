@@ -257,11 +257,28 @@ impl Database {
     }
 
     pub fn begin_file_transfer(&self, transfer_id: &[u8], peer_id: &PeerId, direction: &str, file_name: &str, total: u64, hash: &[u8]) -> Result<(), UnifyError> {
+        self.insert_file_transfer(transfer_id, peer_id, direction, file_name, total, hash, "transferring")
+    }
+
+    pub fn begin_gallery_download(&self, transfer_id: &[u8], peer_id: &PeerId, file_name: &str, total: u64) -> Result<(), UnifyError> {
+        self.insert_file_transfer(transfer_id, peer_id, "received", file_name, total, &[], "awaiting_original")
+    }
+
+    fn insert_file_transfer(&self, transfer_id: &[u8], peer_id: &PeerId, direction: &str, file_name: &str, total: u64, hash: &[u8], state: &str) -> Result<(), UnifyError> {
         let total = i64::try_from(total).map_err(|_| UnifyError::Quota("file size out of range".into()))?;
         let now = Utc::now().timestamp_millis();
         let tx = self.conn.unchecked_transaction().map_err(|e| UnifyError::TransientIo(e.to_string()))?;
-        tx.execute("INSERT INTO transfers(transfer_id, peer_id, direction, state, manifest_hash, collision_policy, total_bytes, created_at, updated_at) VALUES (?1, ?2, ?3, 'transferring', ?4, 'keep_both', ?5, ?6, ?6)", params![transfer_id, peer_id.as_bytes().as_slice(), direction, hash, total, now]).map_err(|e| UnifyError::TransientIo(e.to_string()))?;
-        tx.execute("INSERT INTO transfer_items(transfer_id, item_id, relative_path, bytes, content_hash, state) VALUES (?1, 0, ?2, ?3, ?4, 'transferring')", params![transfer_id, file_name, total, hash]).map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        tx.execute("INSERT INTO transfers(transfer_id, peer_id, direction, state, manifest_hash, collision_policy, total_bytes, created_at, updated_at) VALUES (?1, ?2, ?3, ?7, ?4, 'keep_both', ?5, ?6, ?6)", params![transfer_id, peer_id.as_bytes().as_slice(), direction, hash, total, now, state]).map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        tx.execute("INSERT INTO transfer_items(transfer_id, item_id, relative_path, bytes, content_hash, state) VALUES (?1, 0, ?2, ?3, ?4, ?5)", params![transfer_id, file_name, total, hash, state]).map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        tx.commit().map_err(|e| UnifyError::TransientIo(e.to_string()))
+    }
+
+    pub fn activate_gallery_download(&self, transfer_id: &[u8], total: u64, hash: &[u8]) -> Result<(), UnifyError> {
+        let total = i64::try_from(total).map_err(|_| UnifyError::Quota("file size out of range".into()))?;
+        let tx = self.conn.unchecked_transaction().map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        let changed = tx.execute("UPDATE transfers SET state='transferring', manifest_hash=?2, total_bytes=?3, updated_at=?4 WHERE transfer_id=?1 AND state='awaiting_original'", params![transfer_id, hash, total, Utc::now().timestamp_millis()]).map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        if changed != 1 { return Err(UnifyError::Conflict("gallery download is no longer pending".into())); }
+        tx.execute("UPDATE transfer_items SET state='transferring', content_hash=?2, bytes=?3 WHERE transfer_id=?1 AND item_id=0", params![transfer_id, hash, total]).map_err(|e| UnifyError::TransientIo(e.to_string()))?;
         tx.commit().map_err(|e| UnifyError::TransientIo(e.to_string()))
     }
 
@@ -273,8 +290,10 @@ impl Database {
     }
 
     pub fn interrupt_unfinished_transfers(&self) -> Result<(), UnifyError> {
-        self.conn.execute("UPDATE transfers SET state='interrupted' WHERE state='transferring'", []).map_err(|e| UnifyError::TransientIo(e.to_string()))?;
-        Ok(())
+        let tx = self.conn.unchecked_transaction().map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        tx.execute("UPDATE transfer_items SET state='interrupted' WHERE state IN ('transferring','awaiting_original')", []).map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        tx.execute("UPDATE transfers SET state='interrupted' WHERE state IN ('transferring','awaiting_original')", []).map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        tx.commit().map_err(|e| UnifyError::TransientIo(e.to_string()))
     }
 
     pub fn recent_file_transfers(&self) -> Result<Vec<TransferHistoryRecord>, UnifyError> {

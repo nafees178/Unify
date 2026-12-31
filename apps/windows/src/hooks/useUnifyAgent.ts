@@ -336,6 +336,12 @@ export function useUnifyAgent() {
     return invoke<GalleryPage>("browse_gallery", { peerIdHex, offset, search, album, mediaType });
   };
 
+  const downloadGalleryItem = async (peerIdHex: string, item: GalleryItem) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) throw new Error("Unify desktop runtime unavailable");
+    await invoke<void>("download_gallery_item", { peerIdHex, item });
+  };
+
   const sendMediaToPeer = async (peerIdHex: string, command: string) => {
     const invoke = getTauriInvoke();
     if (!invoke) throw new Error("Unify desktop runtime unavailable");
@@ -405,6 +411,7 @@ export function useUnifyAgent() {
     sendHandoffToPeer,
     publishHealth,
     browseGallery,
+    downloadGalleryItem,
     sendMediaToPeer,
     resolveHandoff,
     listLocalInterfaces,

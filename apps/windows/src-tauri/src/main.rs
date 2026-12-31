@@ -723,6 +723,12 @@ async fn browse_gallery(state: State<'_, AppState>, peer_id_hex: String, offset:
     serde_json::to_value(page).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+async fn download_gallery_item(state: State<'_, AppState>, peer_id_hex: String, item: serde_json::Value) -> Result<(), String> {
+    let item = serde_json::from_value(item).map_err(|e| e.to_string())?;
+    state.peer_rt.request_gallery_download(parse_peer_id_hex(&peer_id_hex)?, item).await.map_err(|e| e.to_string())
+}
+
 async fn run_native_actions(peer_rt: PeerRuntime) {
     let mut ring_until = None;
     let mut last_beep = std::time::Instant::now();
@@ -732,6 +738,7 @@ async fn run_native_actions(peer_rt: PeerRuntime) {
         if last_health.elapsed() >= std::time::Duration::from_secs(30) { sample_health(&peer_rt); last_health = std::time::Instant::now(); }
         while let Some(request) = peer_rt.try_take_native_action() {
             let result = match request.action {
+                NativeAction::GalleryDownload { .. } => Err(unify_types::UnifyError::Unsupported("Windows gallery sharing is unavailable".into())),
                 NativeAction::Media { command } => {
                     match send_media_key(command) {
                         Ok(true) => Ok(()),
@@ -882,6 +889,7 @@ fn main() {
             get_local_health,
             publish_health,
             browse_gallery,
+            download_gallery_item,
             get_host_status,
             start_host_agent,
             stop_host_agent,

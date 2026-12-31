@@ -251,6 +251,7 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendFile(
                     label: label.clone(),
                     chunk_size: DEFAULT_CHUNK_SIZE as u32,
                     bulk_grant_token: vec![],
+                    gallery_download_id: vec![],
                 })),
                 ..Default::default()
             };
@@ -1096,6 +1097,34 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeBrowseGallery(
         let media_type = jstr(&mut env, media_type)?;
         let page = runtime().block_on(active_peer_rt()?.browse_gallery(id, offset, search, album, media_type)).map_err(|e| e.to_string())?;
         serde_json::to_string(&page).map_err(|e| e.to_string())
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeRequestGalleryDownload(
+    mut env: JNIEnv, _class: JClass, peer: JString, item: JString,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let id = parse_peer_id(&jstr(&mut env, peer)?)?;
+        let item = serde_json::from_str(&jstr(&mut env, item)?).map_err(|e| e.to_string())?;
+        runtime().block_on(active_peer_rt()?.request_gallery_download(id, item)).map_err(|e| e.to_string())?;
+        Ok("ok:gallery_download_requested".into())
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendGalleryFile(
+    mut env: JNIEnv, _class: JClass, peer: JString, item: JString, download: JString, path: JString,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let id = parse_peer_id(&jstr(&mut env, peer)?)?;
+        let item_id = jstr(&mut env, item)?;
+        let download_id = hex::decode(jstr(&mut env, download)?).map_err(|e| e.to_string())?;
+        let path = jstr(&mut env, path)?;
+        let bytes = runtime().block_on(active_peer_rt()?.send_gallery_file(id, &item_id, download_id, std::path::Path::new(&path))).map_err(|e| e.to_string())?;
+        Ok(format!("ok:gallery_file_sent:{bytes}"))
     })();
     return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
 }

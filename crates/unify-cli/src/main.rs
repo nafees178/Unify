@@ -329,6 +329,7 @@ async fn run_demo_send(
                     label: label.clone(),
                     chunk_size: DEFAULT_CHUNK_SIZE as u32,
                     bulk_grant_token: vec![],
+                    gallery_download_id: vec![],
                 })),
                 ..Default::default()
             };

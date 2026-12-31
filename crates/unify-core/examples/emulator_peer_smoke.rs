@@ -10,6 +10,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let qr_path = PathBuf::from(args.next().ok_or("QR output path required")?);
     let received = qr_path.with_extension("received");
     let sample = qr_path.with_extension("sample.txt");
+    let gallery_sample = qr_path.with_extension("png");
     std::fs::write(&sample, b"Unify emulator file transfer verification\n")?;
     let rt = PeerRuntime::open_in_memory("Unify smoke peer", "desktop", received)?;
     rt.start("127.0.0.1:0").await?;
@@ -32,7 +33,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             break unify_types::PeerId::from_bytes(&hex::decode(peer_id)?)?;
         }
     };
-    println!("Paired. Commands: clipboard, ring, stop, note, handoff, volume-up, volume-down, allow-notifications, list-notifications, send-notification, allow-files, file, list-transfers, allow-health, list-health, share-health, browse-gallery, share-gallery, quit");
+    let native_rt = rt.clone();
+    let native_gallery_sample = gallery_sample.clone();
+    let native = tokio::spawn(async move {
+        loop {
+            if let Some(action) = native_rt.try_take_native_action() {
+                if let unify_core::NativeAction::GalleryDownload { item_id, download_id } = action.action {
+                    if item_id == "smoke-photo" && native_gallery_sample.is_file() {
+                        native_rt.complete_native_action(&action.request_id, Ok(()));
+                        let result = native_rt.send_gallery_file(peer, &item_id, hex::decode(download_id).unwrap(), &native_gallery_sample).await;
+                        println!("Gallery original sent: {result:?}");
+                    } else {
+                        native_rt.complete_native_action(&action.request_id, Err(unify_types::UnifyError::NotFound("smoke original unavailable".into())));
+                    }
+                } else {
+                    native_rt.complete_native_action(&action.request_id, Err(unify_types::UnifyError::Unsupported("smoke native action unavailable".into())));
+                }
+            } else { tokio::time::sleep(std::time::Duration::from_millis(100)).await; }
+        }
+    });
+    println!("Paired. Commands: clipboard, ring, stop, note, handoff, volume-up, volume-down, allow-notifications, list-notifications, send-notification, allow-files, file, list-transfers, allow-health, list-health, share-health, browse-gallery, share-gallery, download-gallery, quit");
     for line in lines {
         let command = line?;
         let result = match command.trim() {
@@ -60,9 +80,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "share-gallery" => {
                 rt.set_native_permission(peer, "gallery", true).and_then(|_| rt.set_shared_gallery(peer, vec![unify_protocol::v1::GalleryItem {
-                    item_id: "smoke-photo".into(), display_name: "Synthetic test photo.jpg".into(), album: "Smoke test".into(),
-                    mime_type: "image/jpeg".into(), size_bytes: 1000, ..Default::default()
+                    item_id: "smoke-photo".into(), display_name: "synthetic-gallery.png".into(), album: "Smoke test".into(),
+                    mime_type: "image/png".into(), size_bytes: std::fs::metadata(&gallery_sample).map(|metadata| metadata.len()).unwrap_or(0), ..Default::default()
                 }]))
+            }
+            "download-gallery" => {
+                match rt.browse_gallery(peer, 0, String::new(), String::new(), String::new()).await {
+                    Ok(page) => match page.items.into_iter().next() {
+                        Some(item) => rt.request_gallery_download(peer, item).await,
+                        None => Err(unify_types::UnifyError::NotFound("gallery is empty".into())),
+                    },
+                    Err(error) => Err(error),
+                }
             }
             "file" => rt.send_file(peer, &sample, "unify-smoke.txt").await.map(|_| ()),
             "list-transfers" => { println!("{:?}", rt.snapshot().transfers); continue; }
@@ -78,6 +107,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         println!("RESULT {command}: {result:?}");
     }
+    native.abort();
     rt.stop().await;
     Ok(())
 }

@@ -96,6 +96,30 @@ async fn three_peer_symmetric_ecosystem_phone_tablet_without_pc() {
     assert!(!second.has_more);
     let filtered = tablet.browse_gallery(phone.local_peer_id(), 0, "photo 34".into(), String::new(), "image/".into()).await.unwrap();
     assert_eq!(filtered.items.len(), 1);
+    tablet.set_native_permission(phone.local_peer_id(), "files", false).unwrap();
+    assert!(phone.send_file(tablet.local_peer_id(), &sample_file, "unrequested.txt").await.is_err());
+    let selected = filtered.items[0].clone();
+    let downloader = tablet.clone();
+    let source_id = phone.local_peer_id();
+    let request = tokio::spawn(async move { downloader.request_gallery_download(source_id, selected).await });
+    let action = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(action) = phone.try_take_native_action() { break action; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    let NativeAction::GalleryDownload { item_id, download_id } = action.action else { panic!("expected gallery action"); };
+    assert_eq!(item_id, "photo-34");
+    assert!(phone.complete_native_action(&action.request_id, Ok(())));
+    request.await.unwrap().unwrap();
+    let original = base.join("gallery-original.jpg");
+    let original_bytes = vec![42; 1000];
+    fs::write(&original, &original_bytes).unwrap();
+    let download_id = hex::decode(download_id).unwrap();
+    assert_eq!(phone.send_gallery_file(tablet.local_peer_id(), &item_id, download_id.clone(), &original).await.unwrap(), 1000);
+    assert_eq!(fs::read(tablet_dir.join("Photo 34.jpg")).unwrap(), original_bytes);
+    assert!(phone.send_gallery_file(tablet.local_peer_id(), &item_id, download_id, &original).await.is_err());
+    tablet.set_native_permission(phone.local_peer_id(), "files", true).unwrap();
     phone.set_native_permission(tablet.local_peer_id(), "gallery", false).unwrap();
     assert!(tablet.browse_gallery(phone.local_peer_id(), 0, String::new(), String::new(), String::new()).await.is_err());
     phone.set_native_permission(tablet.local_peer_id(), "gallery", true).unwrap();

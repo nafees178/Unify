@@ -51,11 +51,14 @@ fun RemoteGalleryPanel(peerId: String?, peerName: String?, onStatus: (String) ->
             scope.launch {
                 val result = withContext(Dispatchers.IO) {
                     runCatching {
-                        val items = UnifyGallery.selectedCatalog(context.contentResolver, uris)
+                        val selection = UnifyGallery.selectedCatalog(context.contentResolver, uris)
                         val grant = UnifyCoreBridge.nativeSetNativePermission(recipient, "gallery", 1)
                         if (grant.startsWith("error:")) grant else {
-                            val shared = UnifyCoreBridge.nativeSetSharedGallery(recipient, items.toString())
-                            if (shared.startsWith("error:")) shared else "Shared ${items.length()} selected media items"
+                            val shared = UnifyCoreBridge.nativeSetSharedGallery(recipient, selection.items.toString())
+                            if (shared.startsWith("error:")) shared else {
+                                UnifyGallery.replaceSharedSources(recipient, selection.sources)
+                                "Shared ${selection.items.length()} selected media items"
+                            }
                         }
                     }.getOrElse { "error:${it.message ?: "Unable to read selection"}" }
                 }
@@ -94,7 +97,9 @@ fun RemoteGalleryPanel(peerId: String?, peerName: String?, onStatus: (String) ->
             OutlinedButton(enabled = peerId != null && !busy, onClick = {
                 val id = peerId ?: return@OutlinedButton
                 scope.launch {
-                    val result = withContext(Dispatchers.IO) { UnifyCoreBridge.nativeSetNativePermission(id, "gallery", 0) }
+                    val result = withContext(Dispatchers.IO) {
+                        UnifyCoreBridge.nativeSetNativePermission(id, "gallery", 0).also { if (!it.startsWith("error:")) UnifyGallery.clearSharedSources(id) }
+                    }
                     message = if (result.startsWith("error:")) result else "Gallery sharing stopped"
                     onStatus(message)
                 }
@@ -121,6 +126,16 @@ fun RemoteGalleryPanel(peerId: String?, peerName: String?, onStatus: (String) ->
                         Column {
                             Text(item.optString("display_name"))
                             Text("${item.optString("album")} · ${item.optLong("size_bytes") / 1024} KB", style = MaterialTheme.typography.bodySmall)
+                            OutlinedButton(enabled = peerId != null && !busy, onClick = {
+                                val source = peerId ?: return@OutlinedButton
+                                busy = true
+                                scope.launch {
+                                    val result = withContext(Dispatchers.IO) { UnifyCoreBridge.nativeRequestGalleryDownload(source, item.toString()) }
+                                    message = if (result.startsWith("error:")) result else "Original requested. See Files for delivery progress."
+                                    onStatus(message)
+                                    busy = false
+                                }
+                            }) { Text("Download original") }
                         }
                     }
                 }
