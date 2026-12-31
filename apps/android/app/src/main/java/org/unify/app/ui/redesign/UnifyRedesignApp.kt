@@ -61,6 +61,7 @@ import org.unify.app.media.UnifyMediaControl
 import org.unify.app.media.UnifyScreenCaptureService
 import org.unify.app.scanner.UnifyScanner
 import org.unify.app.audio.UnifyAudioSessionService
+import org.unify.app.discovery.UnifyDiscovery
 import org.unify.app.service.UnifyPeerService
 import org.unify.app.storage.UnifyDocuments
 import org.unify.app.stylus.UnifyStylusPad
@@ -81,6 +82,7 @@ private sealed interface SubRoute {
     data object Gallery : SubRoute
     data object GalleryManager : SubRoute
     data object QrPairing : SubRoute
+    data object Troubleshooter : SubRoute
     data class Files(val peerId: String?) : SubRoute
     data class Sync(val peerId: String?) : SubRoute
     data class Clipboard(val peerId: String?) : SubRoute
@@ -131,7 +133,11 @@ fun UnifyRedesignApp(
             mutableStateOf<SubRoute>(if (initialSharedText != null) SubRoute.Clipboard(null) else SubRoute.None)
         }
         var statusMessage by remember { mutableStateOf<String?>(null) }
+        var pairingStatus by remember { mutableStateOf<String?>(null) }
+        var pairingBusy by remember { mutableStateOf(false) }
+        var lastQrPayload by remember { mutableStateOf<String?>(null) }
         val initState by UnifyPeerService.initState.collectAsState()
+        val serviceLastError by UnifyPeerService.lastError.collectAsState()
         val runtimeJson by UnifyPeerService.runtimeStateJson.collectAsState()
         val snapshot = remember(runtimeJson) { runCatching { JSONObject(runtimeJson) }.getOrDefault(JSONObject()) }
         val trustedPeers = remember(snapshot) { snapshot.optJSONArray("trusted_peers").toObjectList() }
@@ -336,18 +342,36 @@ fun UnifyRedesignApp(
                                 trustedPeers = trustedPeers,
                                 discoveredPeers = discoveredPeers,
                                 requestCount = requestCount,
+                                pairingStatus = pairingStatus,
+                                pairingBusy = pairingBusy,
                                 onQrClick = { subRoute = SubRoute.QrPairing },
                                 onRequestsClick = { currentTab = UnifyNavTab.Activity },
                                 onOpenDevice = { subRoute = SubRoute.DeviceDetail(it) },
                                 onPairNearby = { host, port ->
-                                    scope.launch(Dispatchers.IO) {
-                                        val res = UnifyCoreBridge.nativeRequestPairing(host, port)
-                                        withContext(Dispatchers.Main) {
-                                            notify(if (res.startsWith("error:")) res else "Confirm pairing code in Activity")
-                                            currentTab = UnifyNavTab.Activity
+                                    if (!pairingBusy) {
+                                        pairingBusy = true
+                                        pairingStatus = "Contacting $host:$port…"
+                                        scope.launch(Dispatchers.IO) {
+                                            val res = UnifyCoreBridge.nativeRequestPairing(host, port)
+                                            withContext(Dispatchers.Main) {
+                                                pairingBusy = false
+                                                if (res.startsWith("error:")) {
+                                                    pairingStatus = "Error: ${res.removePrefix("error:")}"
+                                                    notify(pairingStatus!!)
+                                                } else {
+                                                    pairingStatus = "Pairing started — confirm the 6-digit code in Activity."
+                                                    notify("Confirm verification code in Activity")
+                                                    currentTab = UnifyNavTab.Activity
+                                                }
+                                            }
                                         }
                                     }
                                 },
+                                onRefreshDiscovery = {
+                                    UnifyPeerService.restartDiscovery(context)
+                                    notify("Restarting nearby discovery…")
+                                },
+                                onOpenTroubleshooter = { subRoute = SubRoute.Troubleshooter },
                             )
                             UnifyNavTab.Activity -> RedesignedActivityScreen(
                                 pendingPairings = pendingPairings,
@@ -403,7 +427,7 @@ fun UnifyRedesignApp(
                                         "control" -> subRoute = SubRoute.RemoteControl(firstOnlinePc?.optString("peer_id"), 0)
                                         "diagnostics", "permissions" -> subRoute = SubRoute.Diagnostics
                                         "about" -> subRoute = SubRoute.About
-                                        "connectivity" -> notify("Status: $initState · Local mTLS active")
+                                        "connectivity" -> subRoute = SubRoute.Troubleshooter
                                     }
                                 },
                             )
@@ -488,17 +512,172 @@ fun UnifyRedesignApp(
                             RemoteGalleryPanel(firstOnlinePc?.optString("peer_id"), firstOnlinePc?.optString("name"), ::notify)
                         }
 
-                        SubRoute.QrPairing -> SubPageShell("Pair device", { subRoute = SubRoute.None }) {
-                            QrCodePanel()
-                            Spacer(Modifier.height(12.dp))
-                            QrScannerPanel { payload ->
-                                scope.launch(Dispatchers.IO) {
-                                    val res = UnifyCoreBridge.nativeRequestQrPairing(payload)
-                                    withContext(Dispatchers.Main) {
-                                        notify(if (res.startsWith("error:")) res else "Confirm code in Activity")
-                                        subRoute = SubRoute.None
-                                        currentTab = UnifyNavTab.Activity
+                        SubRoute.QrPairing -> SubPageShell("Add device", { subRoute = SubRoute.None }) {
+                            var mode by remember { mutableIntStateOf(0) } // 0=Scan QR, 1=Show QR, 2=Manual, 3=My endpoint
+                            var manualHost by remember { mutableStateOf("") }
+                            var manualPort by remember { mutableStateOf("") }
+                            var qrFeedback by remember { mutableStateOf<String?>(null) }
+                            var qrFailed by remember { mutableStateOf(false) }
+
+                            UnifySegmentedTabs(listOf("Scan QR", "My QR", "Address", "Details"), mode) { mode = it }
+                            Spacer(Modifier.height(6.dp))
+
+                            when (mode) {
+                                0 -> {
+                                    fun connectQr(payload: String) {
+                                        lastQrPayload = payload
+                                        qrFailed = false
+                                        pairingBusy = true
+                                        qrFeedback = "QR code detected — verifying & connecting…"
+                                        scope.launch(Dispatchers.IO) {
+                                            val res = UnifyCoreBridge.nativeRequestQrPairing(payload)
+                                            withContext(Dispatchers.Main) {
+                                                pairingBusy = false
+                                                if (res.startsWith("error:")) {
+                                                    qrFailed = true
+                                                    qrFeedback = "Decoded QR, but connection failed: ${res.removePrefix("error:")}"
+                                                } else {
+                                                    qrFeedback = "Connected! Confirm the 6-digit code in Activity."
+                                                    notify("Confirm verification code in Activity")
+                                                    subRoute = SubRoute.None
+                                                    currentTab = UnifyNavTab.Activity
+                                                }
+                                            }
+                                        }
                                     }
+                                    QrScannerPanel(
+                                        paused = pairingBusy || qrFailed,
+                                        statusOverride = qrFeedback,
+                                        onScanned = ::connectQr,
+                                    )
+                                    if (qrFailed && lastQrPayload != null) {
+                                        UnifySurfaceCard {
+                                            Text("Connection failed after QR decode", style = MaterialTheme.typography.titleMedium)
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(qrFeedback.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                                            Spacer(Modifier.height(8.dp))
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Button(onClick = { connectQr(lastQrPayload!!) }) { Text("Retry connection") }
+                                                OutlinedButton(onClick = { qrFailed = false; qrFeedback = null }) { Text("Scan again") }
+                                            }
+                                        }
+                                    }
+                                }
+                                1 -> {
+                                    QrCodePanel()
+                                }
+                                2 -> {
+                                    UnifySurfaceCard {
+                                        Text("Connect by IP address & port", style = MaterialTheme.typography.titleMedium)
+                                        Text(
+                                            "Open Add device → My connection details on the other device to copy its IP address and port.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Spacer(Modifier.height(8.dp))
+                                        OutlinedTextField(manualHost, { manualHost = it }, label = { Text("IP address (e.g. 192.168.0.103)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                        Spacer(Modifier.height(6.dp))
+                                        OutlinedTextField(manualPort, { manualPort = it }, label = { Text("Port (e.g. 54321)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                        Spacer(Modifier.height(10.dp))
+                                        Button(
+                                            enabled = !pairingBusy && manualHost.isNotBlank() && (manualPort.toIntOrNull() in 1..65535),
+                                            modifier = Modifier.fillMaxWidth(),
+                                            onClick = {
+                                                val h = manualHost.trim()
+                                                val pt = manualPort.trim().toInt()
+                                                pairingBusy = true
+                                                qrFeedback = "Contacting $h:$pt…"
+                                                scope.launch(Dispatchers.IO) {
+                                                    val res = UnifyCoreBridge.nativeRequestPairing(h, pt)
+                                                    withContext(Dispatchers.Main) {
+                                                        pairingBusy = false
+                                                        if (res.startsWith("error:")) {
+                                                            qrFeedback = res.removePrefix("error:")
+                                                        } else {
+                                                            notify("Confirm verification code in Activity")
+                                                            subRoute = SubRoute.None
+                                                            currentTab = UnifyNavTab.Activity
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                        ) { Text(if (pairingBusy) "Connecting…" else "Connect & pair") }
+                                        qrFeedback?.let {
+                                            Spacer(Modifier.height(6.dp))
+                                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                                        }
+                                    }
+                                }
+                                3 -> {
+                                    val port = snapshot.optInt("local_port", 0)
+                                    val ifaces = remember(mode, port) { UnifyDiscovery.listLocalIpv4Addresses() }
+                                    val primaryIp = ifaces.firstOrNull()?.second
+                                    val endpoint = if (primaryIp != null && port > 0) "$primaryIp:$port" else "Unavailable"
+                                    UnifySurfaceCard {
+                                        Text("My connection details", style = MaterialTheme.typography.titleMedium)
+                                        Spacer(Modifier.height(6.dp))
+                                        Text("Device: $localDeviceName", style = MaterialTheme.typography.bodyMedium)
+                                        Text("Runtime: $initState", style = MaterialTheme.typography.bodyMedium)
+                                        Text("Endpoint: $endpoint", style = MaterialTheme.typography.titleMedium)
+                                        Text("Protocol: v1.0 · Short ID: ${snapshot.optString("local_short_id", "—")}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Spacer(Modifier.height(8.dp))
+                                        ifaces.forEach { (label, ip) ->
+                                            Text("$label: $ip:$port", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        Spacer(Modifier.height(10.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Button(enabled = primaryIp != null && port > 0, onClick = {
+                                                val cm = context.getSystemService(ClipboardManager::class.java)
+                                                cm?.setPrimaryClip(ClipData.newPlainText("Unify endpoint", endpoint))
+                                                notify("Copied $endpoint")
+                                            }) { Text("Copy address") }
+                                            OutlinedButton(onClick = { mode = 1 }) { Text("Show QR") }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        SubRoute.Troubleshooter -> SubPageShell("Connection troubleshooting", { subRoute = SubRoute.None }) {
+                            val port = snapshot.optInt("local_port", 0)
+                            val ifaces = remember(runtimeJson) { UnifyDiscovery.listLocalIpv4Addresses() }
+                            val camOk = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                            val report = buildString {
+                                appendLine("Unify Android Diagnostics")
+                                appendLine("Device: $localDeviceName")
+                                appendLine("Runtime state: $initState")
+                                appendLine("Listener port: $port")
+                                appendLine("Local short ID: ${snapshot.optString("local_short_id", "—")}")
+                                appendLine("Interfaces: ${if (ifaces.isEmpty()) "none" else ifaces.joinToString { "${it.first}=${it.second}" }}")
+                                appendLine("Nearby discovered: ${discoveredPeers.size}")
+                                appendLine("Trusted peers: ${trustedPeers.size} (online: ${trustedPeers.count { it.optBoolean("online") }})")
+                                appendLine("Camera permission: ${if (camOk) "granted" else "not granted"}")
+                                appendLine("Last service error: ${serviceLastError ?: "none"}")
+                                appendLine("Last runtime error: ${snapshot.optString("last_error").ifBlank { "none" }}")
+                                appendLine("Last pairing status: ${pairingStatus ?: "none"}")
+                            }
+                            UnifySurfaceCard {
+                                Text("Live checks", style = MaterialTheme.typography.titleMedium)
+                                Spacer(Modifier.height(6.dp))
+                                Text("Runtime: $initState · Listener port: ${if (port > 0) port else "not bound"}", style = MaterialTheme.typography.bodyMedium)
+                                Text("Interfaces: ${if (ifaces.isEmpty()) "No LAN IPv4 detected" else ifaces.joinToString { "${it.first} (${it.second})" }}", style = MaterialTheme.typography.bodyMedium)
+                                Text("Nearby discovered: ${discoveredPeers.size} · Trusted: ${trustedPeers.size}", style = MaterialTheme.typography.bodyMedium)
+                                Text("Camera permission: ${if (camOk) "Granted" else "Not granted (needed only for QR scan)"}", style = MaterialTheme.typography.bodyMedium)
+                                serviceLastError?.let { Text("Service error: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                                snapshot.optString("last_error").takeIf { it.isNotBlank() }?.let {
+                                    Text("Runtime error: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick = {
+                                        UnifyPeerService.restartDiscovery(context)
+                                        notify("Restarting discovery…")
+                                    }) { Text("Retry discovery") }
+                                    OutlinedButton(onClick = {
+                                        val cm = context.getSystemService(ClipboardManager::class.java)
+                                        cm?.setPrimaryClip(ClipData.newPlainText("Unify diagnostics", report))
+                                        notify("Copied redacted diagnostics")
+                                    }) { Text("Copy report") }
                                 }
                             }
                         }

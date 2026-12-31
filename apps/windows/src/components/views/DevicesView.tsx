@@ -24,12 +24,29 @@ import { QrCodeCard } from "../QrCodeCard";
 import { DeviceIcon, formatBytes, formatRelativeTime } from "../ui/DeviceIcon";
 import { EmptyState, ToggleSwitch } from "../ui/Primitives";
 
+export interface ConnectionDetails {
+  device_name: string;
+  runtime_running: boolean;
+  local_ip: string | null;
+  local_port: number;
+  interfaces: Array<{ name: string; ip: string; kind: string; preferred: boolean }>;
+  local_short_id: string;
+  protocol_version: string;
+  discovered_count: number;
+  trusted_count: number;
+  online_count: number;
+  last_error: string | null;
+}
+
 interface DevicesViewProps {
   runtime: RuntimeSnapshot | null;
   selectedPeerId: string | null;
   onSelectPeer: (peerId: string | null) => void;
   onNavigate: (route: RouteId) => void;
   getQrBootstrap: () => Promise<string | null>;
+  getConnectionDetails: () => Promise<ConnectionDetails | null>;
+  restartListener: () => Promise<number | null>;
+  diagnoseEndpoint: (host: string, port: number) => Promise<{ reachable: boolean; status: string; detail: string; elapsed_ms: number } | null>;
   onRequestPairing: (host: string, port: number) => Promise<void>;
   onSetPermission: (peerId: string, feature: string, enabled: boolean) => Promise<void>;
   onRing: (peerId: string, start: boolean) => Promise<void>;
@@ -58,6 +75,9 @@ export function DevicesView({
   onSelectPeer,
   onNavigate,
   getQrBootstrap,
+  getConnectionDetails,
+  restartListener,
+  diagnoseEndpoint,
   onRequestPairing,
   onSetPermission,
   onRing,
@@ -73,8 +93,19 @@ export function DevicesView({
   const [noteDraft, setNoteDraft] = useState("");
   const [actionStatus, setActionStatus] = useState("");
   const [actionError, setActionError] = useState("");
+  const [pairStatus, setPairStatus] = useState("");
   const [pairError, setPairError] = useState("");
+  const [diagResult, setDiagResult] = useState("");
+  const [conn, setConn] = useState<ConnectionDetails | null>(null);
+  const [showTroubleshooter, setShowTroubleshooter] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  const loadConn = async () => {
+    try {
+      const next = await getConnectionDetails();
+      if (next) setConn(next);
+    } catch { /* ignore */ }
+  };
 
   const trusted = runtime?.trusted_peers ?? [];
   const discovered = runtime?.discovered_peers ?? [];
@@ -82,23 +113,40 @@ export function DevicesView({
 
   const handleManualPair = async () => {
     setPairError("");
+    setPairStatus("");
     const parts = manualAddr.trim().split(":");
     const host = parts[0]?.trim();
-    const port = Number(parts[1] ?? "42420");
+    const port = Number(parts[1] ?? "");
     if (!host || !Number.isInteger(port) || port <= 0 || port > 65535) {
-      setPairError("Enter a valid address such as 192.168.1.42:42420.");
+      setPairError("Enter a valid address and port, e.g. 192.168.0.105:42420 (see My connection details on Android).");
       return;
     }
     setBusy(true);
+    setPairStatus(`Contacting ${host}:${port}…`);
     try {
       await onRequestPairing(host, port);
+      setPairStatus("Pairing request sent! Compare the 6-digit code in Requests.");
       setManualAddr("");
       onSetShowAddModal(false);
     } catch (e) {
+      setPairStatus("");
       setPairError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleDiagnoseManual = async () => {
+    setDiagResult("");
+    const parts = manualAddr.trim().split(":");
+    const host = parts[0]?.trim();
+    const port = Number(parts[1] ?? "");
+    if (!host || !Number.isInteger(port) || port <= 0 || port > 65535) {
+      setDiagResult("Enter IP:port (from Android Add device → Details) to test reachability.");
+      return;
+    }
+    const res = await diagnoseEndpoint(host, port);
+    if (res) setDiagResult(`${res.status} (${res.elapsed_ms} ms): ${res.detail}`);
   };
 
   if (selectedPeer) {
@@ -317,11 +365,48 @@ export function DevicesView({
 
       <section>
         <div className="section-row">
-          <h2 className="section-heading">Nearby unpaired devices</h2>
+          <h2 className="section-heading">Nearby unpaired devices ({discovered.length})</h2>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setPairError("");
+                setPairStatus("Restarting local discovery…");
+                try {
+                  const port = await restartListener();
+                  await loadConn();
+                  setPairStatus(port ? `Discovery restarted on port ${port}.` : "Discovery refreshed.");
+                } catch (e) {
+                  setPairStatus("");
+                  setPairError(e instanceof Error ? e.message : String(e));
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              Retry discovery
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              onClick={() => {
+                const next = !showTroubleshooter;
+                setShowTroubleshooter(next);
+                if (next) void loadConn();
+              }}
+            >
+              Connection troubleshooting
+            </button>
+          </div>
         </div>
+        {pairError && <div className="alert danger" role="alert" style={{ marginBottom: 8 }}>{pairError}</div>}
+        {pairStatus && !pairError && <div className="alert ok" role="status" style={{ marginBottom: 8 }}>{pairStatus}</div>}
         {discovered.length === 0 ? (
           <div className="list-row" style={{ color: "var(--text-secondary)", fontSize: 13 }}>
-            Scanning your local network for Unify devices…
+            Looking for nearby devices… Make sure Unify is open on both devices and they are on the same local Wi-Fi (not a guest/isolated network).
           </div>
         ) : (
           <div className="list-stack">
@@ -330,7 +415,7 @@ export function DevicesView({
                 <div className="row-icon"><DeviceIcon type={d.device_type} size={18} /></div>
                 <div className="row-body">
                   <div className="row-title">{d.display_name}</div>
-                  <div className="row-subtitle">Available nearby</div>
+                  <div className="row-subtitle">{d.host}:{d.port} · Available nearby</div>
                 </div>
                 <button
                   type="button"
@@ -338,18 +423,71 @@ export function DevicesView({
                   disabled={busy}
                   onClick={async () => {
                     setBusy(true);
-                    try { await onRequestPairing(d.host, d.port); }
-                    catch (e) { setPairError(e instanceof Error ? e.message : String(e)); }
-                    finally { setBusy(false); }
+                    setPairError("");
+                    setPairStatus(`Contacting ${d.display_name} at ${d.host}:${d.port}…`);
+                    try {
+                      await onRequestPairing(d.host, d.port);
+                      setPairStatus(`Pairing request sent to ${d.display_name}. Confirm the 6-digit code in Requests.`);
+                    } catch (e) {
+                      setPairStatus("");
+                      setPairError(`Could not pair with ${d.display_name} (${d.host}:${d.port}): ${e instanceof Error ? e.message : String(e)}`);
+                    } finally {
+                      setBusy(false);
+                    }
                   }}
                 >
-                  Pair
+                  {busy ? "Connecting…" : "Pair"}
                 </button>
               </div>
             ))}
           </div>
         )}
       </section>
+
+      {showTroubleshooter && (
+        <section className="card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+            <h2 className="section-heading">My connection details &amp; troubleshooting</h2>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button type="button" className="btn btn-sm" onClick={() => void loadConn()}>Refresh</button>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={() => {
+                  const text = JSON.stringify(conn ?? runtime, null, 2);
+                  void navigator.clipboard.writeText(text).catch(() => {});
+                  setPairStatus("Copied redacted connection diagnostics.");
+                }}
+              >
+                Copy report
+              </button>
+            </div>
+          </div>
+          <div style={{ fontSize: 13, color: "var(--text-secondary)", display: "grid", gap: 4 }}>
+            <div>Runtime: <strong>{conn?.runtime_running ?? runtime?.running ? "Running" : "Starting"}</strong> · Protocol: <strong>v{conn?.protocol_version ?? "1.0"}</strong></div>
+            <div>
+              Primary LAN endpoint:{" "}
+              <strong style={{ fontFamily: "ui-monospace, Consolas, monospace" }}>
+                {conn?.local_ip && conn.local_port ? `${conn.local_ip}:${conn.local_port}` : `Port ${runtime?.local_port ?? "—"}`}
+              </strong>
+            </div>
+            <div>Active LAN interfaces (VPN/virtual excluded): {conn?.interfaces?.length ? conn.interfaces.map(i => `${i.name}: ${i.ip}`).join(", ") : "None detected"}</div>
+            <div>Discovered nearby: {discovered.length} · Trusted: {trusted.length}</div>
+            {conn?.last_error && <div style={{ color: "var(--danger)" }}>Last error: {conn.last_error}</div>}
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <input
+              className="input"
+              style={{ flex: 1, minWidth: 220 }}
+              placeholder="Test endpoint e.g. 192.168.0.105:42420"
+              value={manualAddr}
+              onChange={e => setManualAddr(e.target.value)}
+            />
+            <button type="button" className="btn btn-sm" onClick={() => void handleDiagnoseManual()}>Test TCP</button>
+          </div>
+          {diagResult && <div className="alert">{diagResult}</div>}
+        </section>
+      )}
 
       {/* Add Device Modal */}
       {showAddModal && (

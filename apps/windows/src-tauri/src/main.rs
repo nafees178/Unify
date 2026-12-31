@@ -57,7 +57,7 @@ fn request_pairing(
     let (view, _handle) = state
         .tokio_rt
         .block_on(state.peer_rt.request_pairing(addr))
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| unify_core::PeerRuntime::classify_error(&e))?;
     serde_json::to_value(view).map_err(|e| e.to_string())
 }
 
@@ -144,18 +144,72 @@ fn get_qr_bootstrap(state: State<'_, AppState>) -> Result<String, String> {
 
 #[tauri::command]
 fn list_local_interfaces() -> Vec<String> {
-    let mut addrs = Vec::new();
-    if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
-        if sock.connect("8.8.8.8:80").is_ok() {
-            if let Ok(local) = sock.local_addr() {
-                let ip = local.ip().to_string();
-                if ip != "0.0.0.0" && ip != "127.0.0.1" {
-                    addrs.push(ip);
-                }
-            }
+    unify_discovery::list_local_ipv4_interfaces()
+        .into_iter()
+        .map(|i| format!("{} ({})", i.ip, i.name))
+        .collect()
+}
+
+#[tauri::command]
+fn get_connection_details(state: State<'_, AppState>) -> serde_json::Value {
+    let snap = state.peer_rt.snapshot();
+    let ifaces = unify_discovery::list_local_ipv4_interfaces();
+    let primary_ip = ifaces.first().map(|i| i.ip.clone());
+    serde_json::json!({
+        "device_name": snap.device_name,
+        "runtime_running": snap.running,
+        "local_ip": primary_ip,
+        "local_port": snap.local_port,
+        "interfaces": ifaces,
+        "local_short_id": snap.local_short_id,
+        "protocol_version": "1.0",
+        "discovered_count": snap.discovered_peers.len(),
+        "trusted_count": snap.trusted_peers.len(),
+        "online_count": snap.trusted_peers.iter().filter(|p| p.online).count(),
+        "last_error": snap.last_error,
+    })
+}
+
+#[tauri::command]
+async fn restart_listener(state: State<'_, AppState>) -> Result<u16, String> {
+    state
+        .peer_rt
+        .start("0.0.0.0:0")
+        .await
+        .map_err(|e| unify_core::PeerRuntime::classify_error(&e))
+}
+
+#[tauri::command]
+async fn diagnose_endpoint(host: String, port: u16) -> serde_json::Value {
+    let addr = format!("{}:{port}", host.trim());
+    let started = std::time::Instant::now();
+    match tokio::time::timeout(std::time::Duration::from_secs(4), tokio::net::TcpStream::connect(&addr)).await {
+        Ok(Ok(_stream)) => serde_json::json!({
+            "reachable": true,
+            "status": "reachable",
+            "detail": format!("TCP connection to {addr} succeeded."),
+            "elapsed_ms": started.elapsed().as_millis() as u64,
+        }),
+        Ok(Err(e)) => {
+            let status = if e.kind() == std::io::ErrorKind::ConnectionRefused {
+                "connection_refused"
+            } else {
+                "unreachable"
+            };
+            serde_json::json!({
+                "reachable": false,
+                "status": status,
+                "detail": format!("Could not connect to {addr}: {e}"),
+                "elapsed_ms": started.elapsed().as_millis() as u64,
+            })
         }
+        Err(_) => serde_json::json!({
+            "reachable": false,
+            "status": "timed_out",
+            "detail": format!("Connection to {addr} timed out after 4s. Check same Wi-Fi network, VPN, or Windows Firewall."),
+            "elapsed_ms": started.elapsed().as_millis() as u64,
+        }),
     }
-    addrs
 }
 
 fn default_db_path() -> PathBuf {
@@ -1288,6 +1342,9 @@ fn main() {
             set_clipboard_paused,
             get_qr_bootstrap,
             list_local_interfaces,
+            get_connection_details,
+            restart_listener,
+            diagnose_endpoint,
             list_capabilities,
             save_inbox_note,
             list_inbox_notes,

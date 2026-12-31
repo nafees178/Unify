@@ -689,6 +689,36 @@ export function useUnifyAgent() {
     return invoke<string[]>("list_local_interfaces");
   };
 
+  const getConnectionDetails = async () => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    return invoke<{
+      device_name: string;
+      runtime_running: boolean;
+      local_ip: string | null;
+      local_port: number;
+      interfaces: Array<{ name: string; ip: string; kind: string; preferred: boolean }>;
+      local_short_id: string;
+      protocol_version: string;
+      discovered_count: number;
+      trusted_count: number;
+      online_count: number;
+      last_error: string | null;
+    }>("get_connection_details");
+  };
+
+  const restartListener = async () => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    return invoke<number>("restart_listener");
+  };
+
+  const diagnoseEndpoint = async (host: string, port: number) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    return invoke<{ reachable: boolean; status: string; detail: string; elapsed_ms: number }>("diagnose_endpoint", { host, port });
+  };
+
   const getQrBootstrap = async (): Promise<string | null> => {
     const invoke = getTauriInvoke();
     if (!invoke) return null;
@@ -726,6 +756,9 @@ export function useUnifyAgent() {
     sendMediaToPeer,
     resolveHandoff,
     listLocalInterfaces,
+    getConnectionDetails,
+    restartListener,
+    diagnoseEndpoint,
     getQrBootstrap,
     saveNote,
     listNotes,

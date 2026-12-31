@@ -191,17 +191,23 @@ private fun StatCell(value: String, label: String, modifier: Modifier = Modifier
     }
 }
 
-/** Devices tab list: trusted devices, nearby discoveries, and pairing action. */
+/** Devices tab list: trusted devices, always-visible nearby discoveries with Refresh/Troubleshooter, and Add Device hub. */
 @Composable
 fun RedesignedDevicesListScreen(
     trustedPeers: List<JSONObject>,
     discoveredPeers: List<JSONObject>,
     requestCount: Int,
+    pairingStatus: String? = null,
+    pairingBusy: Boolean = false,
     onQrClick: () -> Unit,
     onRequestsClick: () -> Unit,
     onOpenDevice: (String) -> Unit,
     onPairNearby: (String, Int) -> Unit,
+    onRefreshDiscovery: () -> Unit = {},
+    onOpenTroubleshooter: () -> Unit = {},
 ) {
+    val connectedPeers = trustedPeers.filter { it.optBoolean("online") }
+    val offlinePeers = trustedPeers.filterNot { it.optBoolean("online") }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -222,32 +228,79 @@ fun RedesignedDevicesListScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            UnifySectionHeader("Trusted devices", "+ Pair QR", onQrClick)
-            if (trustedPeers.isEmpty()) {
-                UnifySurfaceCard {
-                    Text("No paired devices yet", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "Scan your PC QR code or tap Pair on a nearby device below.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            } else {
-                trustedPeers.forEach { peer ->
+            pairingStatus?.let { msg ->
+                UnifyStatusBanner(
+                    icon = if (msg.startsWith("Error") || msg.contains("failed", ignoreCase = true) || msg.contains("timed out", ignoreCase = true)) UnifyIcon.Bell else UnifyIcon.Sync,
+                    title = if (pairingBusy) "Connecting…" else "Pairing status",
+                    subtitle = msg,
+                    positive = !msg.startsWith("Error") && !msg.contains("failed", ignoreCase = true) && !msg.contains("timed out", ignoreCase = true),
+                )
+            }
+
+            if (connectedPeers.isNotEmpty()) {
+                UnifySectionHeader("Connected (${connectedPeers.size})", "+ Add device", onQrClick)
+                connectedPeers.forEach { peer ->
                     val peerId = peer.optString("peer_id")
                     UnifyDeviceCard(
                         name = peer.optString("name", "Device"),
                         deviceType = peer.optString("device_type", "phone"),
-                        online = peer.optBoolean("online"),
-                        meta = if (peer.optBoolean("online")) "Connected" else "Offline",
+                        online = true,
+                        meta = "Connected",
                         actions = emptyList(),
                         onOpen = { onOpenDevice(peerId) },
                     )
                 }
             }
 
-            if (discoveredPeers.isNotEmpty()) {
-                UnifySectionHeader("Nearby devices")
+            UnifySectionHeader(
+                if (connectedPeers.isNotEmpty()) "Offline trusted (${offlinePeers.size})" else "Trusted devices (${trustedPeers.size})",
+                if (connectedPeers.isEmpty()) "+ Add device" else null,
+                if (connectedPeers.isEmpty()) onQrClick else null,
+            )
+            if (trustedPeers.isEmpty()) {
+                UnifySurfaceCard {
+                    Text("No paired devices yet", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Tap + Add device to scan a QR code, show your QR, connect by address, or pair a nearby device below.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Button(onClick = onQrClick, modifier = Modifier.fillMaxWidth()) {
+                        Text("Add device")
+                    }
+                }
+            } else {
+                offlinePeers.forEach { peer ->
+                    val peerId = peer.optString("peer_id")
+                    UnifyDeviceCard(
+                        name = peer.optString("name", "Device"),
+                        deviceType = peer.optString("device_type", "phone"),
+                        online = false,
+                        meta = "Offline",
+                        actions = emptyList(),
+                        onOpen = { onOpenDevice(peerId) },
+                    )
+                }
+            }
+
+            UnifySectionHeader("Nearby devices (${discoveredPeers.size})", "Refresh", onRefreshDiscovery)
+            if (discoveredPeers.isEmpty()) {
+                UnifySurfaceCard {
+                    Text("Looking for nearby devices…", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Make sure Unify is open on both devices and they are on the same Wi-Fi (not a guest/isolated network).",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = onRefreshDiscovery) { Text("Retry discovery") }
+                        OutlinedButton(onClick = onOpenTroubleshooter) { Text("Troubleshoot") }
+                    }
+                }
+            } else {
                 discoveredPeers.forEach { peer ->
                     val host = peer.optString("host")
                     val port = peer.optInt("port")
@@ -265,12 +318,19 @@ fun RedesignedDevicesListScreen(
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(peer.optString("display_name", "Nearby device"), style = MaterialTheme.typography.titleMedium)
-                                Text("Ready to pair", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("$host:$port · Ready to pair", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            Button(onClick = { onPairNearby(host, port) }) { Text("Pair") }
+                            Button(enabled = !pairingBusy, onClick = { onPairNearby(host, port) }) {
+                                Text(if (pairingBusy) "…" else "Pair")
+                            }
                         }
                     }
                 }
+            }
+
+            Spacer(Modifier.height(4.dp))
+            OutlinedButton(onClick = onOpenTroubleshooter, modifier = Modifier.fillMaxWidth()) {
+                Text("Connection details & troubleshooting")
             }
             Spacer(Modifier.height(16.dp))
         }

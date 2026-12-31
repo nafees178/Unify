@@ -2,6 +2,14 @@
 
 All 24 original modules remain in scope. See `AI/BUILD_INFO.json` and `AI/SHA256SUMS.txt` for the exact matching distribution commit and SHA-256 checksums.
 
+## P0 Pairing, Discovery & QR Scanner Repair — FIXED (Pending Physical 3-Device LAN Verification)
+
+- **Confirmed Root Causes Found & Fixed:**
+  1. **Windows VPN/virtual IP selection & mDNS port 5353 conflict (`crates/unify-discovery/src/mdns.rs`)**: `detect_local_ipv4()` previously picked VPN/virtual adapters (`vgate0` `172.30.254.56`) via UDP connect heuristic, and `UdpSocket::bind(0.0.0.0:5353)` lacked `SO_REUSEADDR`, falling back to an ephemeral port that never received Android NSD multicasts. Fixed with native Win32 `GetAdaptersAddresses` ranking (excludes VPN/tunnel/link-local/`/32`), `SO_REUSEADDR` shared UDP 5353 bind, `join_multicast_v4` + `IP_MULTICAST_IF` pinned to the real LAN adapter (`Wi-Fi 192.168.0.103` verified live on this PC!), and immediate RFC 6762 query responder replies.
+  2. **Android missing `MulticastLock` & permanent NSD failure (`UnifyDiscovery.kt`)**: Added `WifiManager.MulticastLock`, API 34+ `registerServiceInfoCallback`, self-ID filtering, and `UnifyPeerService.restartDiscovery()`.
+  3. **Android camera permission & silent QR decoding (`QrScannerPanel.kt`, `UnifyRedesignApp.kt`)**: Added automatic runtime `CAMERA` permission prompt + resume-from-Settings re-check, rotation-aware YUV luminance decoding, `HybridBinarizer`/`GlobalHistogramBinarizer`/inverted fallback, viewfinder reticle, live status feedback, torch toggle, haptic confirm, image-picker fallback, and preserved decoded QR for **Retry connection**.
+  4. **Confusing Add Device & silent Windows `Pair` errors (`UnifyRedesignApp.kt`, `DevicesAndDetailScreen.kt`, `DevicesView.tsx`, `QrCodeCard.tsx`)**: Replaced stacked QR view with 4-tab Android **Add device** hub (`Scan QR`, `My QR`, `Address`, `Details`), always-visible **Nearby devices** section with empty state/Refresh/Troubleshooter, fixed Windows `Pair` button silently writing errors into the closed modal, increased Windows QR quiet zone (`margin: 3`) with `host:port` copy, and added `get_connection_details`, `restart_listener`, and `diagnose_endpoint` (bounded TCP check) IPCs + **Connection troubleshooting** on both platforms.
+
 ## P0 Desktop Regression — FIXED & VERIFIED
 
 - **Root Cause Identified**: `App.tsx` polled `check_system_components` every 4 seconds; `system_components.rs` spawned 3× `powershell.exe` (`Get-PnpDevice`), `virtual_display.rs` spawned `powershell.exe` (`Get-CimInstance`), `display_capture.rs` spawned `where.exe` and 2–4× `ffmpeg.exe` synchronously with no caching and no `CREATE_NO_WINDOW`.

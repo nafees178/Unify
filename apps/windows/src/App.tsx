@@ -408,6 +408,9 @@ export function App() {
             onSelectPeer={setSelectedPeerId}
             onNavigate={handleNavigate}
             getQrBootstrap={agent.getQrBootstrap}
+            getConnectionDetails={agent.getConnectionDetails}
+            restartListener={agent.restartListener}
+            diagnoseEndpoint={agent.diagnoseEndpoint}
             onRequestPairing={async (host, port) => {
               const res = await agent.requestPairing(host, port);
               if (res) setShowRequests(true);

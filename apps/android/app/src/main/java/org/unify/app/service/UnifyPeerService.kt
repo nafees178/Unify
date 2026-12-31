@@ -99,6 +99,16 @@ class UnifyPeerService : Service() {
                 }
                 return START_STICKY
             }
+            ACTION_RESTART_DISCOVERY -> {
+                enterForeground("Refreshing nearby devices…")
+                serviceScope.launch {
+                    runCatching { discovery.restartDiscovery() }
+                        .onFailure { _lastError.value = "Discovery restart failed: ${it.message}" }
+                    refreshSnapshot()
+                    updateNotification("Available — discoverable")
+                }
+                return START_STICKY
+            }
             ACTION_RESUME, ACTION_START, null -> {
                 enterForeground("Starting peer runtime…")
                 startPeerEngine()
@@ -585,6 +595,20 @@ class UnifyPeerService : Service() {
         const val ACTION_PAUSE = "org.unify.app.action.PAUSE_PEER"
         const val ACTION_RESUME = "org.unify.app.action.RESUME_PEER"
         const val ACTION_STOP = "org.unify.app.action.STOP_PEER"
+        const val ACTION_RESTART_DISCOVERY = "org.unify.app.action.RESTART_DISCOVERY"
+
+        fun restartDiscovery(context: Context) {
+            try {
+                val intent = Intent(context, UnifyPeerService::class.java).setAction(ACTION_RESTART_DISCOVERY)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (e: Throwable) {
+                Log.w(TAG, "restartDiscovery failed", e)
+            }
+        }
 
         private val _runtimeStateJson = MutableStateFlow("{}")
         val runtimeStateJson: StateFlow<String> = _runtimeStateJson.asStateFlow()

@@ -4,8 +4,9 @@ use unify_types::UnifyError;
 
 pub mod mdns;
 pub use mdns::{
-    build_announcement_packet, build_query_packet, detect_local_ipv4, parse_announcement_packet,
-    spawn_mdns_loop, MdnsPeer, MDNS_ADDR, MDNS_PORT,
+    build_announcement_packet, build_query_packet, detect_local_ipv4, is_unify_query_packet,
+    list_local_ipv4_interfaces, parse_announcement_packet, spawn_mdns_loop, LocalInterface,
+    MdnsPeer, MDNS_ADDR, MDNS_PORT,
 };
 
 /// DNS-SD service type advertised over LAN (§5.1).

@@ -8,11 +8,38 @@ Use matching artifacts from the same `AI/BUILD_INFO.json` revision:
 
 ---
 
-## 1. Pairing, Discovery & Reconnection
-- **Devices:** Windows PC + Android phone + Android tablet (same Wi-Fi).
-- **Status:** Implemented (`p2p_ecosystem` 2/2 automated tests passed; physical 3-device LAN acceptance pending).
-- **Screen / Button:** Windows `Overview` → **Add device** (QR); Android `Home` → scan/pick QR or **Pair**. Confirm matching 6-digit SAS on both sides (Windows: top-right **Bell** button).
-- **Expected:** Both devices become trusted, reconnect across restart with no duplicates, and Phone ↔ Tablet remain connected with Windows closed.
+## 1. Initial Setup, Discovery, Pairing and Connection Verification
+- **Devices:** Windows PC + Android phone + Android tablet (all on the same Wi-Fi network — not Guest/AP-isolated Wi-Fi).
+- **Important network check:** On Windows, keep Windows Firewall enabled and allow **Unify** on Private/Local networks when prompted. Note that extracting a portable ZIP to a brand-new folder changes the executable path and may trigger a new firewall prompt.
+- **Method A — Automatic Nearby Discovery (recommended):**
+  1. Open Unify on Windows PC, Android phone, and Android tablet.
+  2. Open **Devices** on either Windows or Android. You should see **Nearby devices** (always visible; shows *"Looking for nearby devices…"* while scanning).
+  3. If a device does not appear within 5–10 seconds, tap **Refresh / Retry discovery**.
+  4. Tap **Pair** next to the target device. You will immediately see *"Contacting \<ip\>:\<port\>…"* (or a specific error banner if unreachable).
+  5. On the receiving device, open **Requests** (Windows top-right **Bell**) or **Activity** (Android).
+  6. Compare the **6-digit verification code** on both devices and tap **Accept / Confirm** on both.
+  7. Both devices move into **Connected** and automatically reconnect after restarts.
+- **Method B — QR Code Pairing:**
+  1. On Windows: **Devices** → **Add device** (displays high-contrast QR with `margin: 3` and exact `IP:port` underneath).
+  2. On Android: **Devices** → **+ Add device** → **Scan QR** tab.
+  3. Android automatically requests **Camera permission** when opening Scan QR. If denied, tap **Try again** or **Open Settings** (or tap **Choose QR image** as a camera-free fallback). Returning from OS Settings automatically resumes the camera.
+  4. Point the camera at the QR inside the square viewfinder. You will see live status feedback (*"Looking for QR code…"* → *"QR code detected — verifying & connecting…"*).
+  5. If decoding succeeds but networking fails, the decoded QR is preserved — tap **Retry connection** without rescanning!
+  6. Compare and confirm the 6-digit code on both devices (Windows **Bell** / Android **Activity**).
+- **Method C — Manual Connection by Address (fallback):**
+  1. On Android: **Devices** → **+ Add device** → **Details** tab → tap **Copy address** (shows real LAN `IP:port`, e.g. `192.168.0.105:45123`).
+  2. On Windows: **Devices** → **Add device** → enter `IP:port` → **Connect**. (Reverse direction: Android **Add device** → **Address** tab, using the endpoint shown below the Windows QR code or under **Connection troubleshooting**.)
+  3. Confirm the 6-digit code on both devices.
+- **Basic Post-Pairing Check (mandatory before testing advanced features):**
+  - Send a test note from PC → phone and phone → PC (**Devices** → select device → note).
+  - Send a small file both ways and verify SHA-256 completion.
+  - Close and reopen both apps and confirm automatic reconnection without re-pairing.
+  - Pair phone ↔ tablet directly with Windows Unify closed.
+- **If pairing fails — export diagnostics in 1 tap:**
+  - **Windows:** **Devices** → **Connection troubleshooting** → **Test TCP** (enter peer `IP:port`) and **Copy report**.
+  - **Android:** **Devices** → **Connection details & troubleshooting** (or **Settings** → **Connectivity**) → **Copy report**.
+  - Reports exclude private keys, tokens, and personal data.
+- **Verification status:** Core discovery/adapter/mDNS tests (`unify-discovery` **5/5** live on this PC: excluded `vgate0` VPN, selected `Wi-Fi 192.168.0.103`, bound `0.0.0.0:5353` via `SO_REUSEADDR`), `unify-desktop` **8/8**, `p2p_ecosystem` **2/2**, and Android `:app:compileDebugKotlin` **passed**. Physical 3-device LAN acceptance remains pending your test.
 
 ## 2. Extended Windows Display (Windows → Tablet / Phone)
 - **Component required:** `VirtualDrivers/Virtual-Display-Driver 26.12.3` (MIT, SignPath-signed UMDF2 IddCx, SHA-256 `9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066`). **Installed and verified on this Windows 11 PC** with Secure Boot ON and HVCI ON.

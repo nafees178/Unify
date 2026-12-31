@@ -19,14 +19,331 @@ pub struct MdnsPeer {
     pub port: u16,
 }
 
-/// Detect the primary non-loopback local IPv4 address used for LAN routing.
-pub fn detect_local_ipv4() -> Option<Ipv4Addr> {
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LocalInterface {
+    pub name: String,
+    pub ip: String,
+    pub kind: String,
+    pub preferred: bool,
+}
+
+fn is_virtual_or_vpn_name(name: &str) -> bool {
+    let l = name.to_ascii_lowercase();
+    [
+        "vgate",
+        "vpn",
+        "wireguard",
+        "openvpn",
+        "zerotier",
+        "tailscale",
+        "hamachi",
+        "wsl",
+        "hyper-v",
+        "vethernet",
+        "virtualbox",
+        "vmware",
+        "vbox",
+        "bluetooth",
+        "teredo",
+        "isatap",
+        "tap-",
+        "tun",
+        "nordlynx",
+        "mullvad",
+        "proton",
+        "cloudflare",
+        "warp",
+        "loopback",
+    ]
+    .iter()
+    .any(|kw| l.contains(kw))
+}
+
+fn is_usable_lan_ipv4(ip: Ipv4Addr) -> bool {
+    !ip.is_loopback() && !ip.is_unspecified() && !ip.is_link_local() && !ip.is_multicast() && !ip.is_broadcast()
+}
+
+fn score_interface(name: &str, description: &str, if_type: u32, ip: Ipv4Addr, prefix_len: u8) -> Option<(i32, String)> {
+    if !is_usable_lan_ipv4(ip) {
+        return None;
+    }
+    // Reject point-to-point /32 VPN addresses and loopback/tunnel adapter types.
+    if prefix_len >= 31 || if_type == 24 || if_type == 131 || if_type == 53 {
+        return None;
+    }
+    let combined = format!("{name} {description}");
+    if is_virtual_or_vpn_name(&combined) {
+        return None;
+    }
+    let mut score = 0;
+    let kind = if if_type == 71 {
+        score += 50;
+        "wifi"
+    } else if if_type == 6 {
+        score += 45;
+        "ethernet"
+    } else {
+        score += 10;
+        "lan"
+    };
+    let oct = ip.octets();
+    if oct[0] == 192 && oct[1] == 168 {
+        score += 40;
+    } else if oct[0] == 10 {
+        score += 30;
+    } else if oct[0] == 172 && (16..=31).contains(&oct[1]) {
+        score += 20;
+    }
+    Some((score, kind.to_string()))
+}
+
+/// Enumerate active real LAN IPv4 interfaces, ordered best-first (Wi-Fi/Ethernet RFC1918 before others).
+/// Excludes loopback, link-local (169.254.x.x), /32 point-to-point VPNs, and virtual adapters (e.g. vgate0/WSL/Hyper-V).
+pub fn list_local_ipv4_interfaces() -> Vec<LocalInterface> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut ranked = win_enum_interfaces();
+        if !ranked.is_empty() {
+            ranked.sort_by(|a, b| b.0.cmp(&a.0));
+            return ranked
+                .into_iter()
+                .enumerate()
+                .map(|(i, (_score, name, ip, kind))| LocalInterface {
+                    name,
+                    ip: ip.to_string(),
+                    kind,
+                    preferred: i == 0,
+                })
+                .collect();
+        }
+    }
+    // Fallback for non-Windows or when adapter enumeration returns nothing
+    if let Some(ip) = fallback_udp_ipv4() {
+        return vec![LocalInterface {
+            name: "Primary".into(),
+            ip: ip.to_string(),
+            kind: "lan".into(),
+            preferred: true,
+        }];
+    }
+    Vec::new()
+}
+
+fn fallback_udp_ipv4() -> Option<Ipv4Addr> {
     let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
     let _ = sock.connect("8.8.8.8:80");
     match sock.local_addr().ok()?.ip() {
-        std::net::IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_unspecified() => Some(ip),
+        std::net::IpAddr::V4(ip) if is_usable_lan_ipv4(ip) => Some(ip),
         _ => None,
     }
+}
+
+/// Detect the primary real LAN IPv4 address (prefers Wi-Fi / Ethernet RFC1918 over VPN/virtual adapters).
+pub fn detect_local_ipv4() -> Option<Ipv4Addr> {
+    list_local_ipv4_interfaces()
+        .into_iter()
+        .find_map(|iface| iface.ip.parse::<Ipv4Addr>().ok())
+}
+
+#[cfg(target_os = "windows")]
+fn win_enum_interfaces() -> Vec<(i32, String, Ipv4Addr, String)> {
+    use std::ffi::c_void;
+    const AF_INET: u32 = 2;
+    const GAA_FLAG_SKIP_ANYCAST: u32 = 0x0002;
+    const GAA_FLAG_SKIP_MULTICAST: u32 = 0x0004;
+    const GAA_FLAG_SKIP_DNS_SERVER: u32 = 0x0008;
+    const IF_OPER_STATUS_UP: i32 = 1;
+    const ERROR_BUFFER_OVERFLOW: u32 = 111;
+
+    #[repr(C)]
+    struct SocketAddress {
+        lp_sockaddr: *const u8,
+        i_sockaddr_length: i32,
+    }
+    #[repr(C)]
+    struct IpAdapterUnicastAddressLh {
+        length: u32,
+        flags: u32,
+        next: *const IpAdapterUnicastAddressLh,
+        address: SocketAddress,
+        prefix_origin: i32,
+        suffix_origin: i32,
+        dad_state: i32,
+        valid_lifetime: u32,
+        preferred_lifetime: u32,
+        lease_lifetime: u32,
+        on_link_prefix_length: u8,
+    }
+    #[repr(C)]
+    struct IpAdapterAddressesLh {
+        length: u32,
+        if_index: u32,
+        next: *const IpAdapterAddressesLh,
+        adapter_name: *const u8,
+        first_unicast_address: *const IpAdapterUnicastAddressLh,
+        first_anycast_address: *const c_void,
+        first_multicast_address: *const c_void,
+        first_dns_server_address: *const c_void,
+        dns_suffix: *const u16,
+        description: *const u16,
+        friendly_name: *const u16,
+        physical_address: [u8; 8],
+        physical_address_length: u32,
+        flags: u32,
+        mtu: u32,
+        if_type: u32,
+        oper_status: i32,
+    }
+
+    #[link(name = "iphlpapi")]
+    unsafe extern "system" {
+        fn GetAdaptersAddresses(
+            family: u32,
+            flags: u32,
+            reserved: *mut c_void,
+            adapter_addresses: *mut u8,
+            size_pointer: *mut u32,
+        ) -> u32;
+    }
+
+    unsafe fn wide_to_string(ptr: *const u16) -> String {
+        if ptr.is_null() {
+            return String::new();
+        }
+        let mut len = 0usize;
+        while len < 256 && unsafe { *ptr.add(len) } != 0 {
+            len += 1;
+        }
+        String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(ptr, len) })
+    }
+
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    let mut buf_len: u32 = 16384;
+    let mut buf = vec![0u8; buf_len as usize];
+    let mut rc = unsafe { GetAdaptersAddresses(AF_INET, flags, std::ptr::null_mut(), buf.as_mut_ptr(), &mut buf_len) };
+    if rc == ERROR_BUFFER_OVERFLOW {
+        buf.resize(buf_len as usize, 0);
+        rc = unsafe { GetAdaptersAddresses(AF_INET, flags, std::ptr::null_mut(), buf.as_mut_ptr(), &mut buf_len) };
+    }
+    if rc != 0 {
+        return Vec::new();
+    }
+
+    let mut results = Vec::new();
+    let mut curr = buf.as_ptr() as *const IpAdapterAddressesLh;
+    while !curr.is_null() {
+        let adapter = unsafe { &*curr };
+        if adapter.oper_status == IF_OPER_STATUS_UP {
+            let friendly = unsafe { wide_to_string(adapter.friendly_name) };
+            let desc = unsafe { wide_to_string(adapter.description) };
+            let mut uni = adapter.first_unicast_address;
+            while !uni.is_null() {
+                let u = unsafe { &*uni };
+                // DadState: 4 = IpDadStatePreferred (skip Tentative 1 / Deprecated 3)
+                if u.dad_state == 4 && !u.address.lp_sockaddr.is_null() && u.address.i_sockaddr_length >= 8 {
+                    let family = unsafe {
+                        u16::from_ne_bytes([*u.address.lp_sockaddr, *u.address.lp_sockaddr.add(1)])
+                    };
+                    if family == 2 {
+                        let ip = unsafe {
+                            Ipv4Addr::new(
+                                *u.address.lp_sockaddr.add(4),
+                                *u.address.lp_sockaddr.add(5),
+                                *u.address.lp_sockaddr.add(6),
+                                *u.address.lp_sockaddr.add(7),
+                            )
+                        };
+                        if let Some((score, kind)) =
+                            score_interface(&friendly, &desc, adapter.if_type, ip, u.on_link_prefix_length)
+                        {
+                            results.push((score, friendly.clone(), ip, kind));
+                        }
+                    }
+                }
+                uni = u.next;
+            }
+        }
+        curr = adapter.next;
+    }
+    results
+}
+
+#[cfg(target_os = "windows")]
+fn bind_mdns_socket(local_ip: Ipv4Addr) -> Option<UdpSocket> {
+    use std::os::windows::io::FromRawSocket;
+    const AF_INET: i32 = 2;
+    const SOCK_DGRAM: i32 = 2;
+    const IPPROTO_UDP: i32 = 17;
+    const IPPROTO_IP: i32 = 0;
+    const SOL_SOCKET: i32 = 0xFFFF;
+    const SO_REUSEADDR: i32 = 0x0004;
+    const IP_MULTICAST_IF: i32 = 9;
+    const FIONBIO: i32 = -2147195266i32; // 0x8004667E
+    const INVALID_SOCKET: usize = !0usize;
+
+    #[repr(C)]
+    struct SockAddrIn {
+        sin_family: u16,
+        sin_port: u16,
+        sin_addr: [u8; 4],
+        sin_zero: [u8; 8],
+    }
+
+    #[link(name = "ws2_32")]
+    unsafe extern "system" {
+        fn socket(af: i32, kind: i32, proto: i32) -> usize;
+        fn setsockopt(s: usize, level: i32, optname: i32, optval: *const u8, optlen: i32) -> i32;
+        fn bind(s: usize, name: *const SockAddrIn, namelen: i32) -> i32;
+        fn ioctlsocket(s: usize, cmd: i32, argp: *mut u32) -> i32;
+        fn closesocket(s: usize) -> i32;
+    }
+
+    // Ensure Winsock is initialized via a temporary std socket.
+    let _init = std::net::UdpSocket::bind("127.0.0.1:0").ok()?;
+    drop(_init);
+
+    let raw = unsafe { socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP) };
+    if raw == INVALID_SOCKET {
+        return None;
+    }
+    let reuse: i32 = 1;
+    unsafe {
+        setsockopt(raw, SOL_SOCKET, SO_REUSEADDR, &reuse as *const i32 as *const u8, 4);
+    }
+    let addr = SockAddrIn {
+        sin_family: AF_INET as u16,
+        sin_port: MDNS_PORT.to_be(),
+        sin_addr: [0, 0, 0, 0],
+        sin_zero: [0; 8],
+    };
+    let bound = unsafe { bind(raw, &addr, std::mem::size_of::<SockAddrIn>() as i32) };
+    if bound != 0 {
+        // Fallback to ephemeral port if policy blocks shared 5353 bind
+        let eph = SockAddrIn { sin_port: 0, ..addr };
+        if unsafe { bind(raw, &eph, std::mem::size_of::<SockAddrIn>() as i32) } != 0 {
+            unsafe { closesocket(raw) };
+            return None;
+        }
+    }
+    let if_octets = local_ip.octets();
+    unsafe {
+        setsockopt(raw, IPPROTO_IP, IP_MULTICAST_IF, if_octets.as_ptr(), 4);
+        let mut nonblocking: u32 = 1;
+        ioctlsocket(raw, FIONBIO, &mut nonblocking);
+    }
+    let std_sock = unsafe { std::net::UdpSocket::from_raw_socket(raw as u64) };
+    let _ = std_sock.join_multicast_v4(&MDNS_ADDR, &local_ip);
+    UdpSocket::from_std(std_sock).ok()
+}
+
+#[cfg(not(target_os = "windows"))]
+async fn bind_mdns_socket_async(local_ip: Ipv4Addr) -> Option<UdpSocket> {
+    let sock = match UdpSocket::bind(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, MDNS_PORT))).await {
+        Ok(s) => s,
+        Err(_) => UdpSocket::bind("0.0.0.0:0").await.ok()?,
+    };
+    let _ = sock.join_multicast_v4(MDNS_ADDR, local_ip);
+    Some(sock)
 }
 
 fn push_dns_name(buf: &mut Vec<u8>, name: &str) {
@@ -98,6 +415,33 @@ pub fn build_query_packet() -> Vec<u8> {
     buf.extend_from_slice(&12u16.to_be_bytes()); // QTYPE = PTR
     buf.extend_from_slice(&1u16.to_be_bytes());  // QCLASS = IN
     buf
+}
+
+/// Return true if `pkt` is an mDNS query asking for `_unify._tcp.local.`.
+pub fn is_unify_query_packet(pkt: &[u8]) -> bool {
+    if pkt.len() < 12 {
+        return false;
+    }
+    let flags = u16::from_be_bytes([pkt[2], pkt[3]]);
+    if (flags & 0x8000) != 0 {
+        return false; // response, not query
+    }
+    let qdcount = u16::from_be_bytes([pkt[4], pkt[5]]) as usize;
+    let mut off = 12;
+    for _ in 0..qdcount {
+        let Some((name, next)) = read_dns_name(pkt, off) else {
+            return false;
+        };
+        if next + 4 > pkt.len() {
+            return false;
+        }
+        let qtype = u16::from_be_bytes([pkt[next], pkt[next + 1]]);
+        if name.eq_ignore_ascii_case(SERVICE_PTR) && (qtype == 12 || qtype == 255) {
+            return true;
+        }
+        off = next + 4;
+    }
+    false
 }
 
 /// Build an RFC 6762/6763 mDNS announcement packet (PTR + SRV + TXT + A).
@@ -263,7 +607,7 @@ pub fn parse_announcement_packet(pkt: &[u8]) -> Option<MdnsPeer> {
         .as_ref()
         .and_then(|h| a_records.get(h).copied())
         .or_else(|| a_records.values().next().copied())?;
-    if host_ip.is_unspecified() || host_ip.is_loopback() || peer_port == 0 {
+    if !is_usable_lan_ipv4(host_ip) || peer_port == 0 {
         return None;
     }
     Some(MdnsPeer {
@@ -276,8 +620,8 @@ pub fn parse_announcement_packet(pkt: &[u8]) -> Option<MdnsPeer> {
     })
 }
 
-/// Start a pure-Rust background mDNS advertiser + browser for `_unify._tcp.local.`.
-/// Calls `on_peer` whenever a remote Unify peer is discovered on the LAN.
+/// Start a pure-Rust background mDNS advertiser + responder + browser for `_unify._tcp.local.`.
+/// Binds UDP 5353 with `SO_REUSEADDR` and pins multicast to the highest-priority real LAN adapter.
 pub fn spawn_mdns_loop(
     instance_label: String,
     display_name: String,
@@ -292,15 +636,16 @@ pub fn spawn_mdns_loop(
             Some(ip) => ip,
             None => return,
         };
-        let sock = match UdpSocket::bind(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, MDNS_PORT))).await {
-            Ok(s) => s,
-            // Fallback ephemeral port if 5353 is already exclusively bound on the OS
-            Err(_) => match UdpSocket::bind("0.0.0.0:0").await {
-                Ok(s) => s,
-                Err(_) => return,
-            },
+        #[cfg(target_os = "windows")]
+        let sock = match bind_mdns_socket(local_ip) {
+            Some(s) => s,
+            None => return,
         };
-        let _ = sock.join_multicast_v4(MDNS_ADDR, Ipv4Addr::UNSPECIFIED);
+        #[cfg(not(target_os = "windows"))]
+        let sock = match bind_mdns_socket_async(local_ip).await {
+            Some(s) => s,
+            None => return,
+        };
         let target = SocketAddr::V4(SocketAddrV4::new(MDNS_ADDR, MDNS_PORT));
         let self_instance_prefix = format!(
             "{}.",
@@ -313,7 +658,7 @@ pub fn spawn_mdns_loop(
         );
         let seen = Arc::new(Mutex::new(HashMap::<String, u64>::new()));
         let mut buf = vec![0u8; 2048];
-        let mut interval = tokio::time::interval(Duration::from_secs(6));
+        let mut interval = tokio::time::interval(Duration::from_secs(4));
         let query_pkt = build_query_packet();
         let announce_pkt = build_announcement_packet(
             &instance_label,
@@ -341,7 +686,15 @@ pub fn spawn_mdns_loop(
                     let _ = sock.send_to(&query_pkt, target).await;
                 }
                 res = sock.recv_from(&mut buf) => {
-                    if let Ok((n, _src)) = res {
+                    if let Ok((n, src)) = res {
+                        if is_unify_query_packet(&buf[..n]) {
+                            // Respond promptly to both multicast and direct requester (helps Android NSD resolve fast).
+                            let _ = sock.send_to(&announce_pkt, target).await;
+                            if src.ip() != std::net::IpAddr::V4(local_ip) {
+                                let _ = sock.send_to(&announce_pkt, src).await;
+                            }
+                            continue;
+                        }
                         if let Some(peer) = parse_announcement_packet(&buf[..n]) {
                             let inst_lower = peer.instance_name.to_ascii_lowercase();
                             if inst_lower.starts_with(&self_instance_prefix) && peer.host == local_ip {
@@ -394,5 +747,39 @@ mod tests {
 
         let q = build_query_packet();
         assert!(parse_announcement_packet(&q).is_none());
+        assert!(is_unify_query_packet(&q));
+        assert!(!is_unify_query_packet(&pkt));
+    }
+
+    #[test]
+    fn filters_vpn_and_virtual_adapters_prefers_wifi_rfc1918() {
+        assert!(score_interface("vgate0", "WireGuard Tunnel", 53, Ipv4Addr::new(172, 30, 254, 56), 32).is_none());
+        assert!(score_interface("OpenVPN Connect", "TAP", 6, Ipv4Addr::new(10, 8, 0, 2), 24).is_none());
+        assert!(score_interface("Ethernet", "Realtek", 6, Ipv4Addr::new(169, 254, 1, 2), 16).is_none());
+        let (wifi_score, wifi_kind) =
+            score_interface("Wi-Fi", "Intel Wi-Fi 6", 71, Ipv4Addr::new(192, 168, 0, 103), 24).unwrap();
+        let (eth_score, _) =
+            score_interface("Ethernet", "Realtek PCIe", 6, Ipv4Addr::new(192, 168, 1, 50), 24).unwrap();
+        assert_eq!(wifi_kind, "wifi");
+        assert!(wifi_score >= eth_score);
+    }
+
+    #[test]
+    fn live_adapter_enum_and_mdns_bind_smoke() {
+        let ifaces = list_local_ipv4_interfaces();
+        eprintln!("Detected LAN interfaces: {ifaces:?}");
+        for i in &ifaces {
+            assert!(!i.name.to_ascii_lowercase().contains("vgate"), "VPN adapter leaked: {i:?}");
+            assert!(!i.ip.starts_with("127."), "loopback leaked: {i:?}");
+            assert!(!i.ip.starts_with("169.254."), "link-local leaked: {i:?}");
+        }
+        #[cfg(target_os = "windows")]
+        if let Some(ip) = detect_local_ipv4() {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            rt.block_on(async move {
+                let sock = bind_mdns_socket(ip).expect("SO_REUSEADDR mDNS socket should bind");
+                eprintln!("mDNS socket bound on: {:?}", sock.local_addr());
+            });
+        }
     }
 }

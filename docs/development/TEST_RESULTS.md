@@ -9,6 +9,7 @@
   - Samples: `t=4s` `34.8 MB / 0.14s / 444 handles` → `t=29s` `34.8 MB / 0.23s / 443 handles`.
   - Orphaned children after exit: **0**.
 - **Latest unit & integration tests:**
+  - `unify-discovery`: **5/5 passed** (includes `live_adapter_enum_and_mdns_bind_smoke`: verified live on this PC that `vgate0` VPN is excluded, `Wi-Fi 192.168.0.103` is selected, and `SO_REUSEADDR` binds `0.0.0.0:5353`).
   - `unify-desktop`: **8/8 passed** (includes `stylus_pressure_curve_shapes_mid_values` and `automation_persistence_round_trips_and_dry_run_logs`).
   - `unify-core --test p2p_ecosystem`: **2/2 passed** (`three_peer_symmetric_ecosystem_phone_tablet_without_pc`, `persistent_peer_reconnects_after_restart_and_endpoint_change`).
 - **Android Emulator Verification (`032d856` — `AI/Unify-Android.apk`):**
