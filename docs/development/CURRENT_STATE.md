@@ -1,6 +1,14 @@
 # Unify — Current State
 
-All 24 original modules remain in scope. See `AI/BUILD_INFO.json` and `AI/SHA256SUMS.txt` for the exact matching distribution commit (`c30cfbc`) and SHA-256 checksums, and [ADR-0007](../adr/ADR-0007-oss-integration-matrix.md) for the concrete 24-module open-source integration matrix.
+All 24 original modules remain in scope. See `AI/BUILD_INFO.json` and `AI/SHA256SUMS.txt` for the exact matching distribution commit (`e7386e8`) and SHA-256 checksums, [ADR-0007](../adr/ADR-0007-oss-integration-matrix.md) for the 24-module integration matrix, and [ADR-0008](../adr/ADR-0008-extended-display-repair-and-str0m-eval.md) for the P0 extended-display repair, upstream provenance correction (`SecondScrn` MIT `b696529`, `android-virtual-display` MIT `b8372a4`), and live `str0m` WebRTC impairment benchmark.
+
+## P0 Extended Display Architectural Repair (`96e366c` / `e7386e8`)
+
+- Fixed **clock-skew rejection** (`±5 min` tolerance + receiver-local expiry normalization) that caused `ERROR_CODE_INVALID_ARGUMENT` on Android-initiated Extend Display requests.
+- Fixed **error classification & diagnostic loss** across all 17 `v1::ErrorCode` variants in `peer_runtime.rs`.
+- Replaced premature monitor activation with a **coordinated state machine**: sends offer first, waits for authenticated `display_ready:<id>` from the owning viewer (`UnifyDisplayViewerActivity` after `MediaCodec.start()`), then activates virtual monitor & capture.
+- Adapted `SecondScrn` MIT **`bitstream.rs`** (`b696529`) for SPS/PPS hygiene on every IDR frame, eliminated silent capture/EOF/stderr failures in `display_capture.rs`, and added live phase/stats + **Copy session diagnostics** in `DisplayLayoutView.tsx`.
+- Retracted earlier `str0m` rejection after running `SecondScrn`'s live `str0m` impairment tests (**6/6 PASS**, `17.77 ms` RTT, `0` sender drops under random/burst loss); next architectural step is integrating `str0m` DTLS-SRTP/UDP video plane + zero-copy `WGC → MF` encoder.
 
 ## Direct Open-Source Integrations (`8551082` / `c30cfbc`)
 

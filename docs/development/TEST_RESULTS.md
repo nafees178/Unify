@@ -1,6 +1,23 @@
 # Test and Build Evidence
 
-## Verified Matching Distribution, OSS Integrations & Multi-Case Benchmarks (`c30cfbc` — Latest)
+## Verified P0 Extended Display Repair & `str0m` WebRTC Evaluation (`e7386e8` / `96e366c` — Latest)
+- **Distribution:** `tools/build/build-distribution.ps1 -AndroidSdk D:\AndroidStudio -JavaHome C:\Users\Nafees\.jdks\jbr-17.0.14` → **PASS** (`e7386e84988ea3d42ff044ebc8d9c049dcebeff6`, 2m07s).
+  - `AI/unify-windows-x64-portable.zip`: SHA-256 `1e55cf71ed477eb3919757672dcc08208d2027bd1042032f93061379b195cf3f` (`unify-desktop.exe`: `17,705,472` bytes).
+  - `AI/Unify-Android.apk`: SHA-256 `7dfed1689e22c358503d0a4413af49edc2b69a751241e4203308afe2b37a9b6b` (freshly rebuilt `arm64-v8a` & `x86_64` `libunify_ffi.so` with `nativeMediaSessionState`/`nativeMediaSessionError`).
+- **Automated Tests (`96e366c`):**
+  - `cargo test -p unify-core --lib`: **3/3 passed** (includes **`valid_request_tolerates_normal_clock_skew_and_blocks_replays`**: `+2 min` and `-2 min` sender clock skew pass; `+10 min` and `-10 min` rejected).
+  - `cargo test -p unify-core --test p2p_ecosystem`: **6/6 passed** (includes **`extended_display_viewer_ready_ack_error_propagation_and_pre_first_frame_failure`**: non-owner spoof rejected with `NotFound`, owning phone signals `display_ready:<id>` without `"input"` grant, pre-first-frame error visible, invalid profile returns `InvalidArgument` NOT `TransientIo`).
+  - `cargo test --manifest-path apps/windows/src-tauri/Cargo.toml --bin unify-desktop`: **9/9 passed** (includes **`bitstream::tests::strips_aud_and_attaches_missing_sps_pps`** adapted from `SecondScrn` MIT).
+- **Comparative `str0m` WebRTC Benchmark (`niposch/SecondScrn` MIT rev `b696529`, live on this Windows 11 PC):**
+  - `secondscrn-transport --test loopback`: **3/3 passed** (`19.91s`).
+  - `secondscrn-transport --test impairment`: **6/6 passed** (`20.33s`) — baseline: **`299` frames, `0` sender queue drops, `17.77 ms` RTT, `0.0%` loss**; random loss repaired by NACK/RTX (`0` drops); burst loss: **`267` frames, `19` NACKs, `3` PLIs, `7` keyframes, `2.17%` loss, `0` drops**; outage detected (`15.60s`) & resumed.
+- **Extracted Windows Verification (`e7386e8` outside repo):**
+  - `smoke-windows-desktop.ps1`: **PASS** (PID `29712`, no dev server, DB `393,216` B, identity `2,020` B).
+  - `smoke-windows-stability.ps1 -DurationSeconds 15`: `40.6–41.6 MB` RAM, `0.27–0.56s` CPU, `531–539` handles, `NotResponding=0`, `ForbiddenChildren=0`, `FfmpegProbes=1` (single cached cold-launch probe), `TOAST_AUMID_SHORTCUT_EXISTS=True`; isolated orphan re-check confirmed `msedgewebview2.exe` is the sole child and exits completely within 2s (`ORPHANS AFTER EXIT (2s)` empty; zero `unify-desktop.exe` / `ffmpeg.exe` orphans).
+- **Android Emulator Verification (`Medium_Phone_API_37.0` / `emulator-5554` on `e7386e8`):**
+  - Clean `install -r` + `force-stop` + `am start -W`: **PASS** (`LaunchState: COLD`, `TotalTime: 7332 ms`, `UNIFY_PID=6037` alive after `6s`, `logcat -b crash -d` empty / **0 crashes**).
+
+## Verified Matching Distribution, OSS Integrations & Multi-Case Benchmarks (`c30cfbc`)
 - **Distribution:** `tools/build/build-distribution.ps1 -AndroidSdk D:\AndroidStudio -JavaHome C:\Users\Nafees\.jdks\jbr-17.0.14` → **PASS** (`c30cfbc1bf4fdc12e5f9065f8fa617a9440be335`, 2m47s).
   - `AI/unify-windows-x64-portable.zip`: SHA-256 `548d0d357873fd042cc3963f5ceaf4f56c9590c158b27a4ae8cb2210a71e56dd` (`unify-desktop.exe`: `17,624,576` bytes).
   - `AI/Unify-Android.apk`: SHA-256 `cf2d90b0b957085c1be7be7d6b45e9e89fa6b6b4d2025a636631fba32aae9b68` (includes freshly rebuilt `arm64-v8a` & `x86_64` `libunify_ffi.so` with `notify` 9.0.1 / `notify-debouncer-mini` 0.8.0!).

@@ -1,6 +1,20 @@
 # Unify — Session Handoff
 
-## Latest checkpoint (`c30cfbc` / `8551082` — Direct OSS Integrations & Matching Packages Verified)
+## Latest checkpoint (`e7386e8` / `96e366c` — P0 Extended Display Repair & `str0m` Evaluation Verified)
+
+- **Matching artifacts in `AI/` (`e7386e84988ea3d42ff044ebc8d9c049dcebeff6`):**
+  - `AI/unify-windows-x64-portable.zip`: SHA-256 `1e55cf71ed477eb3919757672dcc08208d2027bd1042032f93061379b195cf3f` (`unify-desktop.exe`: `17,705,472` B).
+  - `AI/Unify-Android.apk`: SHA-256 `7dfed1689e22c358503d0a4413af49edc2b69a751241e4203308afe2b37a9b6b`.
+- **5 confirmed P0 Extended Display root causes fixed (`ADR-0008`):**
+  1. Clock-skew rejection (`±5 min` tolerance + receiver-local expiry normalization in `media.rs`).
+  2. Error classification & redacted diagnostic preservation across all 17 `v1::ErrorCode` variants (`peer_runtime.rs`).
+  3. Coordinated state machine waiting for authenticated `display_ready:<id>` from owning Android viewer **before** activating virtual monitor/capture (`main.rs`, `peer_runtime.rs`).
+  4. Zero silent capture failures + `SecondScrn` MIT `bitstream.rs` SPS/PPS hygiene + live phase/stats & **Copy session diagnostics** (`display_capture.rs`, `DisplayLayoutView.tsx`).
+  5. Android `UnifyDisplayViewerActivity.kt` explicit `PENDING → STARTING → BUFFERING → ACTIVE → FAILED | STOPPED` states, `display_ready` ack, pre-first-frame error exit via new JNI exports, `25s` deadline, **Retry / Close**.
+- **Provenance & `str0m` correction:** Cloned & inspected **`niposch/SecondScrn`** (MIT, `b696529`) and **`fahrulseptiana/android-virtual-display`** (MIT, `b8372a4`). Live `str0m` WebRTC impairment suite passed **6/6** (`17.77 ms` RTT, `0` sender drops under random/burst loss), retracting earlier `str0m` rejection.
+- **Verification:** `unify-core --lib` **3/3**, `p2p_ecosystem` **6/6**, `unify-desktop` **9/9**, Windows launch **PASS** (`40.6–41.6 MB`, `0` NotResponding / ForbiddenChildren, `FfmpegProbes=1`), Android emulator cold launch **PASS** (`PID 6037`, **0 crashes**).
+
+## Prior checkpoint (`c30cfbc` / `8551082` — Direct OSS Integrations & Matching Packages Verified)
 
 - **Matching artifacts in `AI/` (`c30cfbc1bf4fdc12e5f9065f8fa617a9440be335`):**
   - `AI/unify-windows-x64-portable.zip`: SHA-256 `548d0d357873fd042cc3963f5ceaf4f56c9590c158b27a4ae8cb2210a71e56dd` (`unify-desktop.exe`: `17,624,576` B).
