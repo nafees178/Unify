@@ -498,6 +498,22 @@ fn send_media_key(command: String) -> Result<bool, String> {
 }
 
 #[tauri::command]
+fn check_system_components() -> serde_json::Value {
+    let vdd_pipe_present = if cfg!(target_os = "windows") {
+        std::path::Path::new(r"\\.\pipe\MTTVirtualDisplayPipe").exists()
+    } else {
+        false
+    };
+    serde_json::json!({
+        "virtual_display_driver": if vdd_pipe_present { "detected" } else { "not_installed" },
+        "virtual_display_pipe": r"\\.\pipe\MTTVirtualDisplayPipe",
+        "virtual_microphone": "not_installed",
+        "virtual_camera": "not_installed",
+        "virtual_gamepad": "not_installed",
+    })
+}
+
+#[tauri::command]
 fn get_clipboard_sequence() -> u32 {
     #[cfg(target_os = "windows")]
     {
@@ -988,6 +1004,7 @@ fn main() {
             pick_and_send_files,
             open_received_file,
             send_media_key,
+            check_system_components,
             get_clipboard_sequence,
             read_clipboard_text,
             apply_clipboard_text,

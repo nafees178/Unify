@@ -1,14 +1,25 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { Clipboard, Copy, RefreshCw, Send, ShieldAlert } from "lucide-react";
 import type { RuntimeSnapshot } from "../../hooks/useUnifyAgent";
 import { ToggleSwitch } from "../ui/Primitives";
 
-const AUTO_SYNC_KEY = "unify.clipboard.autosync.v1";
+export interface ClipboardHistoryEntry {
+  text: string;
+  target: string;
+  at: string;
+}
 
 interface ClipboardViewProps {
   runtime: RuntimeSnapshot | null;
+  autoSync: boolean;
+  onAutoSyncChange: (next: boolean) => void;
+  target: string;
+  onTargetChange: (peerId: string) => void;
+  history: ClipboardHistoryEntry[];
+  onRecordHistory: (entry: ClipboardHistoryEntry) => void;
+  autoStatus: string;
+  autoError: string;
   onSetPaused: (paused: boolean) => Promise<void>;
-  onGetSequence: () => Promise<number | null>;
   onReadLocal: () => Promise<string | null>;
   onApplyLocal: (text: string) => Promise<boolean | null>;
   onSendToPeer: (peerId: string, text: string) => Promise<string | null>;
@@ -16,67 +27,27 @@ interface ClipboardViewProps {
 
 export function ClipboardView({
   runtime,
+  autoSync,
+  onAutoSyncChange,
+  target,
+  onTargetChange,
+  history,
+  onRecordHistory,
+  autoStatus,
+  autoError,
   onSetPaused,
-  onGetSequence,
   onReadLocal,
   onApplyLocal,
   onSendToPeer,
 }: ClipboardViewProps) {
   const peers = runtime?.trusted_peers ?? [];
   const paused = runtime?.clipboard_paused ?? false;
-  const [target, setTarget] = useState(() => peers.find(p => p.online)?.peer_id ?? "");
   const [draft, setDraft] = useState("");
-  const [history, setHistory] = useState<Array<{ text: string; target: string; at: string }>>([]);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [autoSync, setAutoSync] = useState(() => {
-    try { return localStorage.getItem(AUTO_SYNC_KEY) === "true"; } catch { return false; }
-  });
-  const lastSeqRef = useRef<number | null>(null);
-  const lastSentRef = useRef<string>("");
 
   const selectedPeer = peers.find(p => p.peer_id === target);
-
-  useEffect(() => {
-    try { localStorage.setItem(AUTO_SYNC_KEY, String(autoSync)); } catch { /* ignore */ }
-  }, [autoSync]);
-
-  // Real Win32 GetClipboardSequenceNumber() change monitor with OTP & loop suppression.
-  useEffect(() => {
-    if (!autoSync || paused || !target || !selectedPeer?.online) {
-      lastSeqRef.current = null;
-      return;
-    }
-    let cancelled = false;
-    const poll = async () => {
-      try {
-        const seq = await onGetSequence();
-        if (cancelled || seq === null) return;
-        if (lastSeqRef.current === null) {
-          lastSeqRef.current = seq;
-          return;
-        }
-        if (seq === lastSeqRef.current) return;
-        lastSeqRef.current = seq;
-        const text = (await onReadLocal())?.trim();
-        if (!text || text === lastSentRef.current) return;
-        if (/^\d{6,8}$/.test(text)) {
-          setError("Auto-sync skipped a numeric verification code for privacy.");
-          return;
-        }
-        lastSentRef.current = text;
-        await onSendToPeer(target, text);
-        setStatus(`Auto-synced clipboard to ${selectedPeer.name}.`);
-        setHistory(h => [{ text, target: `${selectedPeer.name} (auto)`, at: new Date().toLocaleTimeString() }, ...h].slice(0, 25));
-      } catch (e) {
-        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
-      }
-    };
-    void poll();
-    const timer = window.setInterval(() => void poll(), 900);
-    return () => { cancelled = true; window.clearInterval(timer); };
-  }, [autoSync, paused, target, selectedPeer?.online, selectedPeer?.name, onGetSequence, onReadLocal, onSendToPeer]);
 
   async function handleSend() {
     const trimmed = draft.trim();
@@ -92,12 +63,12 @@ export function ClipboardView({
         if (!selectedPeer?.online) throw new Error(`${selectedPeer?.name ?? "Device"} is offline.`);
         await onSendToPeer(target, trimmed);
         setStatus(`Sent to ${selectedPeer.name}.`);
-        setHistory(h => [{ text: trimmed, target: selectedPeer.name, at: new Date().toLocaleTimeString() }, ...h].slice(0, 25));
+        onRecordHistory({ text: trimmed, target: selectedPeer.name, at: new Date().toLocaleTimeString() });
       } else {
         const ok = await onApplyLocal(trimmed);
         if (ok === false) throw new Error("Windows clipboard write failed.");
         setStatus("Copied to this PC's clipboard.");
-        setHistory(h => [{ text: trimmed, target: "This PC", at: new Date().toLocaleTimeString() }, ...h].slice(0, 25));
+        onRecordHistory({ text: trimmed, target: "This PC", at: new Date().toLocaleTimeString() });
       }
       setDraft("");
     } catch (e) {
@@ -115,9 +86,13 @@ export function ClipboardView({
             {paused ? <ShieldAlert size={18} /> : <Clipboard size={18} />}
           </div>
           <div>
-            <div className="row-title">{paused ? "Clipboard sync paused" : "Clipboard ready"}</div>
+            <div className="row-title">{paused ? "Clipboard sync paused" : autoSync ? "Background auto-sync active" : "Clipboard ready"}</div>
             <div className="row-subtitle">
-              {paused ? "Incoming and outgoing clipboard requests are blocked." : "Send text securely to any connected device."}
+              {paused
+                ? "Incoming and outgoing clipboard requests are blocked."
+                : autoSync
+                  ? `Monitors PC copies across all views and sends to ${selectedPeer?.name ?? "selected device"}.`
+                  : "Send text securely to any connected device."}
             </div>
           </div>
         </div>
@@ -125,7 +100,7 @@ export function ClipboardView({
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <RefreshCw size={13} style={{ color: autoSync && !paused ? "var(--connected)" : "var(--text-muted)" }} />
             <span style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>Auto-sync PC copies</span>
-            <ToggleSwitch checked={autoSync} disabled={paused} label="Auto-sync PC clipboard copies" onChange={setAutoSync} />
+            <ToggleSwitch checked={autoSync} disabled={paused} label="Auto-sync PC clipboard copies" onChange={onAutoSyncChange} />
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <span style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>Private pause</span>
@@ -136,7 +111,7 @@ export function ClipboardView({
 
       <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", justifyContent: "space-between" }}>
-          <select className="select" aria-label="Clipboard target device" value={target} onChange={e => setTarget(e.target.value)}>
+          <select className="select" aria-label="Clipboard target device" value={target} onChange={e => onTargetChange(e.target.value)}>
             <option value="">This PC clipboard</option>
             {peers.map(p => (
               <option key={p.peer_id} value={p.peer_id}>{p.name} · {p.online ? "Online" : "Offline"}</option>
@@ -166,17 +141,17 @@ export function ClipboardView({
             <Send size={14} /> {target ? `Send to ${selectedPeer?.name ?? "device"}` : "Copy locally"}
           </button>
         </div>
-        {error && <div className="alert danger">{error}</div>}
-        {status && <div className="alert ok">{status}</div>}
+        {(error || autoError) && <div className="alert danger">{error || autoError}</div>}
+        {(status || autoStatus) && <div className="alert ok">{status || autoStatus}</div>}
       </div>
 
       <section>
         <div className="section-row">
-          <h2 className="section-heading">Session history</h2>
+          <h2 className="section-heading">History ({history.length})</h2>
         </div>
         {history.length === 0 ? (
           <div className="list-row" style={{ color: "var(--text-secondary)", fontSize: 13 }}>
-            Recent clipboard items sent during this session will appear here.
+            Recent clipboard items sent manually or via auto-sync will appear here.
           </div>
         ) : (
           <div className="list-stack">

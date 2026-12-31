@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Bell,
   Blocks,
@@ -23,7 +23,7 @@ import { OverviewView } from "./components/views/OverviewView";
 import { DevicesView } from "./components/views/DevicesView";
 import { FilesView } from "./components/views/FilesView";
 import { GalleryPanel } from "./components/GalleryPanel";
-import { ClipboardView } from "./components/views/ClipboardView";
+import { ClipboardView, type ClipboardHistoryEntry } from "./components/views/ClipboardView";
 import { NotificationsView } from "./components/views/NotificationsView";
 import { CommunicationsPanel } from "./components/CommunicationsPanel";
 import { InboxView } from "./components/views/InboxView";
@@ -42,6 +42,9 @@ interface NoteEntry {
 
 const NOTES_STORAGE_KEY = "unify.local.inbox.v1";
 const THEME_STORAGE_KEY = "unify.theme.v1";
+const CLIP_AUTO_KEY = "unify.clipboard.autosync.v1";
+const CLIP_TARGET_KEY = "unify.clipboard.target.v1";
+const CLIP_HISTORY_KEY = "unify.clipboard.history.v1";
 
 const ROUTE_ICONS: Record<RouteId, typeof Home> = {
   overview: Home,
@@ -70,6 +73,30 @@ export function App() {
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
   const [localIps, setLocalIps] = useState<string[]>([]);
   const [localBattery, setLocalBattery] = useState<{ percent: number; charging: boolean } | null>(null);
+  const [systemComponents, setSystemComponents] = useState<{
+    virtual_display_driver: string;
+    virtual_display_pipe: string;
+    virtual_microphone: string;
+    virtual_camera: string;
+    virtual_gamepad: string;
+  } | null>(null);
+  const [clipAutoSync, setClipAutoSync] = useState(() => {
+    try { return localStorage.getItem(CLIP_AUTO_KEY) === "true"; } catch { return false; }
+  });
+  const [clipTarget, setClipTarget] = useState(() => {
+    try { return localStorage.getItem(CLIP_TARGET_KEY) ?? ""; } catch { return ""; }
+  });
+  const [clipHistory, setClipHistory] = useState<ClipboardHistoryEntry[]>(() => {
+    try {
+      const saved = localStorage.getItem(CLIP_HISTORY_KEY);
+      if (saved) return JSON.parse(saved) as ClipboardHistoryEntry[];
+    } catch { /* ignore */ }
+    return [];
+  });
+  const [clipAutoStatus, setClipAutoStatus] = useState("");
+  const [clipAutoError, setClipAutoError] = useState("");
+  const lastClipSeqRef = useRef<number | null>(null);
+  const lastClipSentRef = useRef<string>("");
   const [theme, setTheme] = useState<ThemeChoice>(() => {
     try {
       const saved = localStorage.getItem(THEME_STORAGE_KEY);
@@ -100,6 +127,58 @@ export function App() {
   }, [notes]);
 
   useEffect(() => {
+    try { localStorage.setItem(CLIP_AUTO_KEY, String(clipAutoSync)); } catch { /* ignore */ }
+  }, [clipAutoSync]);
+
+  useEffect(() => {
+    try { localStorage.setItem(CLIP_TARGET_KEY, clipTarget); } catch { /* ignore */ }
+  }, [clipTarget]);
+
+  useEffect(() => {
+    try { localStorage.setItem(CLIP_HISTORY_KEY, JSON.stringify(clipHistory)); } catch { /* ignore */ }
+  }, [clipHistory]);
+
+  // App-level Win32 clipboard auto-sync: continues across all views and while minimized.
+  useEffect(() => {
+    const paused = agent.runtimeState?.clipboard_paused ?? false;
+    const peers = agent.runtimeState?.trusted_peers ?? [];
+    const peer = peers.find(p => p.peer_id === clipTarget) ?? peers.find(p => p.online);
+    if (!agent.isTauri || !clipAutoSync || paused || !peer?.online) {
+      lastClipSeqRef.current = null;
+      return;
+    }
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const seq = await agent.getClipboardSequence();
+        if (cancelled || seq === null) return;
+        if (lastClipSeqRef.current === null) {
+          lastClipSeqRef.current = seq;
+          return;
+        }
+        if (seq === lastClipSeqRef.current) return;
+        lastClipSeqRef.current = seq;
+        const text = (await agent.readClipboardText())?.trim();
+        if (!text || text === lastClipSentRef.current) return;
+        if (/^\d{6,8}$/.test(text)) {
+          setClipAutoError("Auto-sync skipped a numeric verification code for privacy.");
+          return;
+        }
+        lastClipSentRef.current = text;
+        await agent.sendClipToPeer(peer.peer_id, text);
+        setClipAutoError("");
+        setClipAutoStatus(`Auto-synced clipboard to ${peer.name}.`);
+        setClipHistory(h => [{ text, target: `${peer.name} (auto)`, at: new Date().toLocaleTimeString() }, ...h].slice(0, 40));
+      } catch (e) {
+        if (!cancelled) setClipAutoError(e instanceof Error ? e.message : String(e));
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 900);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [agent.isTauri, agent.runtimeState?.clipboard_paused, agent.runtimeState?.trusted_peers, clipAutoSync, clipTarget]);
+
+  useEffect(() => {
     if (!agent.isTauri) return;
     const poll = () => {
       agent.listNotes().then(rows => {
@@ -112,6 +191,7 @@ export function App() {
       }).catch(() => {});
       agent.listAuditEvents().then(evts => { if (evts) setAuditEvents(evts); }).catch(() => {});
       agent.listLocalInterfaces().then(setLocalIps).catch(() => {});
+      agent.checkSystemComponents().then(setSystemComponents).catch(() => {});
       agent.getLocalHealth().then(h => {
         if (!h || !h.available || h.battery_percent == null) return;
         setLocalBattery({ percent: h.battery_percent, charging: Boolean(h.charging) });
@@ -351,8 +431,15 @@ export function App() {
         return (
           <ClipboardView
             runtime={runtime}
+            autoSync={clipAutoSync}
+            onAutoSyncChange={setClipAutoSync}
+            target={clipTarget}
+            onTargetChange={setClipTarget}
+            history={clipHistory}
+            onRecordHistory={entry => setClipHistory(h => [entry, ...h].slice(0, 40))}
+            autoStatus={clipAutoStatus}
+            autoError={clipAutoError}
             onSetPaused={agent.setClipboardPaused}
-            onGetSequence={agent.getClipboardSequence}
             onReadLocal={agent.readClipboardText}
             onApplyLocal={agent.applyClipboardText}
             onSendToPeer={agent.sendClipToPeer}
@@ -418,6 +505,7 @@ export function App() {
             status={agent.status}
             localIps={localIps}
             auditEvents={auditEvents}
+            systemComponents={systemComponents}
             onSetAvailability={mode => void agent.setAvailability(mode)}
             onSetClipboardPaused={paused => void agent.setClipboardPaused(paused)}
           />

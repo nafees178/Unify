@@ -37,6 +37,7 @@ object UnifyGallery {
     fun originalUri(peerId: String, itemId: String): Uri? = selectedSources[peerId]?.get(itemId)
 
     private fun preferences(context: Context) = context.getSharedPreferences("gallery_selections", Context.MODE_PRIVATE)
+    private fun scopePreferences(context: Context) = context.getSharedPreferences("gallery_scopes", Context.MODE_PRIVATE)
 
     private fun savedUris(context: Context, peerId: String): List<Uri> =
         preferences(context).getStringSet(peerId, emptySet()).orEmpty().map(Uri::parse)
@@ -96,6 +97,7 @@ object UnifyGallery {
     fun forgetSelection(context: Context, peerId: String) {
         val removed = savedUris(context, peerId)
         preferences(context).edit().remove(peerId).commit()
+        scopePreferences(context).edit().remove(peerId).commit()
         releaseUnused(context, removed)
         context.getSharedPreferences("gallery_item_namespaces", Context.MODE_PRIVATE).edit().remove(peerId).commit()
         clearSharedSources(peerId)
@@ -110,6 +112,24 @@ object UnifyGallery {
             val grants = peer.optJSONArray("allowed_native_actions") ?: return@mapNotNull null
             if ((0 until grants.length()).any { grants.optString(it) == "gallery" }) peer.optString("peer_id") else null
         }.toSet()
+        // Restore persisted MediaStore scopes (entire library or selected albums).
+        for ((peerId, rawScope) in scopePreferences(context).all) {
+            if (peerId !in authorized) {
+                forgetSelection(context, peerId)
+                continue
+            }
+            if (!hasMediaStorePermission(context)) continue
+            val spec = rawScope as? String ?: continue
+            val albums: Set<String>? = when {
+                spec == "all" -> null
+                spec.startsWith("albums:") -> runCatching {
+                    val arr = JSONArray(spec.removePrefix("albums:"))
+                    (0 until arr.length()).map { arr.getString(it) }.toSet()
+                }.getOrNull() ?: continue
+                else -> continue
+            }
+            runCatching { shareMediaStore(context, peerId, albums) }
+        }
         val readable = readableUris(context)
         for (peerId in preferences(context).all.keys) {
             if (peerId !in authorized) {
@@ -240,6 +260,8 @@ object UnifyGallery {
         val result = UnifyCoreBridge.nativeSetSharedGallery(peerId, items.toString())
         check(!result.startsWith("error:")) { result }
         replaceSharedSources(peerId, sources)
+        val encodedScope = if (selectedAlbums == null) "all" else "albums:${JSONArray(selectedAlbums.toList())}"
+        scopePreferences(context).edit().putString(peerId, encodedScope).commit()
         val scopeLabel = if (selectedAlbums == null) "entire library" else "${selectedAlbums.size} album(s)"
         return "Shared ${items.length()} items from $scopeLabel"
     }

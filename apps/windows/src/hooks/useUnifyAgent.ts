@@ -298,6 +298,18 @@ export function useUnifyAgent() {
     return invoke("get_local_health");
   };
 
+  const checkSystemComponents = async (): Promise<{
+    virtual_display_driver: string;
+    virtual_display_pipe: string;
+    virtual_microphone: string;
+    virtual_camera: string;
+    virtual_gamepad: string;
+  } | null> => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return null;
+    return invoke("check_system_components");
+  };
+
   const getClipboardSequence = async (): Promise<number | null> => {
     const invoke = getTauriInvoke();
     if (!invoke) return null;
@@ -541,6 +553,7 @@ export function useUnifyAgent() {
     clearPeerSyncDestination,
     syncFolderToPeer,
     getLocalHealth,
+    checkSystemComponents,
     getClipboardSequence,
     readClipboardText,
     applyClipboardText,

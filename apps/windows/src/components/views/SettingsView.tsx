@@ -5,6 +5,14 @@ import { ToggleSwitch } from "../ui/Primitives";
 
 export type ThemeChoice = "dark" | "light" | "system";
 
+interface SystemComponentsStatus {
+  virtual_display_driver: string;
+  virtual_display_pipe: string;
+  virtual_microphone: string;
+  virtual_camera: string;
+  virtual_gamepad: string;
+}
+
 interface SettingsViewProps {
   theme: ThemeChoice;
   onThemeChange: (next: ThemeChoice) => void;
@@ -12,6 +20,7 @@ interface SettingsViewProps {
   status: AgentStatus | null;
   localIps: string[];
   auditEvents: AuditEvent[];
+  systemComponents: SystemComponentsStatus | null;
   onSetAvailability: (mode: "available" | "paused" | "offline") => void;
   onSetClipboardPaused: (paused: boolean) => void;
 }
@@ -34,6 +43,7 @@ export function SettingsView({
   status,
   localIps,
   auditEvents,
+  systemComponents,
   onSetAvailability,
   onSetClipboardPaused,
 }: SettingsViewProps) {
@@ -152,17 +162,22 @@ export function SettingsView({
               Optional Windows drivers extend Unify with native virtual hardware devices.
             </p>
             {[
-              { name: "Virtual Display Driver (IddCx)", status: "Not installed", desc: "Required for true extended desktop monitors." },
-              { name: "Virtual Microphone (SysVAD)", status: "Not installed", desc: "Exposes your phone microphone to other Windows apps." },
-              { name: "Virtual Camera (Media Foundation)", status: "Not installed", desc: "Exposes your phone camera as a Windows webcam." },
-              { name: "Virtual Gamepad (VHF)", status: "Not installed", desc: "Optional controller emulation for games." },
+              {
+                name: "Virtual Display Driver (IddCx)",
+                status: systemComponents?.virtual_display_driver === "detected" ? "Detected" : "Not installed",
+                ok: systemComponents?.virtual_display_driver === "detected",
+                desc: "Required for true extended desktop monitors (VirtualDrivers/Virtual-Display-Driver).",
+              },
+              { name: "Virtual Microphone (SysVAD)", status: "Not installed", ok: false, desc: "Exposes your phone microphone to other Windows apps." },
+              { name: "Virtual Camera (Media Foundation)", status: "Not installed", ok: false, desc: "Exposes your phone camera as a Windows webcam." },
+              { name: "Virtual Gamepad (VHF)", status: "Not installed", ok: false, desc: "Optional controller emulation for games." },
             ].map(comp => (
               <div key={comp.name} className="settings-row">
                 <div>
                   <div className="settings-row-title">{comp.name}</div>
                   <div className="settings-row-desc">{comp.desc}</div>
                 </div>
-                <span className="pill warn">{comp.status}</span>
+                <span className={`pill ${comp.ok ? "ok" : "warn"}`}>{comp.status}</span>
               </div>
             ))}
           </div>
