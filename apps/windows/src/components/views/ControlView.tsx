@@ -15,17 +15,31 @@ interface ControlViewProps {
   getLeaseStatus: () => Promise<InputLeaseStatus | null>;
   grantLease: (seconds: number) => Promise<InputLeaseStatus | null>;
   revokeLease: () => Promise<InputLeaseStatus | null>;
+  setPressureCurve: (curve: "soft" | "balanced" | "firm") => Promise<string>;
   sendInput: (peerId: string, action: string, dx: number, dy: number) => Promise<void>;
 }
 
-export function ControlView({ peers, getLeaseStatus, grantLease, revokeLease, sendInput }: ControlViewProps) {
+const PRESSURE_CURVE_KEY = "unify.stylus.pressure_curve.v1";
+
+export function ControlView({ peers, getLeaseStatus, grantLease, revokeLease, setPressureCurve, sendInput }: ControlViewProps) {
   const [target, setTarget] = useState(() => peers.find(p => p.online)?.peer_id ?? peers[0]?.peer_id ?? "");
   const [tab, setTab] = useState<"touchpad" | "stylus">("touchpad");
   const [lease, setLease] = useState<InputLeaseStatus | null>(null);
   const [duration, setDuration] = useState(300);
+  const [curve, setCurve] = useState<"soft" | "balanced" | "firm">(() => {
+    try {
+      const saved = localStorage.getItem(PRESSURE_CURVE_KEY);
+      if (saved === "soft" || saved === "firm") return saved;
+    } catch { /* ignore */ }
+    return "balanced";
+  });
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [typedText, setTypedText] = useState("");
+
+  useEffect(() => {
+    void setPressureCurve(curve).catch(() => {});
+  }, [curve]);
 
   useEffect(() => {
     let cancelled = false;
@@ -154,7 +168,17 @@ export function ControlView({ peers, getLeaseStatus, grantLease, revokeLease, se
           </div>
           <div className="settings-row">
             <span className="settings-row-title">Pressure curve</span>
-            <select className="select" defaultValue="balanced">
+            <select
+              className="select"
+              aria-label="Stylus pressure curve"
+              value={curve}
+              onChange={e => {
+                const next = e.target.value as "soft" | "balanced" | "firm";
+                setCurve(next);
+                try { localStorage.setItem(PRESSURE_CURVE_KEY, next); } catch { /* ignore */ }
+                setStatus(`Stylus pressure curve set to ${next}.`);
+              }}
+            >
               <option value="soft">Soft</option>
               <option value="balanced">Balanced</option>
               <option value="firm">Firm</option>

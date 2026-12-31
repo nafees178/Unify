@@ -676,6 +676,11 @@ fn get_input_lease_status() -> remote_input::InputLeaseStatus {
 }
 
 #[tauri::command]
+fn set_stylus_pressure_curve(curve: String) -> String {
+    remote_input::set_pressure_curve(&curve).to_string()
+}
+
+#[tauri::command]
 async fn send_input_to_peer(
     state: State<'_, AppState>,
     peer_id_hex: String,
@@ -1304,6 +1309,7 @@ fn main() {
             grant_input_lease,
             revoke_input_lease,
             get_input_lease_status,
+            set_stylus_pressure_curve,
             send_input_to_peer,
             get_automation_state,
             toggle_automation_rule,

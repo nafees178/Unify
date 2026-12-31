@@ -9,12 +9,33 @@
 //! - Never bypasses UAC secure desktop / Winlogon boundaries.
 
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering};
 
 static INPUT_LEASE_EXPIRES_MS: AtomicI64 = AtomicI64::new(0);
 static LEFT_HELD: AtomicBool = AtomicBool::new(false);
 static RIGHT_HELD: AtomicBool = AtomicBool::new(false);
 static PEN_DOWN: AtomicBool = AtomicBool::new(false);
+// 0 = balanced (linear), 1 = soft (p^0.65), 2 = firm (p^1.5)
+static PRESSURE_CURVE: AtomicU8 = AtomicU8::new(0);
+
+pub fn set_pressure_curve(curve: &str) -> &'static str {
+    let (code, name) = match curve {
+        "soft" => (1, "soft"),
+        "firm" => (2, "firm"),
+        _ => (0, "balanced"),
+    };
+    PRESSURE_CURVE.store(code, Ordering::Release);
+    name
+}
+
+pub fn apply_pressure_curve(raw: f32) -> f32 {
+    let p = raw.clamp(0.0, 1.0);
+    match PRESSURE_CURVE.load(Ordering::Acquire) {
+        1 => p.powf(0.65),
+        2 => p.powf(1.5),
+        _ => p,
+    }
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct StylusSample {
@@ -350,7 +371,7 @@ mod win32 {
                 },
                 pen_flags,
                 pen_mask: PEN_MASK_PRESSURE | PEN_MASK_TILT_X | PEN_MASK_TILT_Y,
-                pressure: (sample.pressure.clamp(0.0, 1.0) * 1024.0) as u32,
+                pressure: (super::apply_pressure_curve(sample.pressure) * 1024.0) as u32,
                 rotation: 0,
                 tilt_x: sample.tilt_x.clamp(-90, 90),
                 tilt_y: sample.tilt_y.clamp(-90, 90),
@@ -525,5 +546,17 @@ mod tests {
         let r = revoke_input_lease();
         assert!(!r.active);
         assert!(!is_lease_active());
+    }
+
+    #[test]
+    fn stylus_pressure_curve_shapes_mid_values() {
+        assert_eq!(set_pressure_curve("soft"), "soft");
+        let soft = apply_pressure_curve(0.25);
+        assert_eq!(set_pressure_curve("balanced"), "balanced");
+        let bal = apply_pressure_curve(0.25);
+        assert_eq!(set_pressure_curve("firm"), "firm");
+        let firm = apply_pressure_curve(0.25);
+        assert!(soft > bal && bal > firm);
+        set_pressure_curve("balanced");
     }
 }

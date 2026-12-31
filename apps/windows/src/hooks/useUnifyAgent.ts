@@ -423,6 +423,12 @@ export function useUnifyAgent() {
     return invoke<{ active: boolean; expires_at_ms: number; left_held: boolean; right_held: boolean; pen_down: boolean }>("revoke_input_lease");
   };
 
+  const setStylusPressureCurve = async (curve: "soft" | "balanced" | "firm") => {
+    const invoke = getTauriInvoke();
+    if (!invoke) return curve;
+    return invoke<string>("set_stylus_pressure_curve", { curve });
+  };
+
   const sendInputToPeer = async (peerIdHex: string, action: string, dx: number, dy: number) => {
     const invoke = getTauriInvoke();
     if (!invoke) throw new Error("Unify desktop runtime unavailable");
@@ -741,6 +747,7 @@ export function useUnifyAgent() {
     getInputLeaseStatus,
     grantInputLease,
     revokeInputLease,
+    setStylusPressureCurve,
     sendInputToPeer,
     getAutomationState,
     toggleAutomationRule,

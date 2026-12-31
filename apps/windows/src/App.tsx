@@ -519,6 +519,7 @@ export function App() {
             getLeaseStatus={agent.getInputLeaseStatus}
             grantLease={agent.grantInputLease}
             revokeLease={agent.revokeInputLease}
+            setPressureCurve={agent.setStylusPressureCurve}
             sendInput={agent.sendInputToPeer}
           />
         );
