@@ -17,9 +17,13 @@ pub struct MediaSessionView {
     pub height: u32,
     pub fps: u32,
     pub bitrate_kbps: u32,
+    pub sample_rate_hz: u32,
+    pub channels: u32,
+    pub packet_ms: u32,
     pub frames: u64,
     pub dropped_frames: u64,
     pub bytes_received: u64,
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -40,23 +44,29 @@ struct Session {
     frames: u64,
     dropped: u64,
     bytes: u64,
+    error: Option<String>,
 }
 
 impl Session {
     fn new(peer: PeerId, request: v1::MediaRequest) -> Self {
-        Self { peer, request, state: "pending", packets: VecDeque::new(), last_sequence: None, waiting_key: true, frames: 0, dropped: 0, bytes: 0 }
+        Self { peer, request, state: "pending", packets: VecDeque::new(), last_sequence: None, waiting_key: true, frames: 0, dropped: 0, bytes: 0, error: None }
     }
     fn id(&self) -> String { hex::encode(&self.request.media_id) }
     fn alive(&self) -> bool { self.state == "active" || self.state == "pending" && self.request.expires_at_ms > Utc::now().timestamp_millis() }
     fn view(&self, direction: &str) -> MediaSessionView {
-        MediaSessionView { session_id: self.id(), peer_id: self.peer.to_hex(), direction: direction.into(), state: if self.alive() { self.state } else { "stopped" }.into(), kind: self.request.kind.clone(), codec: self.request.codec.clone(), width: self.request.width, height: self.request.height, fps: self.request.fps, bitrate_kbps: self.request.bitrate_kbps, frames: self.frames, dropped_frames: self.dropped, bytes_received: self.bytes }
+        MediaSessionView { session_id: self.id(), peer_id: self.peer.to_hex(), direction: direction.into(), state: if self.alive() || self.state == "failed" { self.state } else { "stopped" }.into(), kind: self.request.kind.clone(), codec: self.request.codec.clone(), width: self.request.width, height: self.request.height, fps: self.request.fps, bitrate_kbps: self.request.bitrate_kbps, sample_rate_hz: self.request.sample_rate_hz, channels: self.request.channels, packet_ms: self.request.packet_ms, frames: self.frames, dropped_frames: self.dropped, bytes_received: self.bytes, error: self.error.clone() }
     }
-    fn stop(&mut self) { self.state = "stopped"; self.packets.clear(); }
+    fn stop(&mut self) { if self.error.is_none() { self.state = "stopped"; } self.packets.clear(); }
     fn push(&mut self, packet: v1::MediaPacket) -> Result<(), UnifyError> {
         if packet.encoded.is_empty() || packet.encoded.len() > MAX_PACKET || self.last_sequence.is_some_and(|last| packet.sequence <= last) {
             return Err(UnifyError::InvalidArgument("invalid media packet".into()));
         }
-        if self.last_sequence.is_some_and(|last| packet.sequence != last + 1) || self.packets.len() >= MAX_BUFFER_PACKETS {
+        if self.request.codec == "pcm_s16le" {
+            if packet.encoded.len() != pcm_packet_size(&self.request) { return Err(UnifyError::InvalidArgument("invalid audio packet size".into())); }
+            if self.packets.len() >= MAX_BUFFER_PACKETS { self.packets.pop_front(); self.dropped += 1; }
+            if let Some(last) = self.last_sequence { self.dropped += packet.sequence.saturating_sub(last).saturating_sub(1); }
+            self.waiting_key = false;
+        } else if self.last_sequence.is_some_and(|last| packet.sequence != last + 1) || self.packets.len() >= MAX_BUFFER_PACKETS {
             self.dropped += self.packets.len() as u64;
             self.packets.clear();
             self.waiting_key = true;
@@ -93,17 +103,44 @@ impl MediaHub {
     }
 }
 
+fn pcm_packet_size(request: &v1::MediaRequest) -> usize {
+    (request.sample_rate_hz * request.packet_ms / 1000 * request.channels * 2) as usize
+}
+
 fn valid_request(request: &v1::MediaRequest) -> bool {
-    request.media_id.len() == 16 && request.kind == "android_mirror" && request.codec == "h264_annexb"
-        && (160..=1920).contains(&request.width) && (160..=1920).contains(&request.height)
-        && request.width % 2 == 0 && request.height % 2 == 0
-        && (5..=30).contains(&request.fps) && (250..=8_000).contains(&request.bitrate_kbps)
-        && request.expires_at_ms > Utc::now().timestamp_millis() && request.expires_at_ms <= Utc::now().timestamp_millis() + 120_000
+    if request.media_id.len() != 16 || request.expires_at_ms <= Utc::now().timestamp_millis() || request.expires_at_ms > Utc::now().timestamp_millis() + 120_000 { return false; }
+    match request.kind.as_str() {
+        "android_mirror" => request.codec == "h264_annexb" && (160..=1920).contains(&request.width) && (160..=1920).contains(&request.height)
+            && request.width % 2 == 0 && request.height % 2 == 0 && (5..=30).contains(&request.fps) && (250..=8_000).contains(&request.bitrate_kbps) && request.sample_rate_hz == 0 && request.channels == 0 && request.packet_ms == 0,
+        "windows_audio" | "wireless_mic" => request.codec == "pcm_s16le" && request.sample_rate_hz == 48_000 && request.packet_ms == 20 && request.channels == if request.kind == "windows_audio" { 2 } else { 1 }
+            && request.width == 0 && request.height == 0 && request.fps == 0 && request.bitrate_kbps == request.sample_rate_hz * request.channels * 16 / 1000,
+        _ => false,
+    }
+}
+
+fn valid_open(request: &v1::MediaRequest, open: &v1::MediaStreamOpen) -> bool {
+    if open.codec != request.codec { return false; }
+    if request.codec == "pcm_s16le" {
+        return open.width == 0 && open.height == 0 && open.sample_rate_hz == request.sample_rate_hz && open.channels == request.channels && open.packet_ms == request.packet_ms;
+    }
+    let limit = request.width.max(request.height);
+    open.width >= 160 && open.height >= 160 && open.width <= limit && open.height <= limit && open.width % 2 == 0 && open.height % 2 == 0
+        && open.sample_rate_hz == 0 && open.channels == 0 && open.packet_ms == 0
 }
 
 impl PeerRuntime {
     pub async fn request_screen_mirror(&self, peer: PeerId, width: u32, height: u32, fps: u32, bitrate_kbps: u32) -> Result<String, UnifyError> {
-        let request = v1::MediaRequest { media_id: OperationId::new().as_bytes().to_vec(), kind: "android_mirror".into(), codec: "h264_annexb".into(), width, height, fps, bitrate_kbps, expires_at_ms: Utc::now().timestamp_millis() + 120_000 };
+        let request = v1::MediaRequest { media_id: OperationId::new().as_bytes().to_vec(), kind: "android_mirror".into(), codec: "h264_annexb".into(), width, height, fps, bitrate_kbps, expires_at_ms: Utc::now().timestamp_millis() + 120_000, ..Default::default() };
+        self.request_media(peer, request).await
+    }
+
+    pub async fn request_audio(&self, peer: PeerId, microphone: bool) -> Result<String, UnifyError> {
+        let channels = if microphone { 1 } else { 2 };
+        let request = v1::MediaRequest { media_id: OperationId::new().as_bytes().to_vec(), kind: if microphone { "wireless_mic" } else { "windows_audio" }.into(), codec: "pcm_s16le".into(), sample_rate_hz: 48_000, channels, packet_ms: 20, bitrate_kbps: 48_000 * channels * 16 / 1000, expires_at_ms: Utc::now().timestamp_millis() + 120_000, ..Default::default() };
+        self.request_media(peer, request).await
+    }
+
+    async fn request_media(&self, peer: PeerId, request: v1::MediaRequest) -> Result<String, UnifyError> {
         if !valid_request(&request) { return Err(UnifyError::InvalidArgument("invalid mirror quality".into())); }
         let id = hex::encode(&request.media_id);
         {
@@ -130,22 +167,38 @@ impl PeerRuntime {
     pub(super) fn register_media_request(&self, sender: PeerId, request: v1::MediaRequest) -> Result<(), UnifyError> {
         if !valid_request(&request) { return Err(UnifyError::InvalidArgument("invalid mirror request".into())); }
         let mut st = self.inner.lock().unwrap();
-        if !matches!(st.device_type.as_str(), "phone" | "tablet" | "android") { return Err(UnifyError::Unsupported("screen source is not supported".into())); }
+        let supported = match request.kind.as_str() {
+            "android_mirror" | "wireless_mic" => matches!(st.device_type.as_str(), "phone" | "tablet" | "android"),
+            "windows_audio" => matches!(st.device_type.as_str(), "desktop" | "laptop" | "windows"),
+            _ => false,
+        };
+        if !supported { return Err(UnifyError::Unsupported("media source unavailable on this platform".into())); }
         if st.media.source.as_ref().is_some_and(Session::alive) { return Err(UnifyError::Busy("screen capture request already active".into())); }
         st.media.source = Some(Session::new(sender, request));
         Ok(())
     }
 
-    /// Called only after the platform capture consent is granted for this specific session.
+    /// Called only after the local user's consent for the exact requested media session.
     pub async fn start_screen_source(&self, id: &str, width: u32, height: u32) -> Result<(), UnifyError> {
-        let (peer, request_id) = {
+        self.start_media_source(id, v1::MediaStreamOpen { codec: "h264_annexb".into(), width, height, ..Default::default() }).await
+    }
+
+    pub async fn start_audio_source(&self, id: &str, channels: u32) -> Result<(), UnifyError> {
+        self.start_media_source(id, v1::MediaStreamOpen { codec: "pcm_s16le".into(), sample_rate_hz: 48_000, channels, packet_ms: 20, ..Default::default() }).await
+    }
+
+    async fn start_media_source(&self, id: &str, mut open: v1::MediaStreamOpen) -> Result<(), UnifyError> {
+        let peer = {
             let st = self.inner.lock().unwrap();
             let s = st.media.source.as_ref().filter(|s| s.id() == id && s.state == "pending" && s.alive()).ok_or_else(|| UnifyError::Expired("capture request expired".into()))?;
-            if st.mode != AvailabilityMode::Available || width < 160 || height < 160 || width > s.request.width.max(s.request.height) || height > s.request.width.max(s.request.height) || width % 2 != 0 || height % 2 != 0 { return Err(UnifyError::InvalidArgument("capture dimensions exceed requested profile".into())); }
-            (s.peer, s.request.media_id.clone())
+            if st.mode != AvailabilityMode::Available || !valid_open(&s.request, &open) { return Err(UnifyError::InvalidArgument("capture format differs from requested profile".into())); }
+            open.media_id = s.request.media_id.clone();
+            s.peer
         };
+        let width = open.width;
+        let height = open.height;
         let mut tls = self.connect_trusted_peer(peer).await?;
-        let env = self.media_envelope(peer, v1::envelope::Payload::MediaStreamOpen(v1::MediaStreamOpen { media_id: request_id, codec: "h264_annexb".into(), width, height }));
+        let env = self.media_envelope(peer, v1::envelope::Payload::MediaStreamOpen(open));
         write_envelope(&mut tls, &env, MAX_FRAME_BYTES).await?;
         Self::read_operation_result(&mut tls, &mut BytesMut::new(), &env).await?;
         let mut st = self.inner.lock().unwrap();
@@ -170,12 +223,17 @@ impl PeerRuntime {
         Ok(())
     }
 
+    pub async fn send_audio_packet(&self, id: &str, sequence: u64, timestamp_us: u64, pcm: Vec<u8>) -> Result<(), UnifyError> {
+        self.send_screen_packet(id, sequence, timestamp_us, true, pcm).await
+    }
+
     pub async fn send_screen_packet(&self, id: &str, sequence: u64, timestamp_us: u64, key_frame: bool, encoded: Vec<u8>) -> Result<(), UnifyError> {
         if encoded.is_empty() || encoded.len() > MAX_PACKET { return Err(UnifyError::Quota("encoded media packet too large".into())); }
         let (peer, media_id, writer) = {
             let st = self.inner.lock().unwrap();
             let s = st.media.source.as_ref().filter(|s| s.id() == id && s.state == "active").ok_or_else(|| UnifyError::Offline("capture session stopped".into()))?;
             if st.mode != AvailabilityMode::Available || !st.db.get_peer(&s.peer)?.is_some_and(|peer| peer.trust_state == TrustState::Trusted) { return Err(UnifyError::Untrusted("capture authorization withdrawn".into())); }
+            if s.request.codec == "pcm_s16le" && (encoded.len() != pcm_packet_size(&s.request) || !key_frame) { return Err(UnifyError::InvalidArgument("invalid audio data".into())); }
             let writer = st.media.writer.clone().ok_or_else(|| UnifyError::Offline("media connection closed".into()))?;
             (s.peer, s.request.media_id.clone(), writer)
         };
@@ -198,7 +256,7 @@ impl PeerRuntime {
         let permitted = {
             let mut st = self.inner.lock().unwrap();
             let available = st.mode == AvailabilityMode::Available;
-            if let Some(s) = st.media.viewer.as_mut().filter(|s| available && s.id() == id && s.peer == peer && s.state == "pending" && s.alive() && open.codec == s.request.codec && open.width >= 160 && open.height >= 160 && open.width <= s.request.width.max(s.request.height) && open.height <= s.request.width.max(s.request.height)) {
+            if let Some(s) = st.media.viewer.as_mut().filter(|s| available && s.id() == id && s.peer == peer && s.state == "pending" && s.alive() && valid_open(&s.request, &open)) {
                 s.state = "active";
                 s.request.width = open.width;
                 s.request.height = open.height;
@@ -226,6 +284,16 @@ impl PeerRuntime {
         }.await;
         self.stop_media_session(&id);
         result
+    }
+
+    pub fn media_session_alive(&self, id: &str) -> bool {
+        let st = self.inner.lock().unwrap();
+        st.mode == AvailabilityMode::Available && [st.media.viewer.as_ref(), st.media.source.as_ref()].into_iter().flatten().any(|session| session.id() == id && session.alive())
+    }
+
+    pub fn take_audio_packets(&self, id: &str) -> Vec<MediaPacketView> {
+        let mut st = self.inner.lock().unwrap();
+        st.media.viewer.as_mut().filter(|s| s.id() == id && s.state == "active" && s.request.codec == "pcm_s16le").map(|s| s.packets.drain(..).collect()).unwrap_or_default()
     }
 
     pub fn media_session_active(&self, id: &str) -> bool {
@@ -258,6 +326,12 @@ impl PeerRuntime {
             let env = self.media_envelope(peer, v1::envelope::Payload::MediaCancel(v1::MediaCancel { media_id }));
             let _ = tokio::time::timeout(std::time::Duration::from_secs(2), write_envelope(&mut stream, &env, MAX_FRAME_BYTES)).await;
         }
+    }
+
+    pub fn fail_media_session(&self, id: &str, message: String) {
+        let mut st = self.inner.lock().unwrap();
+        if let Some(s) = st.media.viewer.as_mut().filter(|s| s.id() == id) { s.error = Some(message.clone()); s.state = "failed"; s.packets.clear(); }
+        if let Some(s) = st.media.source.as_mut().filter(|s| s.id() == id) { s.error = Some(message); s.state = "failed"; s.packets.clear(); st.media.writer = None; }
     }
 
     pub fn stop_media_session(&self, id: &str) {

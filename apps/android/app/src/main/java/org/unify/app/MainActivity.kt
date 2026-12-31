@@ -68,6 +68,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.unify.app.alarm.UnifyAlarm
 import org.unify.app.audio.UnifyMicCapture
+import org.unify.app.audio.UnifyAudioSessionService
+import org.unify.app.ui.AudioStreamingPanel
 import org.unify.app.comms.UnifyComms
 import org.unify.app.discovery.UnifyDiscovery
 import org.unify.app.ui.RemoteGalleryPanel
@@ -161,6 +163,16 @@ private fun UnifyApp(initialSharedText: String?, showNotifications: Boolean, sho
                 UnifyCoreBridge.nativeStopMediaSession(id)
                 statusMessage = "Screen capture declined"
             }
+        }
+    }
+    var micOffer by remember { mutableStateOf<String?>(null) }
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val id = micOffer
+        micOffer = null
+        if (id != null) {
+            if (granted) runCatching { UnifyAudioSessionService.start(context, id, true) }
+                .onFailure { UnifyCoreBridge.nativeStopMediaSession(id); statusMessage = "Microphone capture could not start" }
+            else { UnifyCoreBridge.nativeStopMediaSession(id); statusMessage = "Microphone permission declined" }
         }
     }
     val handoffScope = rememberCoroutineScope()
@@ -260,19 +272,26 @@ private fun UnifyApp(initialSharedText: String?, showNotifications: Boolean, sho
                 val id = session.optString("session_id")
                 val peers = runCatching { JSONObject(runtimeJson).optJSONArray("trusted_peers") }.getOrNull() ?: JSONArray()
                 val peerName = (0 until peers.length()).mapNotNull { peers.optJSONObject(it) }.firstOrNull { it.optString("peer_id") == session.optString("peer_id") }?.optString("name") ?: "Paired device"
+                val microphone = session.optString("kind") == "wireless_mic"
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(if (session.optString("state") == "pending") "Screen sharing request from $peerName" else "Sharing screen with $peerName", style = MaterialTheme.typography.titleMedium)
+                        Text(if (session.optString("state") == "pending") "${if (microphone) "Microphone" else "Screen sharing"} request from $peerName" else "Sharing ${if (microphone) "microphone" else "screen"} with $peerName", style = MaterialTheme.typography.titleMedium)
                         if (session.optString("state") == "pending") {
-                            Text("Your screen will be visible to this device until you stop sharing.")
+                            Text(if (microphone) "This device will hear your microphone until you stop sharing." else "Your screen will be visible to this device until you stop sharing.")
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(enabled = captureOffer == null, onClick = {
-                                    captureOffer = session
-                                    captureConsent.launch(context.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
-                                }) { Text("Review screen sharing") }
+                                Button(enabled = captureOffer == null && micOffer == null, onClick = {
+                                    if (microphone) {
+                                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                            runCatching { UnifyAudioSessionService.start(context, id, true) }.onFailure { UnifyCoreBridge.nativeStopMediaSession(id); statusMessage = "Microphone unavailable" }
+                                        } else { micOffer = id; micPermission.launch(Manifest.permission.RECORD_AUDIO) }
+                                    } else {
+                                        captureOffer = session
+                                        captureConsent.launch(context.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
+                                    }
+                                }) { Text(if (microphone) "Share microphone" else "Review screen sharing") }
                                 OutlinedButton(onClick = { UnifyCoreBridge.nativeStopMediaSession(id) }) { Text("Decline") }
                             }
-                        } else Button(onClick = { UnifyCoreBridge.nativeStopMediaSession(id); UnifyScreenCaptureService.stop(context) }) { Text("Stop sharing") }
+                        } else Button(onClick = { UnifyCoreBridge.nativeStopMediaSession(id); if (microphone) UnifyAudioSessionService.stop(context) else UnifyScreenCaptureService.stop(context) }) { Text("Stop sharing") }
                     }
                 }
             }
@@ -1096,6 +1115,13 @@ private fun ToolsTab(
         }.getOrNull()
     }
     val commsGrants = selectedPeer?.optJSONArray("allowed_native_actions")?.let { grants -> (0 until grants.length()).map { grants.optString(it) }.toSet() }.orEmpty()
+    val audioSessions = remember(stateJson) {
+        runCatching {
+            val sessions = JSONObject(stateJson).optJSONArray("media_sessions") ?: JSONArray()
+            (0 until sessions.length()).mapNotNull { sessions.optJSONObject(it) }
+        }.getOrDefault(emptyList())
+    }
+    AudioStreamingPanel(selectedPeer, audioSessions, onStatus)
     CommunicationsPanel(activePeerId, selectedPeer?.optString("name"), selectedPeer?.optString("device_type") in setOf("phone", "tablet", "android"), commsGrants, onStatus)
 
     androidx.compose.runtime.key(activePeerId) {

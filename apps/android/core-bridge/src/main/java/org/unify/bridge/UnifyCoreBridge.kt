@@ -104,6 +104,12 @@ object UnifyCoreBridge {
     external fun nativeBrowseGallery(peerIdHex: String, offset: Int, search: String, album: String, mediaType: String): String
     external fun nativeRequestGalleryDownload(peerIdHex: String, itemJson: String): String
     external fun nativeSendGalleryFile(peerIdHex: String, itemId: String, downloadId: String, path: String): String
+    external fun nativeRequestAudio(peerIdHex: String): String
+    external fun nativeStartAudioSource(session: String, channels: Int): String
+    external fun nativeSendAudioPacket(session: String, sequence: Long, timestamp: Long, data: ByteArray): Int
+    external fun nativeTakeAudioPackets(session: String): ByteArray
+    external fun nativeMediaSessionAlive(session: String): Int
+    external fun nativeFailMediaSession(session: String, message: String)
     external fun nativeStartScreenSource(session: String, width: Int, height: Int): String
     external fun nativeSendScreenPacket(session: String, sequence: Long, timestamp: Long, key: Int, data: ByteArray): Int
     external fun nativeStopMediaSession(session: String)

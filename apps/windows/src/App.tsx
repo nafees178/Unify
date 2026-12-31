@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useUnifyAgent, type AuditEvent } from "./hooks/useUnifyAgent";
 import { QrCodeCard } from "./components/QrCodeCard";
+import { AudioStreamingPanel } from "./components/AudioStreamingPanel";
 import { ScreenMirrorPanel } from "./components/ScreenMirrorPanel";
 import { CommunicationsPanel } from "./components/CommunicationsPanel";
 import { GalleryPanel } from "./components/GalleryPanel";
@@ -929,6 +930,8 @@ export function App() {
           </section>
         )}
 
+        {current.id !== "display" && current.id !== "media" && agent.runtimeState?.media_sessions?.some(session => session.direction === "source" && session.kind === "windows_audio" && session.state === "pending") && <section className="card" aria-live="polite"><h2>Incoming audio request</h2><p>A paired device is asking to listen to this PC's playback audio.</p><button onClick={() => setActiveId("media")}>Review request</button></section>}
+        {(current.id === "display" || current.id === "media") && <AudioStreamingPanel peers={agent.runtimeState?.trusted_peers ?? []} sessions={agent.runtimeState?.media_sessions ?? []} request={agent.requestWirelessMicrophone} approve={agent.approveWindowsAudio} packets={agent.takeScreenPackets} stop={agent.stopMediaSession} />}
         {current.id === "display" && <ScreenMirrorPanel peers={agent.runtimeState?.trusted_peers ?? []} sessions={agent.runtimeState?.media_sessions ?? []} request={agent.requestScreenMirror} packets={agent.takeScreenPackets} stop={agent.stopMediaSession} />}
         {current.id === "comms" && <CommunicationsPanel peers={agent.runtimeState?.trusted_peers ?? []} browse={agent.browseContacts} offer={agent.offerCommunication} />}
         {current.id === "gallery" && <GalleryPanel peers={agent.runtimeState?.trusted_peers ?? []} browse={agent.browseGallery} download={agent.downloadGalleryItem} />}

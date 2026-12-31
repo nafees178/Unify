@@ -392,8 +392,8 @@ class UnifyPeerService : Service() {
         if (notifiedMediaRequest == id || !manager.areNotificationsEnabled()) return
         val open = PendingIntent.getActivity(this, 4206, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         manager.notify(4206, Notification.Builder(this, "unify_media_request")
-            .setSmallIcon(android.R.drawable.ic_menu_view).setContentTitle("Screen sharing request")
-            .setContentText("Open Unify to approve or decline screen sharing").setContentIntent(open).setAutoCancel(true).build())
+            .setSmallIcon(android.R.drawable.ic_menu_view).setContentTitle(if (request.optString("kind") == "wireless_mic") "Microphone request" else "Screen sharing request")
+            .setContentText("Open Unify to approve or decline the capture request").setContentIntent(open).setAutoCancel(true).build())
         notifiedMediaRequest = id
     }
 

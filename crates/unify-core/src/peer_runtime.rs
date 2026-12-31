@@ -111,7 +111,8 @@ pub fn supported_features_for_pair(local_type: &str, remote_type: &str) -> Vec<S
     let local_is_android = matches!(local_type, "phone" | "tablet" | "android");
     let remote_is_android = matches!(remote_type, "phone" | "tablet" | "android");
 
-    if remote_is_android { features.push("android_screen_mirror".into()); }
+    if remote_is_android { features.extend(["android_screen_mirror".into(), "wireless_microphone".into()]); }
+    if remote_is_win { features.push("windows_audio_stream".into()); }
     if remote_is_android { features.extend(["browse_contacts".to_string(), "communication_offer".to_string()]); }
     if local_is_win && remote_is_android {
         features.push("receive_notifications".to_string());

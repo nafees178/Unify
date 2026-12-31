@@ -10,6 +10,7 @@ import android.media.AudioTrack
 class UnifyAudioPlayback(
     private val sampleRateHz: Int = 48_000,
     private val channelCount: Int = 2,
+    private val latencyMs: Int = 100,
 ) {
     private var track: AudioTrack? = null
 
@@ -39,7 +40,7 @@ class UnifyAudioPlayback(
                     .setChannelMask(channelMask)
                     .build(),
             )
-            .setBufferSizeInBytes(minBuf * 2)
+            .setBufferSizeInBytes(maxOf(minBuf, sampleRateHz * channelCount * 2 * latencyMs / 1000))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
         track = audioTrack
@@ -48,8 +49,17 @@ class UnifyAudioPlayback(
     }
 
     fun writePcm(samples: ShortArray, count: Int = samples.size): Int {
-        return track?.write(samples, 0, count) ?: 0
+        val output = track ?: return 0
+        var written = 0
+        while (written < count) {
+            val result = output.write(samples, written, count - written, AudioTrack.WRITE_BLOCKING)
+            if (result <= 0) break
+            written += result
+        }
+        return written
     }
+
+    fun setVolume(volume: Float) { track?.setVolume(volume.coerceIn(0f, 1f)) }
 
     fun stop() {
         try {

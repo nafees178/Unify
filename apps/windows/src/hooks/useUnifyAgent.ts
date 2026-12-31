@@ -93,7 +93,7 @@ export interface MediaSession {
   session_id: string;
   peer_id: string;
   direction: "viewer" | "source";
-  state: "pending" | "active" | "stopped";
+  state: "pending" | "active" | "stopped" | "failed";
   kind: string;
   codec: string;
   width: number;
@@ -103,6 +103,10 @@ export interface MediaSession {
   frames: number;
   dropped_frames: number;
   bytes_received: number;
+  sample_rate_hz: number;
+  channels: number;
+  packet_ms: number;
+  error?: string;
 }
 
 export interface RuntimeSnapshot {
@@ -381,6 +385,18 @@ export function useUnifyAgent() {
     return invoke<string>("publish_health", { peerIdHex });
   };
 
+  const requestWirelessMicrophone = async (peerIdHex: string) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) throw new Error("Unify desktop runtime unavailable");
+    return invoke<string>("request_wireless_microphone", { peerIdHex });
+  };
+
+  const approveWindowsAudio = async (sessionId: string) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) throw new Error("Unify desktop runtime unavailable");
+    return invoke<void>("approve_windows_audio", { sessionId });
+  };
+
   const requestScreenMirror = async (peerIdHex: string, width: number, height: number, fps: number, bitrateKbps: number) => {
     const invoke = getTauriInvoke();
     if (!invoke) throw new Error("Unify desktop runtime unavailable");
@@ -490,6 +506,8 @@ export function useUnifyAgent() {
     setClipboardPaused,
     sendHandoffToPeer,
     publishHealth,
+    requestWirelessMicrophone,
+    approveWindowsAudio,
     requestScreenMirror,
     takeScreenPackets,
     stopMediaSession,

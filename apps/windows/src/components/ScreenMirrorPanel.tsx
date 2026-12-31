@@ -35,7 +35,7 @@ export function ScreenMirrorPanel({ peers, sessions, request, packets, stop }: P
   operations.current = { packets, stop };
   const selected = peers.find(peer => peer.peer_id === target);
   const session = sessions.find(entry => entry.session_id === sessionId && entry.direction === "viewer");
-  const ended = session?.state === "stopped";
+  const ended = session?.state === "stopped" || session?.state === "failed";
   const decoderAvailable = typeof VideoDecoder !== "undefined" && window.isSecureContext;
 
   useEffect(() => {
@@ -119,7 +119,7 @@ export function ScreenMirrorPanel({ peers, sessions, request, packets, stop }: P
     };
   }, [sessionId, decoderAvailable, ended]);
 
-  const live = sessionId !== "" && session?.state !== "stopped";
+  const live = sessionId !== "" && !ended;
   async function start() {
     if (!selected?.online || busy || !decoderAvailable) return;
     setBusy(true); setError(""); setRendered(0);

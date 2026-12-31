@@ -1,3 +1,5 @@
+#[cfg(windows)]
+mod audio_loopback;
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::path::{Path, PathBuf};
@@ -749,6 +751,21 @@ fn publish_health(state: State<'_, AppState>, peer_id_hex: String) -> Result<Str
 }
 
 #[tauri::command]
+async fn request_wireless_microphone(state: State<'_, AppState>, peer_id_hex: String) -> Result<String, String> {
+    state.peer_rt.request_audio(parse_peer_id_hex(&peer_id_hex)?, true).await.map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn approve_windows_audio(state: State<'_, AppState>, session_id: String) -> Result<(), String> {
+    let pending = state.peer_rt.snapshot().media_sessions.into_iter().any(|session| session.session_id == session_id && session.kind == "windows_audio" && session.direction == "source" && session.state == "pending");
+    if !pending { return Err("Audio request expired".into()); }
+    #[cfg(windows)]
+    { audio_loopback::start_loopback(state.peer_rt.clone(), state.tokio_rt.handle().clone(), session_id) }
+    #[cfg(not(windows))]
+    { Err("Windows loopback is unavailable".into()) }
+}
+
+#[tauri::command]
 async fn request_screen_mirror(state: State<'_, AppState>, peer_id_hex: String, width: u32, height: u32, fps: u32, bitrate_kbps: u32) -> Result<String, String> {
     state.peer_rt.request_screen_mirror(parse_peer_id_hex(&peer_id_hex)?, width, height, fps, bitrate_kbps).await.map_err(|e| e.to_string())
 }
@@ -958,6 +975,8 @@ fn main() {
             apply_clipboard_text,
             get_local_health,
             publish_health,
+            request_wireless_microphone,
+            approve_windows_audio,
             request_screen_mirror,
             take_screen_packets,
             stop_media_session,

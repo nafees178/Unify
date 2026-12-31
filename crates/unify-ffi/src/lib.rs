@@ -1,7 +1,7 @@
 use bytes::BytesMut;
 use chrono::Utc;
 use jni::objects::{JByteArray, JClass, JString};
-use jni::sys::{jint, jlong, jstring};
+use jni::sys::{jbyteArray, jint, jlong, jstring};
 use jni::JNIEnv;
 use rustls_pki_types::ServerName;
 use std::fs;
@@ -993,6 +993,68 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendFileToPeer(
         Ok(format!("ok:file_sent ({bytes} bytes)"))
     })();
     return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeRequestAudio(
+    mut env: JNIEnv, _class: JClass, peer: JString,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let peer = parse_peer_id(&jstr(&mut env, peer)?)?;
+        runtime().block_on(active_peer_rt()?.request_audio(peer, false)).map_err(|e| e.to_string())
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeStartAudioSource(
+    mut env: JNIEnv, _class: JClass, session: JString, channels: jint,
+) -> jstring {
+    let result = (|| -> Result<(), String> {
+        let id = jstr(&mut env, session)?;
+        runtime().block_on(active_peer_rt()?.start_audio_source(&id, u32::try_from(channels).map_err(|e| e.to_string())?)).map_err(|e| e.to_string())
+    })();
+    return_jstring(&mut env, match result { Ok(()) => "ok".into(), Err(e) => format!("error:{e}") })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendAudioPacket(
+    mut env: JNIEnv, _class: JClass, session: JString, sequence: jlong, timestamp: jlong, data: JByteArray,
+) -> jint {
+    let result = (|| -> Result<(), String> {
+        let id = jstr(&mut env, session)?;
+        let bytes = env.convert_byte_array(&data).map_err(|e| e.to_string())?;
+        runtime().block_on(active_peer_rt()?.send_audio_packet(&id, u64::try_from(sequence).map_err(|e| e.to_string())?, u64::try_from(timestamp).map_err(|e| e.to_string())?, bytes)).map_err(|e| e.to_string())
+    })();
+    if result.is_ok() { 1 } else { 0 }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeTakeAudioPackets(
+    mut env: JNIEnv, _class: JClass, session: JString,
+) -> jbyteArray {
+    let bytes = (|| -> Result<Vec<u8>, String> {
+        let id = jstr(&mut env, session)?;
+        Ok(active_peer_rt()?.take_audio_packets(&id).into_iter().flat_map(|packet| packet.encoded).collect())
+    })().unwrap_or_default();
+    env.byte_array_from_slice(&bytes).map(|array| array.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeMediaSessionAlive(
+    mut env: JNIEnv, _class: JClass, session: JString,
+) -> jint {
+    if let (Ok(rt), Ok(id)) = (active_peer_rt(), jstr(&mut env, session)) { if rt.media_session_alive(&id) { return 1; } }
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeFailMediaSession(
+    mut env: JNIEnv, _class: JClass, session: JString, message: JString,
+) {
+    if let (Ok(rt), Ok(id), Ok(message)) = (active_peer_rt(), jstr(&mut env, session), jstr(&mut env, message)) {
+        rt.fail_media_session(&id, message.chars().take(160).collect());
+    }
 }
 
 #[unsafe(no_mangle)]
