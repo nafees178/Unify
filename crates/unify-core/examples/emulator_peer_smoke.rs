@@ -11,6 +11,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let received = qr_path.with_extension("received");
     let sample = qr_path.with_extension("sample.txt");
     let gallery_sample = qr_path.with_extension("png");
+    let sync_sample = qr_path.with_extension("sync.bin");
+    std::fs::write(&sync_sample, vec![0x51; 2 * 1024 * 1024 + 31])?;
     std::fs::write(&sample, b"Unify emulator file transfer verification\n")?;
     let rt = PeerRuntime::open_in_memory("Unify smoke peer", "desktop", received)?;
     rt.start("127.0.0.1:0").await?;
@@ -52,7 +54,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else { tokio::time::sleep(std::time::Duration::from_millis(100)).await; }
         }
     });
-    println!("Paired. Commands: clipboard, ring, stop, note, handoff, volume-up, volume-down, allow-notifications, list-notifications, send-notification, allow-files, file, list-transfers, allow-health, list-health, share-health, browse-gallery, share-gallery, download-gallery, quit");
+    println!("Paired. Commands: clipboard, ring, stop, note, handoff, volume-up, volume-down, allow-notifications, list-notifications, send-notification, allow-files, file, list-transfers, allow-health, list-health, share-health, browse-gallery, share-gallery, download-gallery, sync, sync-change, quit");
     for line in lines {
         let command = line?;
         let result = match command.trim() {
@@ -92,6 +94,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     },
                     Err(error) => Err(error),
                 }
+            }
+            "sync" | "sync-change" => {
+                if command.trim() == "sync-change" { std::fs::write(&sync_sample, vec![0x52; 2 * 1024 * 1024 + 31])?; }
+                let outcome = rt.sync_staged_file(peer, &sync_sample, "nested/synthetic-sync.bin".into()).await;
+                println!("Sync outcome: {outcome:?}");
+                outcome.map(|_| ())
             }
             "file" => rt.send_file(peer, &sample, "unify-smoke.txt").await.map(|_| ()),
             "list-transfers" => { println!("{:?}", rt.snapshot().transfers); continue; }

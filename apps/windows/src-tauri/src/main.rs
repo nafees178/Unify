@@ -769,6 +769,7 @@ async fn run_native_actions(peer_rt: PeerRuntime) {
         if last_health.elapsed() >= std::time::Duration::from_secs(30) { sample_health(&peer_rt); last_health = std::time::Instant::now(); }
         while let Some(request) = peer_rt.try_take_native_action() {
             let result = match request.action {
+                NativeAction::SyncProviderProbe { .. } | NativeAction::SyncProviderCommit { .. } => Err(unify_types::UnifyError::Unsupported("Document providers are unavailable on Windows".into())),
                 NativeAction::GalleryDownload { .. } => Err(unify_types::UnifyError::Unsupported("Windows gallery sharing is unavailable".into())),
                 NativeAction::Media { command } => {
                     match send_media_key(command) {

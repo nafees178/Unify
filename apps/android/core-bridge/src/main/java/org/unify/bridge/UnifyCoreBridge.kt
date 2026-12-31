@@ -104,6 +104,9 @@ object UnifyCoreBridge {
     external fun nativeBrowseGallery(peerIdHex: String, offset: Int, search: String, album: String, mediaType: String): String
     external fun nativeRequestGalleryDownload(peerIdHex: String, itemJson: String): String
     external fun nativeSendGalleryFile(peerIdHex: String, itemId: String, downloadId: String, path: String): String
+    external fun nativeSetSyncProvider(peerIdHex: String, root: String): String
+    external fun nativeSyncProviderAuthorized(peerIdHex: String, root: String): Int
+    external fun nativeCompleteActionValue(requestId: String, value: String)
     external fun nativeSyncStagedFile(peerIdHex: String, path: String, relativePath: String): String
     external fun nativeSendMediaToPeer(peerIdHex: String, command: String): String
     external fun nativeSendRingToPeer(peerIdHex: String, start: Int): String

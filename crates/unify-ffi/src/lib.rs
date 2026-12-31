@@ -996,6 +996,44 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendFileToPeer(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSetSyncProvider(
+    mut env: JNIEnv, _class: JClass, peer: JString, root: JString,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let id = parse_peer_id(&jstr(&mut env, peer)?)?;
+        let root = jstr(&mut env, root)?;
+        active_peer_rt()?.set_sync_provider(id, if root.is_empty() { None } else { Some(&root) }).map_err(|e| e.to_string())?;
+        Ok("ok:sync_destination_updated".into())
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSyncProviderAuthorized(
+    mut env: JNIEnv, _class: JClass, peer: JString, root: JString,
+) -> jint {
+    let allowed = (|| -> Result<bool, String> {
+        let id = parse_peer_id(&jstr(&mut env, peer)?)?;
+        let root = jstr(&mut env, root)?;
+        Ok(active_peer_rt()?.sync_provider_authorized(id, &root))
+    })().unwrap_or(false);
+    if allowed { 1 } else { 0 }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeCompleteActionValue(
+    mut env: JNIEnv, _class: JClass, request: JString, value: JString,
+) {
+    if let (Ok(rt), Ok(id), Ok(value)) = (active_peer_rt(), jstr(&mut env, request), jstr(&mut env, value)) {
+        let result = match value.as_str() {
+            "needed" | "unchanged" | "copied" | "conflict" => Ok(value),
+            _ => Err(unify_types::UnifyError::OsRestricted("document provider operation failed".into())),
+        };
+        rt.complete_native_action_value(&id, result);
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSyncStagedFile(
     mut env: JNIEnv, _class: JClass, peer: JString, path: JString, relative: JString,
 ) -> jstring {

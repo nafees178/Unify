@@ -30,6 +30,8 @@ import org.unify.app.MainActivity
 import org.unify.app.discovery.UnifyDiscovery
 import org.unify.app.media.UnifyGallery
 import org.unify.app.storage.UnifyDocuments
+import org.unify.app.storage.UnifySyncDestination
+import android.net.Uri
 import org.unify.bridge.UnifyCoreBridge
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -241,6 +243,29 @@ class UnifyPeerService : Service() {
         val request = JSONObject(raw)
         val requestId = request.getString("request_id")
         val action = request.getJSONObject("action")
+        if (action.getString("kind") in setOf("sync_provider_probe", "sync_provider_commit")) {
+            val value = runCatching {
+                val peer = request.getString("from_peer")
+                val root = action.getString("root")
+                val tree = Uri.parse(root)
+                val authorized = {
+                    check(System.currentTimeMillis() < request.getLong("expires_at_ms")) { "Sync request expired" }
+                    check(UnifyCoreBridge.nativeSyncProviderAuthorized(peer, root) == 1) { "Receive folder authorization withdrawn" }
+                    check(contentResolver.persistedUriPermissions.any { it.uri == tree && it.isReadPermission && it.isWritePermission }) { "Document access revoked" }
+                }
+                authorized()
+                val path = action.getString("relative_path")
+                val hash = action.getString("hash")
+                val size = action.getLong("size_bytes")
+                if (action.getString("kind") == "sync_provider_probe") {
+                    UnifySyncDestination.probe(contentResolver, tree, path, hash, size, authorized)
+                } else {
+                    UnifySyncDestination.commit(contentResolver, tree, path, hash, size, File(action.getString("staged_path")), authorized)
+                }
+            }.getOrDefault("failed")
+            UnifyCoreBridge.nativeCompleteActionValue(requestId, value)
+            return
+        }
         val success = try {
             withContext(Dispatchers.Main) {
                 if (request.getLong("expires_at_ms") <= System.currentTimeMillis()) {

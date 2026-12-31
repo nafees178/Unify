@@ -104,6 +104,43 @@ async fn three_peer_symmetric_ecosystem_phone_tablet_without_pc() {
     assert_eq!(phone.sync_folder_to_peer(tablet.local_peer_id(), &source_folder).await.unwrap().skipped_unchanged, 1);
     tablet.set_sync_destination(phone.local_peer_id(), None).unwrap();
     assert!(phone.sync_folder_to_peer(tablet.local_peer_id(), &source_folder).await.is_err());
+    // Document providers participate in the same authenticated comparison and verified transfer.
+    let provider_root = "content://synthetic.documents/tree/authorized";
+    tablet.set_sync_provider(phone.local_peer_id(), Some(provider_root)).unwrap();
+    assert!(tablet.sync_provider_authorized(phone.local_peer_id(), provider_root));
+    let source = source_folder.join("nested/data.txt");
+    let payload = vec![0x51; 2 * 1024 * 1024 + 31];
+    fs::write(&source, &payload).unwrap();
+    let sender = phone.clone();
+    let recipient = tablet.local_peer_id();
+    let document_sync = tokio::spawn(async move { sender.sync_staged_file(recipient, &source, "nested/data.txt".into()).await });
+    let probe = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(action) = tablet.try_take_native_action() { break action; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    assert!(matches!(probe.action, NativeAction::SyncProviderProbe { ref root, ref relative_path, size_bytes, .. }
+        if root == provider_root && relative_path == "nested/data.txt" && size_bytes == payload.len() as u64));
+    assert!(tablet.complete_native_action_value(&probe.request_id, Ok("needed".into())));
+    let commit = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(action) = tablet.try_take_native_action() { break action; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    let NativeAction::SyncProviderCommit { root, staged_path, relative_path, size_bytes, .. } = commit.action else { panic!("expected provider commit"); };
+    assert_eq!(root, provider_root);
+    assert_eq!(relative_path, "nested/data.txt");
+    assert_eq!(size_bytes, payload.len() as u64);
+    assert_eq!(fs::read(&staged_path).unwrap(), payload);
+    assert!(!document_sync.is_finished());
+    assert!(tablet.complete_native_action_value(&commit.request_id, Ok("conflict".into())));
+    assert_eq!(document_sync.await.unwrap().unwrap(), unify_sync::CopyOutcome::ConflictCopy);
+    assert!(!std::path::Path::new(&staged_path).exists());
+    tablet.set_sync_provider(phone.local_peer_id(), None).unwrap();
+    assert!(!tablet.sync_provider_authorized(phone.local_peer_id(), provider_root));
+    assert!(phone.sync_folder_to_peer(tablet.local_peer_id(), &source_folder).await.is_err());
     tablet.set_native_permission(phone.local_peer_id(), "files", true).unwrap();
 
     let gallery: Vec<_> = (0..35).map(|i| unify_protocol::v1::GalleryItem {
