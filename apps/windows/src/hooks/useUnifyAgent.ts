@@ -58,6 +58,8 @@ export interface RuntimeTrustedPeer {
   last_seen_ms: number | null;
   grant_epoch: number;
   allowed_native_actions: string[];
+  health: { battery_percent: number | null; charging: boolean | null; storage_free_bytes: number | null; storage_total_bytes: number | null; sampled_at_ms: number; stale_after_ms: number } | null;
+  rtt_ms: number | null;
 }
 
 export interface RuntimeSnapshot {
@@ -302,6 +304,12 @@ export function useUnifyAgent() {
     return invoke<string>("send_clip_to_peer", { peerIdHex, text });
   };
 
+  const publishHealth = async (peerIdHex: string) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) throw new Error("Unify desktop runtime unavailable");
+    return invoke<string>("publish_health", { peerIdHex });
+  };
+
   const sendMediaToPeer = async (peerIdHex: string, command: string) => {
     const invoke = getTauriInvoke();
     if (!invoke) throw new Error("Unify desktop runtime unavailable");
@@ -369,6 +377,7 @@ export function useUnifyAgent() {
     setNativePermission,
     setClipboardPaused,
     sendHandoffToPeer,
+    publishHealth,
     sendMediaToPeer,
     resolveHandoff,
     listLocalInterfaces,

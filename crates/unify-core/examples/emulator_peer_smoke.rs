@@ -32,7 +32,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             break unify_types::PeerId::from_bytes(&hex::decode(peer_id)?)?;
         }
     };
-    println!("Paired. Commands: clipboard, ring, stop, note, handoff, volume-up, volume-down, allow-notifications, list-notifications, send-notification, allow-files, file, list-transfers, quit");
+    println!("Paired. Commands: clipboard, ring, stop, note, handoff, volume-up, volume-down, allow-notifications, list-notifications, send-notification, allow-files, file, list-transfers, allow-health, list-health, share-health, quit");
     for line in lines {
         let command = line?;
         let result = match command.trim() {
@@ -45,6 +45,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "volume-down" => rt.send_media_command(peer, "vol_down").await,
             "allow-notifications" => rt.set_native_permission(peer, "notifications", true),
             "allow-files" => rt.set_native_permission(peer, "files", true),
+            "allow-health" => rt.set_native_permission(peer, "health", true),
+            "share-health" => { rt.update_local_health(Some(68), true, Some((100_000, 200_000))); rt.publish_local_health(peer).await }
+            "list-health" => { println!("{:?}", rt.snapshot().trusted_peers); continue; }
             "file" => rt.send_file(peer, &sample, "unify-smoke.txt").await.map(|_| ()),
             "list-transfers" => { println!("{:?}", rt.snapshot().transfers); continue; }
 

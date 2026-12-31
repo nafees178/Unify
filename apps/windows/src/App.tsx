@@ -410,10 +410,19 @@ export function App() {
                   >
                     <div>
                       <strong>{p.name}</strong> ({p.peer_id_short}) · {p.device_type}
-                      {(["ring", "clipboard", "handoff", "media", "notifications", "files"] as const).map(feature => (
+                      {agent.runtimeState?.trusted_peers.filter(peer => peer.peer_id === p.peer_id).map(peer => (
+                        <div key={peer.peer_id} style={{ fontSize: 12 }}>
+                          {peer.health && <span>Battery {peer.health.battery_percent ?? "—"}% {peer.health.charging ? " · Charging" : ""} {peer.health.stale_after_ms <= Date.now() ? " · Stale" : ""}</span>}
+                          {peer.health?.storage_free_bytes != null && <span> · Free {Math.round(peer.health.storage_free_bytes / 1024 / 1024)} MB</span>}
+                          {peer.rtt_ms != null && <span> · {peer.rtt_ms} ms</span>}
+                        </div>
+                      ))}
+                      <button type="button" onClick={() => void agent.publishHealth(p.peer_id).then(setDirectActionStatus).catch(error => setPairError(String(error)))}>Send Health</button>
+
+                      {(["ring", "clipboard", "handoff", "media", "notifications", "files", "health", "health_share"] as const).map(feature => (
                         <label key={feature} style={{ display: "block", fontSize: 12 }}>
                           <input type="checkbox" checked={agent.runtimeState?.trusted_peers.find(peer => peer.peer_id === p.peer_id)?.allowed_native_actions?.includes(feature) ?? false}
-                            onChange={e => void agent.setNativePermission(p.peer_id, feature, e.target.checked).catch(error => setPairError(String(error)))} /> Allow incoming {feature}
+                            onChange={e => void agent.setNativePermission(p.peer_id, feature, e.target.checked).catch(error => setPairError(String(error)))} /> {feature === "health_share" ? "Share my health" : feature === "files" ? "Auto-accept incoming files" : "Allow incoming " + feature}
                         </label>
                       ))}
                     </div>

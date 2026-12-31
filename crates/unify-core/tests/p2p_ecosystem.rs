@@ -173,6 +173,17 @@ async fn three_peer_symmetric_ecosystem_phone_tablet_without_pc() {
     phone.send_notification(target_id, notification).await.unwrap();
     assert!(tablet.snapshot().forwarded_notifications.is_empty());
 
+    phone.update_local_health(Some(63), true, Some((10_000, 20_000)));
+    assert!(phone.publish_local_health(target_id).await.is_err());
+    tablet.set_native_permission(phone.local_peer_id(), "health", true).unwrap();
+    phone.publish_local_health(target_id).await.unwrap();
+    let health = tablet.snapshot().trusted_peers[0].health.clone().unwrap();
+    assert_eq!(health.battery_percent, Some(63));
+    assert_eq!(health.charging, Some(true));
+    assert_eq!(health.storage_free_bytes, Some(10_000));
+    tablet.set_native_permission(phone.local_peer_id(), "health", false).unwrap();
+    assert!(tablet.snapshot().trusted_peers[0].health.is_none());
+
     // 3. Pair PC with Phone and Tablet simultaneously.
     let mut pc_rx = pc.subscribe();
     let (p_pc_view, p_pc_task) = phone.request_pairing(format!("127.0.0.1:{pc_port}")).await.unwrap();
@@ -298,7 +309,16 @@ async fn persistent_peer_reconnects_after_restart_and_endpoint_change() {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }).await.expect("automatically authenticate discovered peer after restart");
+    phone2.set_native_permission(tablet_id, "health_share", true).unwrap();
+    tablet2.set_native_permission(phone2.local_peer_id(), "health", true).unwrap();
+    phone2.update_local_health(Some(75), false, None);
     phone2.send_note(tablet_id, "survived restart and port change").await.unwrap();
+    tokio::time::timeout(Duration::from_secs(25), async {
+        loop {
+            if tablet2.snapshot().trusted_peers[0].health.as_ref().is_some_and(|h| h.battery_percent == Some(75)) { break; }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await.expect("automatic health sharing after opting in");
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(tablet2.list_notes(10).unwrap()[0].body, "survived restart and port change");
     assert!(phone2.snapshot().discovered_peers.is_empty());

@@ -490,8 +490,15 @@ private fun HomeTab(
                             "• $pName ($pType · $pShort) · ${if (pOnline) "Connected" else "Saved"}",
                             style = MaterialTheme.typography.bodyMedium,
                         )
+                        p.optJSONObject("health")?.let { health ->
+                            val stale = health.optLong("stale_after_ms") <= System.currentTimeMillis()
+                            val battery = if (health.isNull("battery_percent")) "Battery unavailable" else "Battery " + health.optInt("battery_percent") + "%" + if (health.optBoolean("charging")) " · Charging" else ""
+                            Text(battery + if (stale) " · Stale" else "", style = MaterialTheme.typography.bodySmall)
+                            if (!health.isNull("storage_free_bytes")) Text("Free storage: " + (health.optLong("storage_free_bytes") / 1024 / 1024) + " MB")
+                        }
+                        if (!p.isNull("rtt_ms")) Text("Latency: " + p.optLong("rtt_ms") + " ms", style = MaterialTheme.typography.bodySmall)
                         val allowed = p.optJSONArray("allowed_native_actions") ?: JSONArray()
-                        listOf("ring" to "Allow incoming ring", "clipboard" to "Allow incoming clipboard", "handoff" to "Allow incoming links", "media" to "Allow remote media control", "notifications" to "Allow incoming notifications", "files" to "Auto-accept files from this device").forEach { (feature, label) ->
+                        listOf("ring" to "Allow incoming ring", "clipboard" to "Allow incoming clipboard", "handoff" to "Allow incoming links", "media" to "Allow remote media control", "notifications" to "Allow incoming notifications", "files" to "Auto-accept files from this device", "health" to "Allow device health reports", "health_share" to "Share my health with this device").forEach { (feature, label) ->
                             val enabled = (0 until allowed.length()).any { allowed.optString(it) == feature }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Switch(checked = enabled, onCheckedChange = { value ->
@@ -1039,17 +1046,16 @@ private fun ToolsTab(
             Text("Device Health & Find Device", style = MaterialTheme.typography.titleMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
-                    enabled = inviteJson.isNotBlank(),
+                    enabled = activePeerId != null,
                     onClick = {
-                        val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
-                        val pct = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
-                        val chg = if (bm?.isCharging == true) 1 else 0
-                        onStatus("Sending battery health snapshot...")
+                        val id = activePeerId ?: return@Button
                         scope.launch {
-                            val res = withContext(Dispatchers.IO) {
-                                UnifyCoreBridge.nativeSendHealth(targetAddr, inviteJson, pct, chg)
-                            }
-                            onStatus(res)
+                            onStatus(withContext(Dispatchers.IO) {
+                                val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+                                val fs = android.os.StatFs(context.filesDir.path)
+                                UnifyCoreBridge.nativeUpdateLocalHealth(bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1, if (bm?.isCharging == true) 1 else 0, fs.availableBytes, fs.totalBytes)
+                                UnifyCoreBridge.nativePublishHealth(id)
+                            })
                         }
                     },
                 ) {

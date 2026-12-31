@@ -205,7 +205,7 @@ class UnifyPeerService : Service() {
                 pollJob = serviceScope.launch {
                     var cycles = 0
                     while (isActive) {
-                        if (cycles++ % 20 == 0) discovery.refreshKnownPeers()
+                        if (cycles++ % 20 == 0) { discovery.refreshKnownPeers(); sampleHealth() }
                         refreshSnapshot()
                         delay(1500)
                     }
@@ -359,6 +359,15 @@ class UnifyPeerService : Service() {
             .setContentIntent(open).setAutoCancel(true).build()
         manager.notify(4204, notification)
         notifiedFiles = ids
+    }
+
+    private fun sampleHealth() {
+        try {
+            val battery = getSystemService(Context.BATTERY_SERVICE) as? android.os.BatteryManager
+            val percent = battery?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+            val fs = android.os.StatFs(filesDir.path)
+            UnifyCoreBridge.nativeUpdateLocalHealth(percent, if (battery?.isCharging == true) 1 else 0, fs.availableBytes, fs.totalBytes)
+        } catch (e: Exception) { Log.w(TAG, "Health sample unavailable", e) }
     }
 
     private fun detectDeviceType(): String {

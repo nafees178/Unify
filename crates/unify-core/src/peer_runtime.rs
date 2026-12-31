@@ -67,6 +67,16 @@ pub struct PendingPairingView {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HealthView {
+    pub battery_percent: Option<u32>,
+    pub charging: Option<bool>,
+    pub storage_free_bytes: Option<u64>,
+    pub storage_total_bytes: Option<u64>,
+    pub sampled_at_ms: i64,
+    pub stale_after_ms: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TrustedPeerView {
     pub peer_id: String,
     pub short_id: String,
@@ -78,6 +88,8 @@ pub struct TrustedPeerView {
     pub grant_epoch: u64,
     pub supported_features: Vec<String>,
     pub allowed_native_actions: Vec<String>,
+    pub health: Option<HealthView>,
+    pub rtt_ms: Option<u64>,
 }
 
 /// Truthful capability matrix derived from local & remote device types.
@@ -214,7 +226,7 @@ pub enum NativeAction {
     Media { command: String },
 }
 
-const NATIVE_FEATURES: &[&str] = &["ring", "clipboard", "handoff", "media", "notifications", "files"];
+const NATIVE_FEATURES: &[&str] = &["ring", "clipboard", "handoff", "media", "notifications", "files", "health", "health_share"];
 
 impl NativeAction {
     fn feature(&self) -> &'static str {
@@ -341,6 +353,9 @@ struct SharedState {
     peer_endpoints: HashMap<PeerId, String>,
     route_last_saved: HashMap<PeerId, i64>,
     connected_peers: HashMap<PeerId, i64>,
+    peer_rtt: HashMap<PeerId, u64>,
+    local_health: Option<v1::HealthSnapshot>,
+    last_health_send: HashMap<PeerId, i64>,
     pending_pairings: HashMap<String, PendingApproval>,
     incoming_files: HashMap<(PeerId, Vec<u8>), Arc<Mutex<Option<IncomingFile>>>>,
     pending_native_actions: HashMap<String, oneshot::Sender<Result<(), UnifyError>>>,
@@ -443,6 +458,9 @@ impl PeerRuntime {
                 peer_endpoints,
                 route_last_saved,
                 connected_peers: HashMap::new(),
+                peer_rtt: HashMap::new(),
+                local_health: None,
+                last_health_send: HashMap::new(),
                 pending_pairings: HashMap::new(),
                 incoming_files: HashMap::new(),
                 pending_native_actions: HashMap::new(),
@@ -528,6 +546,34 @@ impl PeerRuntime {
         if !visible_handoffs(&st).iter().any(|offer| offer.activity_id == activity_id) { return Err(UnifyError::NotFound("handoff is no longer available".into())); }
         if !st.db.resolve_handoff(&id, if opened { "opened" } else { "declined" }, Utc::now().timestamp_millis())? { return Err(UnifyError::NotFound("handoff already resolved".into())); }
         Ok(())
+    }
+
+    pub fn update_local_health(&self, battery: Option<u32>, charging: bool, storage: Option<(u64, u64)>) {
+        let mut st = self.inner.lock().unwrap();
+        let battery = battery.filter(|pct| *pct <= 100);
+        let storage = storage.filter(|(free, total)| *total > 0 && free <= total);
+        st.local_health = Some(v1::HealthSnapshot {
+            online: true, has_battery: battery.is_some(), battery_percent: battery.unwrap_or(0), charging,
+            has_storage: storage.is_some(), storage_free_bytes: storage.map(|(free, _)| free).unwrap_or(0),
+            storage_total_bytes: storage.map(|(_, total)| total).unwrap_or(0), route_label: String::new(), rtt_ms: 0,
+        });
+    }
+
+    pub async fn publish_local_health(&self, peer_id: PeerId) -> Result<(), UnifyError> {
+        let sample = self.inner.lock().unwrap().local_health.clone().ok_or_else(|| UnifyError::Unsupported("local health sample unavailable".into()))?;
+        self.send_health(peer_id, sample).await
+    }
+
+    async fn maybe_publish_health(&self, peer_id: PeerId) {
+        let should_send = {
+            let mut st = self.inner.lock().unwrap();
+            let now = Utc::now().timestamp_millis();
+            let allowed = st.db.get_peer(&peer_id).ok().flatten().is_some_and(|peer| native_permission(&st.db, &peer, "health_share").unwrap_or(false));
+            let ready = allowed && st.local_health.is_some() && !st.last_health_send.get(&peer_id).is_some_and(|last| now - last < 60_000);
+            if ready { st.last_health_send.insert(peer_id, now); }
+            ready
+        };
+        if should_send { let _ = tokio::time::timeout(std::time::Duration::from_secs(5), self.publish_local_health(peer_id)).await; }
     }
 
     pub fn set_clipboard_paused(&self, paused: bool) -> Result<(), UnifyError> {
@@ -750,7 +796,8 @@ impl PeerRuntime {
                             probes.spawn(async move {
                                 let started = Utc::now().timestamp_millis();
                                 let result = tokio::time::timeout(std::time::Duration::from_secs(8), rt.ping_peer(peer_id)).await;
-                                if !matches!(result, Ok(Ok(()))) {
+                                if matches!(result, Ok(Ok(()))) { rt.maybe_publish_health(peer_id).await; }
+                                else {
                                     let mut st = rt.inner.lock().unwrap();
                                     if st.connected_peers.get(&peer_id).is_some_and(|seen| *seen <= started) {
                                         st.connected_peers.remove(&peer_id);
@@ -836,6 +883,9 @@ impl PeerRuntime {
             .map(|p| {
                 let supported_features = supported_features_for_pair(&local_type, &p.device_type);
                 let allowed_native_actions = NATIVE_FEATURES.iter().filter(|feature| native_permission(&st.db, &p, feature).unwrap_or(false)).map(|feature| feature.to_string()).collect();
+                let health = if native_permission(&st.db, &p, "health").unwrap_or(false) {
+                    st.db.last_health_sample(&p.peer_id).ok().flatten().and_then(|(_, json, _)| serde_json::from_str(&json).ok())
+                } else { None };
                 TrustedPeerView {
                     peer_id: p.peer_id.to_hex(),
                     short_id: p.peer_id.short_hex(),
@@ -846,6 +896,8 @@ impl PeerRuntime {
                     last_seen_ms: p.last_seen,
                     grant_epoch: p.grant_epoch.0,
                     allowed_native_actions,
+                    health,
+                    rtt_ms: st.peer_rtt.get(&p.peer_id).copied(),
                     supported_features,
                 }
             })
@@ -943,6 +995,8 @@ impl PeerRuntime {
         }
         let _ = st.db.revoke_peer(peer_id)?;
         st.connected_peers.remove(peer_id);
+        st.peer_rtt.remove(peer_id);
+        st.last_health_send.remove(peer_id);
         st.peer_endpoints.remove(peer_id);
         st.route_last_saved.remove(peer_id);
         let _ = st.db.record_audit(
@@ -1536,6 +1590,26 @@ impl PeerRuntime {
                 let _ = self.event_tx.send(PeerEvent::HandoffReceived { from_peer: sender_id.to_hex(), url });
                 self.write_pending_handoff(stream, local_id, sender_id, env.message_id).await?;
             }
+            Some(v1::envelope::Payload::HealthSnapshot(sample)) => {
+                if sample.has_battery && sample.battery_percent > 100 || sample.has_storage && (sample.storage_total_bytes == 0 || sample.storage_free_bytes > sample.storage_total_bytes) {
+                    return Err(UnifyError::InvalidArgument("invalid device health sample".into()));
+                }
+                {
+                    let st = self.inner.lock().unwrap();
+                    let peer = st.db.get_peer(&sender_id)?.ok_or_else(|| UnifyError::Untrusted("unknown peer".into()))?;
+                    if !native_permission(&st.db, &peer, "health")? { return Err(UnifyError::PermissionRequired("allow incoming health on receiving device".into())); }
+                    let view = HealthView {
+                        battery_percent: sample.has_battery.then_some(sample.battery_percent),
+                        charging: sample.has_battery.then_some(sample.charging),
+                        storage_free_bytes: sample.has_storage.then_some(sample.storage_free_bytes),
+                        storage_total_bytes: sample.has_storage.then_some(sample.storage_total_bytes),
+                        sampled_at_ms: now, stale_after_ms: now + 120_000,
+                    };
+                    let json = serde_json::to_string(&view).map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+                    st.db.save_health_sample(&sender_id, now, &json, now + 120_000)?;
+                }
+                self.write_ack(stream, local_id, sender_id, env.message_id).await?;
+            }
             Some(v1::envelope::Payload::MediaCommand(media)) => {
                 if !valid_media_command(&media.command) { return Err(UnifyError::Unsupported("unknown media command".into())); }
                 self.execute_native_action(sender_id, NativeAction::Media { command: media.command.clone() }).await?;
@@ -1846,6 +1920,7 @@ impl PeerRuntime {
     pub async fn ping_peer(&self, peer_id: PeerId) -> Result<(), UnifyError> {
         let local_id = self.local_peer_id();
         let mut tls = self.connect_trusted_peer(peer_id).await?;
+        let started = std::time::Instant::now();
         let nonce: u64 = rand::random();
         let ping = v1::Envelope {
             protocol_major: PROTOCOL_MAJOR,
@@ -1865,6 +1940,7 @@ impl PeerRuntime {
         if resp.message_kind != v1::MessageKind::Pong as i32 || resp.protocol_major != PROTOCOL_MAJOR || resp.sender_id != peer_id.as_bytes() || resp.recipient_id != local_id.as_bytes() || !matches!(resp.payload, Some(v1::envelope::Payload::Pong(pong)) if pong.nonce == nonce) {
             return Err(UnifyError::Untrusted("heartbeat response did not match authenticated peer".into()));
         }
+        self.inner.lock().unwrap().peer_rtt.insert(peer_id, started.elapsed().as_millis() as u64);
         self.mark_peer_reachable(peer_id);
         Ok(())
     }
@@ -1972,6 +2048,21 @@ impl PeerRuntime {
         write_envelope(&mut tls, &env, MAX_FRAME_BYTES).await?;
         let mut buf = BytesMut::new();
         Self::read_operation_result(&mut tls, &mut buf, &env).await?;
+        self.mark_peer_reachable(peer_id);
+        Ok(())
+    }
+
+    pub async fn send_health(&self, peer_id: PeerId, sample: v1::HealthSnapshot) -> Result<(), UnifyError> {
+        let mut tls = self.connect_trusted_peer(peer_id).await?;
+        let env = v1::Envelope {
+            protocol_major: PROTOCOL_MAJOR, protocol_minor: PROTOCOL_MINOR,
+            message_id: OperationId::new().as_bytes().to_vec(),
+            sender_id: self.local_peer_id().as_bytes().to_vec(), recipient_id: peer_id.as_bytes().to_vec(),
+            module_id: "m16.health".into(), message_kind: v1::MessageKind::Event as i32, schema_version: 1,
+            payload: Some(v1::envelope::Payload::HealthSnapshot(sample)), ..Default::default()
+        };
+        write_envelope(&mut tls, &env, MAX_FRAME_BYTES).await?;
+        Self::read_operation_result(&mut tls, &mut BytesMut::new(), &env).await?;
         self.mark_peer_reachable(peer_id);
         Ok(())
     }

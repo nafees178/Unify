@@ -692,10 +692,38 @@ fn play_ring_sound() -> bool {
     false
 }
 
+fn sample_health(peer_rt: &PeerRuntime) {
+    let power = get_local_health();
+    let battery = power["battery_percent"].as_u64().and_then(|n| u32::try_from(n).ok());
+    let charging = power["charging"].as_bool().unwrap_or(false);
+    #[cfg(target_os = "windows")]
+    let storage = {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        unsafe extern "system" { fn GetDiskFreeSpaceExW(directory: *const u16, available: *mut u64, total: *mut u64, free: *mut u64) -> i32; }
+        let path: Vec<u16> = default_data_dir().as_os_str().encode_wide().chain([0]).collect();
+        let (mut available, mut total, mut free) = (0, 0, 0);
+        if unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut available, &mut total, &mut free) } != 0 { Some((available, total)) } else { None }
+    };
+    #[cfg(not(target_os = "windows"))]
+    let storage = None;
+    peer_rt.update_local_health(battery, charging, storage);
+}
+
+#[tauri::command]
+fn publish_health(state: State<'_, AppState>, peer_id_hex: String) -> Result<String, String> {
+    sample_health(&state.peer_rt);
+    state.tokio_rt.block_on(state.peer_rt.publish_local_health(parse_peer_id_hex(&peer_id_hex)?)).map_err(|e| e.to_string())?;
+    Ok("Health snapshot delivered".into())
+}
+
 async fn run_native_actions(peer_rt: PeerRuntime) {
     let mut ring_until = None;
     let mut last_beep = std::time::Instant::now();
+    sample_health(&peer_rt);
+    let mut last_health = std::time::Instant::now();
     loop {
+        if last_health.elapsed() >= std::time::Duration::from_secs(30) { sample_health(&peer_rt); last_health = std::time::Instant::now(); }
         while let Some(request) = peer_rt.try_take_native_action() {
             let result = match request.action {
                 NativeAction::Media { command } => {
@@ -846,6 +874,7 @@ fn main() {
             read_clipboard_text,
             apply_clipboard_text,
             get_local_health,
+            publish_health,
             get_host_status,
             start_host_agent,
             stop_host_agent,

@@ -1048,6 +1048,30 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendNotificationTo
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeUpdateLocalHealth(
+    _env: JNIEnv, _class: JClass, battery: jint, charging: jint, free: jni::sys::jlong, total: jni::sys::jlong,
+ ) {
+    if let Ok(rt) = active_peer_rt() {
+        let battery = u32::try_from(battery).ok();
+        let storage = u64::try_from(free).ok().zip(u64::try_from(total).ok());
+        rt.update_local_health(battery, charging != 0, storage);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativePublishHealth(
+    mut env: JNIEnv, _class: JClass, peer: JString,
+ ) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let id = parse_peer_id(&jstr(&mut env, peer)?)?;
+        let rt = active_peer_rt()?;
+        runtime().block_on(rt.publish_local_health(id)).map_err(|e| e.to_string())?;
+        Ok("ok:health_delivered".into())
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendMediaToPeer(
     mut env: JNIEnv, _class: JClass, peer: JString, command: JString,
  ) -> jstring {

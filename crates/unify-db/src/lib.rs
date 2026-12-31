@@ -220,6 +220,8 @@ impl Database {
             params![peer_id.as_bytes().as_slice()],
         )
         .map_err(|e| UnifyError::TransientIo(format!("revoke grants delete failed: {e}")))?;
+        tx.execute("DELETE FROM health_samples WHERE peer_id = ?1", params![peer_id.as_bytes().as_slice()])
+            .map_err(|e| UnifyError::TransientIo(format!("revoke health delete failed: {e}")))?;
         tx.execute("DELETE FROM notifications WHERE peer_id = ?1", params![peer_id.as_bytes().as_slice()])
             .map_err(|e| UnifyError::TransientIo(format!("revoke notifications delete failed: {e}")))?;
         tx.execute("DELETE FROM handoff_items WHERE peer_id = ?1", params![peer_id.as_bytes().as_slice()])
@@ -241,6 +243,17 @@ impl Database {
         tx.commit()
             .map_err(|e| UnifyError::TransientIo(format!("revoke commit failed: {e}")))?;
         Ok(GrantEpoch(new_epoch as u64))
+    }
+
+    pub fn save_health_sample(&self, peer_id: &PeerId, sampled_at: i64, value: &str, stale_after: i64) -> Result<(), UnifyError> {
+        let tx = self.conn.unchecked_transaction().map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        tx.execute("DELETE FROM health_samples WHERE peer_id=?1 AND metric_id='snapshot'", params![peer_id.as_bytes().as_slice()]).map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        tx.execute("INSERT INTO health_samples(peer_id, metric_id, sampled_at, value, unit, source, stale_after) VALUES (?1, 'snapshot', ?2, ?3, 'json', 'peer', ?4)", params![peer_id.as_bytes().as_slice(), sampled_at, value, stale_after]).map_err(|e| UnifyError::TransientIo(e.to_string()))?;
+        tx.commit().map_err(|e| UnifyError::TransientIo(e.to_string()))
+    }
+
+    pub fn last_health_sample(&self, peer_id: &PeerId) -> Result<Option<(i64, String, i64)>, UnifyError> {
+        self.conn.query_row("SELECT sampled_at, value, stale_after FROM health_samples WHERE peer_id=?1 AND metric_id='snapshot' ORDER BY sampled_at DESC LIMIT 1", params![peer_id.as_bytes().as_slice()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional().map_err(|e| UnifyError::TransientIo(e.to_string()))
     }
 
     pub fn begin_file_transfer(&self, transfer_id: &[u8], peer_id: &PeerId, direction: &str, file_name: &str, total: u64, hash: &[u8]) -> Result<(), UnifyError> {
