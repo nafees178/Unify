@@ -441,6 +441,7 @@ private fun UnifyApp(initialSharedText: String?, showNotifications: Boolean, sho
                         prefs.edit().putString("invite_json", it).apply()
                     },
                     trustedPeers = trustedPeers,
+                    onNavigateTab = { selectedTab = it },
                     onStatus = { statusMessage = it },
                 )
                 UnifyTab.Transfer -> TransferTab(
@@ -486,6 +487,7 @@ private fun HomeTab(
     inviteJson: String,
     onInviteJsonChange: (String) -> Unit,
     trustedPeers: List<String>,
+    onNavigateTab: (UnifyTab) -> Unit,
     onStatus: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -547,19 +549,33 @@ private fun HomeTab(
         bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
     }
 
-    // Availability switcher (Available / Paused / Offline)
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                "This Device · ${if (mode == "available") "Available" else if (mode == "paused") "Paused" else "Offline"}",
-                style = MaterialTheme.typography.titleMedium,
-            )
-            Text(
-                "ID $localShortId · Port ${if (localPort > 0) localPort else "—"} · Battery ${batteryPct?.let { "$it%" } ?: "—"}",
-                style = MaterialTheme.typography.bodySmall,
-            )
+    // Device status card (clean consumer-friendly, zero IDs/ports on Home)
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "This device · ${if (mode == "available") "Available" else if (mode == "paused") "Paused" else "Offline"}",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                batteryPct?.let {
+                    Text(
+                        "$it%",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             serviceErr?.let {
-                Text("Network note: $it", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 listOf("available" to "Available", "paused" to "Paused", "offline" to "Offline").forEach { (key, label) ->
@@ -567,13 +583,66 @@ private fun HomeTab(
                         Button(
                             onClick = { UnifyPeerService.setAvailability(context, key) },
                             modifier = Modifier.weight(1f),
-                        ) { Text(label) }
+                        ) { Text(label, maxLines = 1) }
                     } else {
                         OutlinedButton(
                             onClick = { UnifyPeerService.setAvailability(context, key) },
                             modifier = Modifier.weight(1f),
-                        ) { Text(label) }
+                        ) { Text(label, maxLines = 1) }
                     }
+                }
+            }
+        }
+    }
+
+    // Quick actions grid matching Android mockup
+    Text(
+        "Quick actions",
+        style = MaterialTheme.typography.titleMedium,
+        color = MaterialTheme.colorScheme.onBackground,
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+        listOf(
+            "Files" to { onNavigateTab(UnifyTab.Transfer) },
+            "Clipboard" to { onNavigateTab(UnifyTab.Clipboard) },
+            "Inbox" to { onNavigateTab(UnifyTab.Inbox) },
+        ).forEach { (label, action) ->
+            Card(
+                modifier = Modifier.weight(1f),
+                onClick = action,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 14.dp, horizontal = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
+                }
+            }
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+        listOf(
+            "Tools" to { onNavigateTab(UnifyTab.Tools) },
+            "Show QR" to { showQr = !showQr },
+            "Settings" to { onNavigateTab(UnifyTab.Permissions) },
+        ).forEach { (label, action) ->
+            Card(
+                modifier = Modifier.weight(1f),
+                onClick = action,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 14.dp, horizontal = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
                 }
             }
         }
@@ -620,20 +689,25 @@ private fun HomeTab(
         }
     }
 
-    // Nearby Devices discovered via bidirectional _unify._tcp.
-    Card(modifier = Modifier.fillMaxWidth()) {
+    // Nearby Devices discovered via local network (no raw IP:port exposed on Home)
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Nearby Devices (${discoveredArr.length()})", style = MaterialTheme.typography.titleMedium)
+            Text("Nearby devices (${discoveredArr.length()})", style = MaterialTheme.typography.titleMedium)
             if (discoveredArr.length() == 0) {
                 Text(
-                    "Searching automatically for Unify PCs, phones, and tablets on your Wi-Fi…",
+                    "Searching automatically for Unify PCs, phones, and tablets nearby…",
                     style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
                 for (i in 0 until discoveredArr.length()) {
                     val d = discoveredArr.optJSONObject(i) ?: continue
                     val dName = d.optString("display_name", "Device")
-                    val dType = d.optString("device_type", "peer")
+                    val dType = d.optString("device_type", "peer").replaceFirstChar { it.uppercase() }
                     val dHost = d.optString("host")
                     val dPort = d.optInt("port", 0)
                     Row(
@@ -643,7 +717,7 @@ private fun HomeTab(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(dName, style = MaterialTheme.typography.bodyMedium)
-                            Text("$dType · $dHost:$dPort", style = MaterialTheme.typography.bodySmall)
+                            Text("$dType · Available nearby", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Button(onClick = {
                             scope.launch(Dispatchers.IO) {
