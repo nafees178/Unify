@@ -54,7 +54,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else { tokio::time::sleep(std::time::Duration::from_millis(100)).await; }
         }
     });
-    println!("Paired. Commands: clipboard, ring, stop, note, handoff, volume-up, volume-down, allow-notifications, list-notifications, send-notification, allow-files, file, list-transfers, allow-health, list-health, share-health, browse-gallery, share-gallery, download-gallery, sync, sync-change, quit");
+    println!("Paired. Commands: clipboard, ring, stop, note, handoff, volume-up, volume-down, allow-notifications, list-notifications, send-notification, allow-files, file, list-transfers, allow-health, list-health, share-health, browse-gallery, share-gallery, download-gallery, sync, sync-change, contacts, dial-offer, message-offer, quit");
     for line in lines {
         let command = line?;
         let result = match command.trim() {
@@ -95,6 +95,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Err(error) => Err(error),
                 }
             }
+            "contacts" => {
+                match rt.browse_contacts(peer, "Unify Synthetic".into(), 0).await {
+                    Ok(page) => { println!("Synthetic contacts returned: {}", page.entries.len()); Ok(()) }
+                    Err(error) => Err(error),
+                }
+            }
+            "dial-offer" => rt.offer_communication(peer, "dial".into(), "+1 202 555 0100".into(), String::new()).await,
+            "message-offer" => rt.offer_communication(peer, "message".into(), "+1 202 555 0100".into(), "Synthetic Unify test draft".into()).await,
             "sync" | "sync-change" => {
                 if command.trim() == "sync-change" { std::fs::write(&sync_sample, vec![0x52; 2 * 1024 * 1024 + 31])?; }
                 let outcome = rt.sync_staged_file(peer, &sync_sample, "nested/synthetic-sync.bin".into()).await;

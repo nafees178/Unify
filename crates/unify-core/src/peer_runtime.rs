@@ -109,6 +109,7 @@ pub fn supported_features_for_pair(local_type: &str, remote_type: &str) -> Vec<S
     let local_is_android = matches!(local_type, "phone" | "tablet" | "android");
     let remote_is_android = matches!(remote_type, "phone" | "tablet" | "android");
 
+    if remote_is_android { features.extend(["browse_contacts".to_string(), "communication_offer".to_string()]); }
     if local_is_win && remote_is_android {
         features.push("receive_notifications".to_string());
         features.push("extended_display_host_experimental".to_string());
@@ -172,6 +173,17 @@ pub struct TransferHistoryView {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PendingCommunicationView {
+    pub offer_id: String,
+    pub from_peer: String,
+    pub from_name: String,
+    pub action: String,
+    pub phone_number: String,
+    pub body: String,
+    pub expires_at_ms: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RuntimeSnapshot {
     pub running: bool,
     pub mode: AvailabilityMode,
@@ -183,6 +195,7 @@ pub struct RuntimeSnapshot {
     pub discovered_peers: Vec<DiscoveredPeer>,
     pub pending_pairings: Vec<PendingPairingView>,
     pub pending_handoffs: Vec<PendingHandoffView>,
+    pub pending_communications: Vec<PendingCommunicationView>,
     pub forwarded_notifications: Vec<ForwardedNotificationView>,
     pub transfers: Vec<TransferHistoryView>,
     pub trusted_peers: Vec<TrustedPeerView>,
@@ -227,11 +240,12 @@ pub enum NativeAction {
     Clipboard { text: String },
     Media { command: String },
     GalleryDownload { item_id: String, download_id: String },
+    ContactQuery { search: String, offset: u32 },
     SyncProviderProbe { root: String, relative_path: String, hash: String, size_bytes: u64 },
     SyncProviderCommit { root: String, relative_path: String, hash: String, size_bytes: u64, staged_path: String },
 }
 
-const NATIVE_FEATURES: &[&str] = &["ring", "clipboard", "handoff", "media", "notifications", "files", "health", "health_share", "gallery"];
+const NATIVE_FEATURES: &[&str] = &["ring", "clipboard", "handoff", "media", "notifications", "files", "health", "health_share", "gallery", "contacts", "communications"];
 
 const GALLERY_MAX_ITEMS: usize = 500;
 const GALLERY_PAGE_SIZE: usize = 32;
@@ -273,9 +287,36 @@ impl NativeAction {
             Self::Clipboard { .. } => "clipboard",
             Self::Media { .. } => "media",
             Self::GalleryDownload { .. } => "gallery",
+            Self::ContactQuery { .. } => "contacts",
             Self::SyncProviderProbe { .. } | Self::SyncProviderCommit { .. } => "sync_provider",
         }
     }
+}
+
+fn valid_phone_number(number: &str) -> bool {
+    !number.is_empty() && number.len() <= 64 && number.bytes().any(|b| b.is_ascii_digit())
+        && number.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'+' | b' ' | b'-' | b'(' | b')' | b'.'))
+}
+
+fn valid_contact_page(page: &v1::ContactPage, offset: u32) -> bool {
+    page.entries.len() <= 32 && page.next_offset == offset.saturating_add(page.entries.len() as u32)
+        && (!page.has_more || !page.entries.is_empty())
+        && page.entries.iter().all(|entry| valid_phone_number(&entry.phone_number) && !entry.display_name.is_empty() && entry.display_name.len() <= 512)
+}
+
+fn valid_communication(offer: &v1::CommunicationOffer) -> bool {
+    offer.offer_id.len() == 16 && valid_phone_number(&offer.phone_number) && offer.body.len() <= 4096
+        && matches!(offer.action.as_str(), "dial" | "message") && (offer.action != "dial" || offer.body.is_empty())
+}
+
+fn visible_communications(st: &SharedState) -> Vec<PendingCommunicationView> {
+    let now = Utc::now().timestamp_millis();
+    st.pending_communications.iter().filter_map(|(id, (sender, offer))| {
+        if st.mode != AvailabilityMode::Available || offer.expires_at_ms <= now { return None; }
+        let peer = st.db.get_peer(sender).ok().flatten()?;
+        if peer.trust_state != TrustState::Trusted || !native_permission(&st.db, &peer, "communications").unwrap_or(false) { return None; }
+        Some(PendingCommunicationView { offer_id: id.clone(), from_peer: sender.to_hex(), from_name: peer.alias.unwrap_or(peer.reported_name), action: offer.action.clone(), phone_number: offer.phone_number.clone(), body: offer.body.clone(), expires_at_ms: offer.expires_at_ms })
+    }).collect()
 }
 
 fn valid_media_command(command: &str) -> bool {
@@ -461,6 +502,8 @@ struct SharedState {
     peer_rtt: HashMap<PeerId, u64>,
     local_health: Option<v1::HealthSnapshot>,
     gallery_catalogs: HashMap<PeerId, Vec<v1::GalleryItem>>,
+    pending_communications: HashMap<String, (PeerId, v1::CommunicationOffer)>,
+    seen_communication_offers: HashMap<String, i64>,
     incoming_gallery_downloads: HashMap<(PeerId, Vec<u8>), GalleryDownloadGrant>,
     outgoing_gallery_downloads: HashMap<(PeerId, Vec<u8>), GalleryDownloadGrant>,
     incoming_sync_grants: HashMap<(PeerId, Vec<u8>), SyncTransferGrant>,
@@ -582,6 +625,8 @@ impl PeerRuntime {
                 peer_rtt: HashMap::new(),
                 local_health: None,
                 gallery_catalogs: HashMap::new(),
+                pending_communications: HashMap::new(),
+                seen_communication_offers: HashMap::new(),
                 incoming_gallery_downloads: HashMap::new(),
                 outgoing_gallery_downloads: HashMap::new(),
                 incoming_sync_grants: HashMap::new(),
@@ -676,6 +721,21 @@ impl PeerRuntime {
         }
     }
 
+    pub fn native_feature_authorized(&self, sender: PeerId, feature: &str) -> bool {
+        let st = self.inner.lock().unwrap();
+        st.mode == AvailabilityMode::Available && st.db.get_peer(&sender).ok().flatten().is_some_and(|peer| peer.trust_state == TrustState::Trusted && native_permission(&st.db, &peer, feature).unwrap_or(false))
+    }
+
+    /// Atomically revalidate and consume an offer when the local user accepts or declines.
+    pub fn take_communication_offer(&self, offer_id: &str, accepted: bool) -> Result<PendingCommunicationView, UnifyError> {
+        let mut st = self.inner.lock().unwrap();
+        let offer = visible_communications(&st).into_iter().find(|offer| offer.offer_id == offer_id)
+            .ok_or_else(|| UnifyError::NotFound("communication offer expired or withdrawn".into()))?;
+        st.pending_communications.remove(offer_id);
+        let _ = st.db.record_audit(None, "m06.communications", "offer_resolved", if accepted { "accepted" } else { "declined" }, None);
+        Ok(offer)
+    }
+
     /// Revalidate a pending URL immediately before opening it on this device.
     pub fn handoff_url(&self, activity_id: &str) -> Result<String, UnifyError> {
         let st = self.inner.lock().unwrap();
@@ -729,6 +789,7 @@ impl PeerRuntime {
         }
         let mut st = self.inner.lock().unwrap();
         st.db.set_native_permission(&peer_id, &format!("native.{feature}"), enabled)?;
+        if feature == "communications" && !enabled { st.pending_communications.retain(|_, (sender, _)| *sender != peer_id); }
         if feature == "gallery" && !enabled {
             st.gallery_catalogs.remove(&peer_id);
             st.outgoing_gallery_downloads.retain(|(peer, _), _| *peer != peer_id);
@@ -1037,6 +1098,7 @@ impl PeerRuntime {
         st.connected_peers.clear();
         st.peer_rtt.clear();
         st.gallery_catalogs.clear();
+        st.pending_communications.clear();
         for (_, id) in st.incoming_gallery_downloads.keys() { let _ = st.db.update_file_transfer(id, None, "interrupted", None); }
         st.incoming_gallery_downloads.clear();
         st.outgoing_gallery_downloads.clear();
@@ -1056,6 +1118,7 @@ impl PeerRuntime {
             if mode != AvailabilityMode::Available {
                 st.connected_peers.clear();
                 st.peer_rtt.clear();
+                st.pending_communications.clear();
             }
             st.local_port
         };
@@ -1137,6 +1200,7 @@ impl PeerRuntime {
             }).cloned().collect(),
             pending_pairings,
             pending_handoffs: visible_handoffs(&st),
+            pending_communications: visible_communications(&st),
             forwarded_notifications: visible_notifications(&st),
             transfers: st.db.recent_file_transfers().unwrap_or_default().into_iter().map(|record| TransferHistoryView {
                 transfer_id: hex::encode(record.transfer_id), peer_name: st.db.get_peer(&record.peer_id).ok().flatten().map(|p| p.alias.unwrap_or(p.reported_name)).unwrap_or_else(|| "Device".into()),
@@ -1213,6 +1277,7 @@ impl PeerRuntime {
         st.peer_rtt.remove(peer_id);
         st.last_health_send.remove(peer_id);
         st.gallery_catalogs.remove(peer_id);
+        st.pending_communications.retain(|_, (sender, _)| sender != peer_id);
         let cancelled: Vec<_> = st.incoming_gallery_downloads.keys().filter(|(peer, _)| peer == peer_id).cloned().collect();
         for key in cancelled {
             st.incoming_gallery_downloads.remove(&key);
@@ -1811,7 +1876,37 @@ impl PeerRuntime {
                     let _ = st.db.record_audit(Some(&sender_id), "m13.handoff", "offer_received", "pending_user_approval", None);
                 }
                 let _ = self.event_tx.send(PeerEvent::HandoffReceived { from_peer: sender_id.to_hex(), url });
-                self.write_pending_handoff(stream, local_id, sender_id, env.message_id).await?;
+                self.write_pending_approval(stream, local_id, sender_id, env.message_id).await?;
+            }
+            Some(v1::envelope::Payload::ContactQuery(query)) => {
+                if query.search.len() > 256 || query.offset > 100_000 { return Err(UnifyError::InvalidArgument("invalid contact query".into())); }
+                let offset = query.offset;
+                let raw = self.execute_native_action_value(sender_id, NativeAction::ContactQuery { search: query.search, offset }).await?;
+                let page: v1::ContactPage = serde_json::from_str(&raw).map_err(|_| UnifyError::OsRestricted("invalid native contacts response".into()))?;
+                if !valid_contact_page(&page, offset) || !self.native_feature_authorized(sender_id, "contacts") { return Err(UnifyError::PermissionRequired("contacts access was withdrawn or invalid".into())); }
+                let reply = v1::Envelope {
+                    protocol_major: PROTOCOL_MAJOR, protocol_minor: PROTOCOL_MINOR, sender_id: local_id.as_bytes().to_vec(), recipient_id: sender_id.as_bytes().to_vec(), correlation_id: env.message_id, module_id: "m06.communications".into(), message_kind: v1::MessageKind::Ack as i32, schema_version: 1,
+                    result: Some(v1::WireResult { status: v1::ResultStatus::Ok as i32, ..Default::default() }), payload: Some(v1::envelope::Payload::ContactPage(page)), ..Default::default()
+                };
+                write_envelope(stream, &reply, MAX_FRAME_BYTES).await?;
+            }
+            Some(v1::envelope::Payload::CommunicationOffer(offer)) => {
+                if !valid_communication(&offer) || offer.expires_at_ms <= now || offer.expires_at_ms > now + 300_000 { return Err(UnifyError::InvalidArgument("invalid communication offer".into())); }
+                {
+                    let mut st = self.inner.lock().unwrap();
+                    let peer = st.db.get_peer(&sender_id)?.ok_or_else(|| UnifyError::Untrusted("unknown peer".into()))?;
+                    if !native_permission(&st.db, &peer, "communications")? || !matches!(st.device_type.as_str(), "phone" | "tablet" | "android") { return Err(UnifyError::PermissionRequired("enable communication offers on the phone".into())); }
+                    st.pending_communications.retain(|_, (_, old)| old.expires_at_ms > now);
+                    if st.pending_communications.len() >= 32 || st.pending_communications.values().filter(|(id, _)| *id == sender_id).count() >= 8 { return Err(UnifyError::Busy("communication offer queue full".into())); }
+                    let id = format!("{}:{}", sender_id.to_hex(), hex::encode(&offer.offer_id));
+                    st.seen_communication_offers.retain(|_, expiry| *expiry > now);
+                    if st.seen_communication_offers.contains_key(&id) { return Err(UnifyError::Conflict("duplicate communication offer".into())); }
+                    if st.seen_communication_offers.len() >= 256 { return Err(UnifyError::Busy("communication offer rate limit reached".into())); }
+                    st.seen_communication_offers.insert(id.clone(), offer.expires_at_ms);
+                    st.pending_communications.insert(id, (sender_id, offer));
+                    let _ = st.db.record_audit(Some(&sender_id), "m06.communications", "offer_received", "pending_user_approval", None);
+                }
+                self.write_pending_approval(stream, local_id, sender_id, env.message_id).await?;
             }
             Some(v1::envelope::Payload::SyncProbe(probe)) => {
                 if probe.transfer_id.len() != 16 { return Err(UnifyError::InvalidArgument("invalid sync transfer ID".into())); }
@@ -2127,12 +2222,12 @@ impl PeerRuntime {
         Ok(())
     }
 
-    async fn write_pending_handoff<S: tokio::io::AsyncWrite + Unpin>(&self, stream: &mut S, local_id: PeerId, recipient_id: PeerId, corr_id: Vec<u8>) -> Result<(), UnifyError> {
+    async fn write_pending_approval<S: tokio::io::AsyncWrite + Unpin>(&self, stream: &mut S, local_id: PeerId, recipient_id: PeerId, corr_id: Vec<u8>) -> Result<(), UnifyError> {
         let reply = v1::Envelope {
             protocol_major: PROTOCOL_MAJOR, protocol_minor: PROTOCOL_MINOR,
             sender_id: local_id.as_bytes().to_vec(), recipient_id: recipient_id.as_bytes().to_vec(), correlation_id: corr_id,
             message_kind: v1::MessageKind::Ack as i32, schema_version: 1,
-            result: Some(v1::WireResult { status: v1::ResultStatus::PendingApproval as i32, error_code: v1::ErrorCode::Unspecified as i32, retry_after_ms: 0, redacted_context: "handoff awaiting recipient approval".into() }),
+            result: Some(v1::WireResult { status: v1::ResultStatus::PendingApproval as i32, error_code: v1::ErrorCode::Unspecified as i32, retry_after_ms: 0, redacted_context: "awaiting recipient approval".into() }),
             ..Default::default()
         };
         write_envelope(stream, &reply, MAX_FRAME_BYTES).await
@@ -2207,7 +2302,7 @@ impl PeerRuntime {
             return Err(UnifyError::Untrusted("operation response did not match request".into()));
         }
         let result = response.result.as_ref().ok_or_else(|| UnifyError::InvalidArgument("missing operation result".into()))?;
-        if result.status == v1::ResultStatus::PendingApproval as i32 && matches!(request.payload, Some(v1::envelope::Payload::HandoffOffer(_))) { return Ok(response); }
+        if result.status == v1::ResultStatus::PendingApproval as i32 && matches!(request.payload, Some(v1::envelope::Payload::HandoffOffer(_) | v1::envelope::Payload::CommunicationOffer(_))) { return Ok(response); }
         if result.status != v1::ResultStatus::Ok as i32 {
             let detail = format!("remote operation rejected: {}", result.redacted_context);
             return Err(match v1::ErrorCode::try_from(result.error_code).ok() {
@@ -2434,6 +2529,34 @@ impl PeerRuntime {
         write_envelope(&mut tls, &env, MAX_FRAME_BYTES).await?;
         Self::read_operation_result(&mut tls, &mut BytesMut::new(), &env).await?;
         self.mark_peer_reachable(peer_id);
+        Ok(())
+    }
+
+    pub async fn browse_contacts(&self, peer_id: PeerId, search: String, offset: u32) -> Result<v1::ContactPage, UnifyError> {
+        if search.len() > 256 || offset > 100_000 { return Err(UnifyError::InvalidArgument("invalid contact query".into())); }
+        let mut tls = self.connect_trusted_peer(peer_id).await?;
+        let env = v1::Envelope {
+            protocol_major: PROTOCOL_MAJOR, protocol_minor: PROTOCOL_MINOR, message_id: OperationId::new().as_bytes().to_vec(), sender_id: self.local_peer_id().as_bytes().to_vec(), recipient_id: peer_id.as_bytes().to_vec(), module_id: "m06.communications".into(), message_kind: v1::MessageKind::Request as i32, schema_version: 1,
+            payload: Some(v1::envelope::Payload::ContactQuery(v1::ContactQuery { search, offset })), ..Default::default()
+        };
+        write_envelope(&mut tls, &env, MAX_FRAME_BYTES).await?;
+        let response = Self::read_operation_result(&mut tls, &mut BytesMut::new(), &env).await?;
+        let Some(v1::envelope::Payload::ContactPage(page)) = response.payload else { return Err(UnifyError::InvalidArgument("missing contact page".into())); };
+        if !valid_contact_page(&page, offset) { return Err(UnifyError::InvalidArgument("invalid contact page".into())); }
+        Ok(page)
+    }
+
+    pub async fn offer_communication(&self, peer_id: PeerId, action: String, phone_number: String, body: String) -> Result<(), UnifyError> {
+        let offer = v1::CommunicationOffer { offer_id: OperationId::new().as_bytes().to_vec(), action, phone_number, body, expires_at_ms: Utc::now().timestamp_millis() + 120_000 };
+        if !valid_communication(&offer) { return Err(UnifyError::InvalidArgument("invalid phone number or communication offer".into())); }
+        let mut tls = self.connect_trusted_peer(peer_id).await?;
+        let env = v1::Envelope {
+            protocol_major: PROTOCOL_MAJOR, protocol_minor: PROTOCOL_MINOR, message_id: OperationId::new().as_bytes().to_vec(), sender_id: self.local_peer_id().as_bytes().to_vec(), recipient_id: peer_id.as_bytes().to_vec(), module_id: "m06.communications".into(), message_kind: v1::MessageKind::Request as i32, schema_version: 1,
+            payload: Some(v1::envelope::Payload::CommunicationOffer(offer)), ..Default::default()
+        };
+        write_envelope(&mut tls, &env, MAX_FRAME_BYTES).await?;
+        let response = Self::read_operation_result(&mut tls, &mut BytesMut::new(), &env).await?;
+        if !response.result.is_some_and(|result| result.status == v1::ResultStatus::PendingApproval as i32) { return Err(UnifyError::InvalidArgument("missing phone confirmation status".into())); }
         Ok(())
     }
 

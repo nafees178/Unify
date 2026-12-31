@@ -26,6 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.unify.app.alarm.UnifyAlarm
+import org.unify.app.comms.UnifyComms
 import org.unify.app.MainActivity
 import org.unify.app.discovery.UnifyDiscovery
 import org.unify.app.media.UnifyGallery
@@ -61,6 +62,7 @@ class UnifyPeerService : Service() {
     private var notifiedHandoffs: Set<String> = emptySet()
     private var notifiedForwarded: Set<String> = emptySet()
     private var notifiedFiles: Set<String> = emptySet()
+    private var notifiedCommunications: Set<String> = emptySet()
 
     override fun onCreate() {
         super.onCreate()
@@ -243,6 +245,17 @@ class UnifyPeerService : Service() {
         val request = JSONObject(raw)
         val requestId = request.getString("request_id")
         val action = request.getJSONObject("action")
+        if (action.getString("kind") == "contact_query") {
+            val result = runCatching {
+                val peer = request.getString("from_peer")
+                UnifyComms.queryContacts(this, action.getString("search"), action.getInt("offset")) {
+                    check(System.currentTimeMillis() < request.getLong("expires_at_ms"))
+                    check(UnifyCoreBridge.nativeContactsAuthorized(peer) == 1)
+                }
+            }.getOrDefault("")
+            UnifyCoreBridge.nativeCompleteContactQuery(requestId, result)
+            return
+        }
         if (action.getString("kind") in setOf("sync_provider_probe", "sync_provider_commit")) {
             val value = runCatching {
                 val peer = request.getString("from_peer")
@@ -360,10 +373,30 @@ class UnifyPeerService : Service() {
             _runtimeStateJson.value = json
             val snapshot = JSONObject(json)
             updateHandoffNotification(snapshot)
+            updateCommunicationNotification(snapshot)
             updateForwardedNotification(snapshot)
             updateReceivedFileNotification(snapshot)
         } catch (_: Throwable) {
         }
+    }
+
+    @Synchronized
+    private fun updateCommunicationNotification(snapshot: JSONObject) {
+        val offers = snapshot.optJSONArray("pending_communications") ?: return
+        val ids = (0 until offers.length()).mapNotNull { offers.optJSONObject(it)?.optString("offer_id") }.toSet()
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (ids.isEmpty()) {
+            manager.cancel(4205)
+            notifiedCommunications = emptySet()
+            return
+        }
+        if (ids == notifiedCommunications || !manager.areNotificationsEnabled()) return
+        val open = PendingIntent.getActivity(this, 4205, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        manager.notify(4205, Notification.Builder(this, "unify_communications")
+            .setSmallIcon(android.R.drawable.ic_menu_call).setContentTitle("Communication request")
+            .setContentText("Open Unify to review a call or message request from a paired device")
+            .setContentIntent(open).setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE).build())
+        notifiedCommunications = ids
     }
 
     @Synchronized
@@ -456,6 +489,7 @@ class UnifyPeerService : Service() {
                 mgr.createNotificationChannel(channel)
                 mgr.createNotificationChannel(NotificationChannel("unify_handoff", "Incoming links", NotificationManager.IMPORTANCE_DEFAULT))
                 mgr.createNotificationChannel(NotificationChannel("unify_forwarded", "Forwarded notifications", NotificationManager.IMPORTANCE_DEFAULT))
+                mgr.createNotificationChannel(NotificationChannel("unify_communications", "Communication requests", NotificationManager.IMPORTANCE_DEFAULT))
                 mgr.createNotificationChannel(NotificationChannel("unify_files", "Received files", NotificationManager.IMPORTANCE_DEFAULT))
             } catch (e: Throwable) {
                 Log.w(TAG, "Notification channel creation failed", e)

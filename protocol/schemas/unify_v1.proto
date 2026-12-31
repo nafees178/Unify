@@ -338,6 +338,28 @@ message MediaCommand {
   string command = 1; // "play_pause", "next", "prev", "vol_up", "vol_down", "mute"
 }
 
+// M06: read-only contact browsing and user-confirmed native communications offers.
+message ContactQuery {
+  string search = 1;
+  uint32 offset = 2;
+}
+message ContactEntry {
+  string display_name = 1;
+  string phone_number = 2;
+}
+message ContactPage {
+  repeated ContactEntry entries = 1;
+  uint32 next_offset = 2;
+  bool has_more = 3;
+}
+message CommunicationOffer {
+  bytes offer_id = 1;
+  string action = 2;
+  string phone_number = 3;
+  string body = 4;
+  int64 expires_at_ms = 5;
+}
+
 // Top-level Envelope per §5.1
 message Envelope {
   uint32 protocol_major = 1;
@@ -387,5 +409,8 @@ message Envelope {
     SyncProbe sync_probe = 47;
     SyncProbeResult sync_probe_result = 48;
     SyncCommitResult sync_commit_result = 49;
+    ContactQuery contact_query = 50;
+    ContactPage contact_page = 51;
+    CommunicationOffer communication_offer = 52;
   }
 }

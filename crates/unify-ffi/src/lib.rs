@@ -996,6 +996,67 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSendFileToPeer(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeBrowseContacts(
+    mut env: JNIEnv, _class: JClass, peer: JString, search: JString, offset: jint,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let peer_id = parse_peer_id(&jstr(&mut env, peer)?)?;
+        let search = jstr(&mut env, search)?;
+        let page = runtime().block_on(active_peer_rt()?.browse_contacts(peer_id, search, u32::try_from(offset).map_err(|e| e.to_string())?)).map_err(|e| e.to_string())?;
+        serde_json::to_string(&page).map_err(|e| e.to_string())
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeOfferCommunication(
+    mut env: JNIEnv, _class: JClass, peer: JString, action: JString, phone: JString, body: JString,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let peer_id = parse_peer_id(&jstr(&mut env, peer)?)?;
+        let action = jstr(&mut env, action)?;
+        let phone = jstr(&mut env, phone)?;
+        let body = jstr(&mut env, body)?;
+        runtime().block_on(active_peer_rt()?.offer_communication(peer_id, action, phone, body)).map_err(|e| e.to_string())?;
+        Ok("ok:awaiting_phone_approval".into())
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeTakeCommunicationOffer(
+    mut env: JNIEnv, _class: JClass, offer: JString, accepted: jint,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let id = jstr(&mut env, offer)?;
+        let offer = active_peer_rt()?.take_communication_offer(&id, accepted != 0).map_err(|e| e.to_string())?;
+        serde_json::to_string(&offer).map_err(|e| e.to_string())
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeContactsAuthorized(
+    mut env: JNIEnv, _class: JClass, peer: JString,
+) -> jint {
+    let allowed = (|| -> Result<bool, String> {
+        let id = parse_peer_id(&jstr(&mut env, peer)?)?;
+        Ok(active_peer_rt()?.native_feature_authorized(id, "contacts"))
+    })().unwrap_or(false);
+    if allowed { 1 } else { 0 }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeCompleteContactQuery(
+    mut env: JNIEnv, _class: JClass, request: JString, page: JString,
+) {
+    if let (Ok(rt), Ok(id), Ok(page)) = (active_peer_rt(), jstr(&mut env, request), jstr(&mut env, page)) {
+        let result = if page.len() <= 65536 && !page.is_empty() { Ok(page) } else { Err(unify_types::UnifyError::OsRestricted("native contacts access failed".into())) };
+        rt.complete_native_action_value(&id, result);
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeSetSyncProvider(
     mut env: JNIEnv, _class: JClass, peer: JString, root: JString,
 ) -> jstring {

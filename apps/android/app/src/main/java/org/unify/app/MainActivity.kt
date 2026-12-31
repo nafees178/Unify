@@ -69,6 +69,7 @@ import org.unify.app.audio.UnifyMicCapture
 import org.unify.app.comms.UnifyComms
 import org.unify.app.discovery.UnifyDiscovery
 import org.unify.app.ui.RemoteGalleryPanel
+import org.unify.app.ui.CommunicationsPanel
 import org.unify.app.ui.FolderSyncPanel
 import org.unify.app.media.UnifyMediaControl
 import org.unify.app.network.UnifyHotspot
@@ -142,6 +143,7 @@ private fun UnifyApp(initialSharedText: String?, showNotifications: Boolean, sho
     val serviceError by UnifyPeerService.lastError.collectAsState()
     val runtimeJson by UnifyPeerService.runtimeStateJson.collectAsState()
     val pendingHandoffs = remember(runtimeJson) { runCatching { JSONObject(runtimeJson).optJSONArray("pending_handoffs") }.getOrNull() ?: JSONArray() }
+    val pendingCommunications = remember(runtimeJson) { runCatching { JSONObject(runtimeJson).optJSONArray("pending_communications") }.getOrNull() ?: JSONArray() }
     val handoffScope = rememberCoroutineScope()
     val startupStatus = when (initState) {
         "available" -> "Available for nearby devices"
@@ -228,6 +230,33 @@ private fun UnifyApp(initialSharedText: String?, showNotifications: Boolean, sho
                             } }) { Text("Open Link") }
                             OutlinedButton(onClick = { handoffScope.launch {
                                 statusMessage = withContext(Dispatchers.IO) { UnifyCoreBridge.nativeResolveHandoff(activityId, 0) }
+                            } }) { Text("Decline") }
+                        }
+                    }
+                }
+            }
+            for (index in 0 until pendingCommunications.length()) {
+                val offer = pendingCommunications.optJSONObject(index) ?: continue
+                val id = offer.optString("offer_id")
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("${if (offer.optString("action") == "dial") "Call" else "Message"} request from ${offer.optString("from_name")}", style = MaterialTheme.typography.titleMedium)
+                        Text(offer.optString("phone_number"))
+                        if (offer.optString("body").isNotEmpty()) Text(offer.optString("body"))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = { handoffScope.launch {
+                                val result = withContext(Dispatchers.IO) { UnifyCoreBridge.nativeTakeCommunicationOffer(id, 1) }
+                                if (result.startsWith("error:")) statusMessage = result
+                                else statusMessage = runCatching {
+                                    val approved = JSONObject(result)
+                                    if (approved.getString("action") == "dial") UnifyComms.openNativeDialer(context, approved.getString("phone_number"))
+                                    else UnifyComms.openSmsComposer(context, approved.getString("phone_number"), approved.getString("body"))
+                                    "Opened system communication app. Confirm there to call or send."
+                                }.getOrElse { "The requested communication app is unavailable." }
+                            } }) { Text(if (offer.optString("action") == "dial") "Open dialer" else "Open composer") }
+                            OutlinedButton(onClick = { handoffScope.launch {
+                                val result = withContext(Dispatchers.IO) { UnifyCoreBridge.nativeTakeCommunicationOffer(id, 0) }
+                                statusMessage = if (result.startsWith("error:")) result else "Communication request declined"
                             } }) { Text("Decline") }
                         }
                     }
@@ -1019,6 +1048,15 @@ private fun ToolsTab(
         }
     }
 
+    val selectedPeer = remember(stateJson, activePeerId) {
+        runCatching {
+            val peers = JSONObject(stateJson).optJSONArray("trusted_peers") ?: JSONArray()
+            (0 until peers.length()).mapNotNull { peers.optJSONObject(it) }.firstOrNull { it.optString("peer_id") == activePeerId }
+        }.getOrNull()
+    }
+    val commsGrants = selectedPeer?.optJSONArray("allowed_native_actions")?.let { grants -> (0 until grants.length()).map { grants.optString(it) }.toSet() }.orEmpty()
+    CommunicationsPanel(activePeerId, selectedPeer?.optString("name"), selectedPeer?.optString("device_type") in setOf("phone", "tablet", "android"), commsGrants, onStatus)
+
     androidx.compose.runtime.key(activePeerId) {
         RemoteGalleryPanel(activePeerId, trustedPeersList.firstOrNull { it.first == activePeerId }?.second, onStatus)
     }
@@ -1259,7 +1297,7 @@ private fun ToolsTab(
     var phoneDraft by remember { mutableStateOf("") }
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("M06 Native Dialer / SMS Compose", style = MaterialTheme.typography.titleMedium)
+            Text("Call or message on this phone", style = MaterialTheme.typography.titleMedium)
             OutlinedTextField(
                 value = phoneDraft,
                 onValueChange = { phoneDraft = it },
@@ -1269,11 +1307,11 @@ private fun ToolsTab(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     enabled = phoneDraft.isNotBlank(),
-                    onClick = { UnifyComms.openNativeDialer(context, phoneDraft) },
+                    onClick = { runCatching { UnifyComms.openNativeDialer(context, phoneDraft) }.onFailure { onStatus("Dialer unavailable") } },
                 ) { Text("Dial") }
                 OutlinedButton(
                     enabled = phoneDraft.isNotBlank(),
-                    onClick = { UnifyComms.openSmsComposer(context, phoneDraft, "") },
+                    onClick = { runCatching { UnifyComms.openSmsComposer(context, phoneDraft, "") }.onFailure { onStatus("Message composer unavailable") } },
                 ) { Text("Compose SMS") }
             }
         }

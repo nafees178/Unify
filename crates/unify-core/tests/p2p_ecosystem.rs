@@ -192,6 +192,40 @@ async fn three_peer_symmetric_ecosystem_phone_tablet_without_pc() {
     assert_eq!(tablet.browse_gallery(phone.local_peer_id(), 0, String::new(), String::new(), String::new()).await.unwrap().total, 0);
 
 
+    // Contacts are queried only from an explicitly authorized source peer.
+    let phone_id = phone.local_peer_id();
+    let tablet_id = tablet.local_peer_id();
+    assert!(tablet.browse_contacts(phone_id, "Synthetic".into(), 0).await.is_err());
+    phone.set_native_permission(tablet_id, "contacts", true).unwrap();
+    let requester = tablet.clone();
+    let query = tokio::spawn(async move { requester.browse_contacts(phone_id, "Synthetic".into(), 0).await });
+    let request = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(action) = phone.try_take_native_action() { break action; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    assert!(matches!(request.action, NativeAction::ContactQuery { ref search, offset: 0 } if search == "Synthetic"));
+    let page = unify_protocol::v1::ContactPage { entries: vec![unify_protocol::v1::ContactEntry { display_name: "Synthetic Contact".into(), phone_number: "+1 202 555 0100".into() }], next_offset: 1, has_more: false };
+    assert!(phone.complete_native_action_value(&request.request_id, Ok(serde_json::to_string(&page).unwrap())));
+    assert_eq!(query.await.unwrap().unwrap().entries, page.entries);
+    phone.set_native_permission(tablet_id, "contacts", false).unwrap();
+    assert!(tablet.browse_contacts(phone_id, String::new(), 0).await.is_err());
+    assert!(tablet.offer_communication(phone_id, "dial".into(), "+1 202 555 0100".into(), String::new()).await.is_err());
+    phone.set_native_permission(tablet_id, "communications", true).unwrap();
+    assert!(tablet.offer_communication(phone_id, "dial".into(), "*123#".into(), String::new()).await.is_err());
+    tablet.offer_communication(phone_id, "dial".into(), "+1 202 555 0100".into(), String::new()).await.unwrap();
+    let offer = phone.snapshot().pending_communications.pop().unwrap();
+    assert_eq!(offer.from_peer, tablet_id.to_hex());
+    assert_eq!(offer.action, "dial");
+    assert_eq!(phone.take_communication_offer(&offer.offer_id, true).unwrap().phone_number, "+1 202 555 0100");
+    assert!(phone.take_communication_offer(&offer.offer_id, true).is_err());
+    tablet.offer_communication(phone_id, "message".into(), "+1 202 555 0100".into(), "Synthetic draft".into()).await.unwrap();
+    let offer = phone.snapshot().pending_communications.pop().unwrap();
+    phone.set_native_permission(tablet_id, "communications", false).unwrap();
+    assert!(phone.take_communication_offer(&offer.offer_id, true).is_err());
+    assert!(phone.snapshot().pending_communications.is_empty());
+
     // Native permissions require receiving-device approval.
     assert!(phone.send_ring(tablet.local_peer_id(), true).await.is_err());
     tablet.set_native_permission(phone.local_peer_id(), "ring", true).unwrap();

@@ -1,5 +1,11 @@
 import { useEffect, useState } from "react";
 
+export interface ContactPage {
+  entries: { display_name: string; phone_number: string }[];
+  next_offset: number;
+  has_more: boolean;
+}
+
 export interface GalleryItem {
   item_id: string;
   display_name: string;
@@ -358,6 +364,18 @@ export function useUnifyAgent() {
     return invoke<string>("publish_health", { peerIdHex });
   };
 
+  const browseContacts = async (peerIdHex: string, offset: number, search: string) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) throw new Error("Unify desktop runtime unavailable");
+    return invoke<ContactPage>("browse_contacts", { peerIdHex, offset, search });
+  };
+
+  const offerCommunication = async (peerIdHex: string, action: "dial" | "message", phoneNumber: string, body: string) => {
+    const invoke = getTauriInvoke();
+    if (!invoke) throw new Error("Unify desktop runtime unavailable");
+    return invoke<void>("offer_communication", { peerIdHex, action, phoneNumber, body });
+  };
+
   const browseGallery = async (peerIdHex: string, offset: number, search: string, album: string, mediaType: string) => {
     const invoke = getTauriInvoke();
     if (!invoke) throw new Error("Unify desktop runtime unavailable");
@@ -438,6 +456,8 @@ export function useUnifyAgent() {
     setClipboardPaused,
     sendHandoffToPeer,
     publishHealth,
+    browseContacts,
+    offerCommunication,
     browseGallery,
     downloadGalleryItem,
     sendMediaToPeer,

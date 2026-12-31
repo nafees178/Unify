@@ -749,6 +749,17 @@ fn publish_health(state: State<'_, AppState>, peer_id_hex: String) -> Result<Str
 }
 
 #[tauri::command]
+async fn browse_contacts(state: State<'_, AppState>, peer_id_hex: String, offset: u32, search: String) -> Result<serde_json::Value, String> {
+    let page = state.peer_rt.browse_contacts(parse_peer_id_hex(&peer_id_hex)?, search, offset).await.map_err(|e| e.to_string())?;
+    serde_json::to_value(page).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn offer_communication(state: State<'_, AppState>, peer_id_hex: String, action: String, phone_number: String, body: String) -> Result<(), String> {
+    state.peer_rt.offer_communication(parse_peer_id_hex(&peer_id_hex)?, action, phone_number, body).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn browse_gallery(state: State<'_, AppState>, peer_id_hex: String, offset: u32, search: String, album: String, media_type: String) -> Result<serde_json::Value, String> {
     let page = state.peer_rt.browse_gallery(parse_peer_id_hex(&peer_id_hex)?, offset, search, album, media_type).await.map_err(|e| e.to_string())?;
     serde_json::to_value(page).map_err(|e| e.to_string())
@@ -770,6 +781,7 @@ async fn run_native_actions(peer_rt: PeerRuntime) {
         while let Some(request) = peer_rt.try_take_native_action() {
             let result = match request.action {
                 NativeAction::SyncProviderProbe { .. } | NativeAction::SyncProviderCommit { .. } => Err(unify_types::UnifyError::Unsupported("Document providers are unavailable on Windows".into())),
+                NativeAction::ContactQuery { .. } => Err(unify_types::UnifyError::Unsupported("Windows contact source unavailable".into())),
                 NativeAction::GalleryDownload { .. } => Err(unify_types::UnifyError::Unsupported("Windows gallery sharing is unavailable".into())),
                 NativeAction::Media { command } => {
                     match send_media_key(command) {
@@ -920,6 +932,8 @@ fn main() {
             apply_clipboard_text,
             get_local_health,
             publish_health,
+            browse_contacts,
+            offer_communication,
             browse_gallery,
             download_gallery_item,
             get_host_status,
