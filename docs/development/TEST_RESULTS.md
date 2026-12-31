@@ -1,19 +1,20 @@
 # Test and Build Evidence
 
-## Verified Matching Distribution & Regression Gate (`f216fde`)
-- **Distribution:** `tools/build/build-distribution.ps1 -AndroidSdk D:\AndroidStudio -JavaHome C:\Users\Nafees\.jdks\jbr-17.0.14` → **PASS** (`f216fde4927cd51222d4a3aabb8878f7dd6b222a`).
-  - `AI/unify-windows-x64-portable.zip`: SHA-256 `639cc3d00b60be8b0f97e713f5502b35df108b140f6090bbd83f8e77e38d02b2` (`unify-desktop.exe`: `17,519,104` bytes).
-  - `AI/Unify-Android.apk`: SHA-256 `dc84bd3fa683d5fe0195792528944fa725524bf9153abbc6a9abd3e789627886`.
-- **Packaged Windows Stability (`smoke-windows-desktop.ps1` + 30s `smoke-windows-stability.ps1` outside repo):**
+## Verified Matching Distribution & Regression Gate (`3e901c5` / `f216fde`)
+- **Distribution:** `tools/build/build-distribution.ps1 -AndroidSdk D:\AndroidStudio -JavaHome C:\Users\Nafees\.jdks\jbr-17.0.14` → **PASS** (`3e901c5c4859d27deaa40c00b0e13f9cc91b72d0`).
+  - `AI/unify-windows-x64-portable.zip`: SHA-256 `71cb64fadc90f1c9693838ab477a1e904ef1b6049702ae46f8edd80fa7703bd3` (`unify-desktop.exe`: `17,519,104` bytes).
+  - `AI/Unify-Android.apk`: SHA-256 `dc84bd3fa683d5fe0195792528944fa725524bf9153abbc6a9abd3e789627886` (byte-identical to emulator-verified `f216fde` APK).
+- **Packaged Windows Stability (`smoke-windows-desktop.ps1` + 30s `smoke-windows-stability.ps1` outside repo on `3e901c5`):**
   - **PASS** — `NotResponding=0`, `ForbiddenChildren=0`, `FfmpegProbes=0`, `Orphans=0`.
-  - Samples: `t=4s` `35.5 MB / 0.17s / 455 handles` → `t=29s` `35.5 MB / 0.28s / 457 handles`.
+  - Samples: `t=4s` `35.6 MB / 0.20s / 459 handles` → `t=29s` `35.8 MB / 0.23s / 458 handles`.
 - **Android Emulator Verification (`Medium_Phone_API_37.0` booted from `D:\AndroidAvd`):**
   - `smoke-android-app.ps1`: **PASS** (`org.unify.app` foreground & alive, PID `3118`, Cold launch `4762 ms`, `logcat -b crash` clean).
   - Rendered & visually inspected `AI/android-screenshots/`: `f216-home.png` (*Finish permission setup* banner + clean graphite/indigo layout) and `f216-permissions-wizard.png` (OS permissions checklist, *Grant missing permissions*, *Open Android Settings*, *Diagnostics*).
-- **Automated Test Suites (`f216fde`):**
+- **Automated Test Suites (`3e901c5`):**
+  - `cargo test --locked -p unify-core --test p2p_ecosystem extended_display_offer_registers_android_viewer_and_all_12_grants_work`: **PASS** (0.10s — real mutual-TLS `windows` → `tablet` `offer_extended_display`, all 12 `NATIVE_FEATURES` grant/revoke, `classify_error(PermissionRequired)` assertion).
   - `cargo test --locked -p unify-core -p unify-discovery`: **10/10 passed** (`unify-core` 2 unit + `e2e_flow` 1 + `p2p_ecosystem` 2 + `unify-discovery` 5).
   - `cargo test --locked --manifest-path apps/windows/src-tauri/Cargo.toml --bin unify-desktop`: **8/8 passed**.
-  - `pnpm --dir apps/windows build` (`tsc --noEmit && vite build`): **PASS**.
+  - `pnpm --dir apps/windows build` (`tsc --noEmit && vite build`): **PASS** (`dist/assets/index-49S60Fmf.js`, `411.12 kB`).
   - Android `:app:compileDebugKotlin` & `assembleDebug`: **BUILD SUCCESSFUL**.
 
 ## Verified P0 Desktop Stability Test (Packaged `unify-desktop.exe` outside repo — `d5224d5`)
