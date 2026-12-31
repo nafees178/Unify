@@ -109,6 +109,16 @@ class UnifyPeerService : Service() {
                 }
                 return START_STICKY
             }
+            ACTION_DECLINE_MEDIA -> {
+                val sid = intent.getStringExtra("session_id").orEmpty()
+                if (sid.isNotBlank()) {
+                    runCatching { UnifyCoreBridge.nativeStopMediaSession(sid) }
+                }
+                (getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.cancel(4206)
+                notifiedMediaRequest = null
+                refreshSnapshot()
+                return START_STICKY
+            }
             ACTION_RESUME, ACTION_START, null -> {
                 enterForeground("Starting peer runtime…")
                 startPeerEngine()
@@ -349,6 +359,10 @@ class UnifyPeerService : Service() {
                             started
                         }
                     }
+                    "input" -> {
+                        failureReason = "Android restricts system-wide touch/keyboard injection without an approved OS Accessibility or Bluetooth HID role. Use View-only mirroring or pair a hardware/HID input device."
+                        false
+                    }
                     else -> {
                         failureReason = "Unsupported action on Android."
                         false
@@ -418,15 +432,49 @@ class UnifyPeerService : Service() {
     @Synchronized
     private fun updateMediaRequestNotification(snapshot: JSONObject) {
         val sessions = snapshot.optJSONArray("media_sessions") ?: return
-        val request = (0 until sessions.length()).mapNotNull { sessions.optJSONObject(it) }.firstOrNull { it.optString("direction") == "source" && it.optString("state") == "pending" }
+        val request = (0 until sessions.length()).mapNotNull { sessions.optJSONObject(it) }.firstOrNull { s ->
+            val state = s.optString("state")
+            val dir = s.optString("direction")
+            val kind = s.optString("kind")
+            (dir == "source" && state == "pending") ||
+                (kind == "windows_display" && dir == "viewer" && state in setOf("pending", "active"))
+        }
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         if (request == null) { manager.cancel(4206); notifiedMediaRequest = null; return }
         val id = request.optString("session_id")
+        val kind = request.optString("kind")
         if (notifiedMediaRequest == id || !manager.areNotificationsEnabled()) return
-        val open = PendingIntent.getActivity(this, 4206, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val (title, body) = when (kind) {
+            "android_camera" -> "Webcam request" to "Tap to approve or decline sharing your camera with your PC"
+            "wireless_mic" -> "Microphone request" to "Tap to approve or decline sharing your microphone with your PC"
+            "windows_display" -> "Extended display ready" to "Tap to open your Windows extended display fullscreen"
+            else -> "Screen sharing request" to "Tap to approve or decline sharing your screen with your PC"
+        }
+        val openIntent = Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .putExtra("open_media_session_id", id)
+            .putExtra("open_media_kind", kind)
+        val open = PendingIntent.getActivity(this, 4206, openIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val acceptIntent = Intent(openIntent).putExtra("open_media_auto_accept", true)
+        val accept = PendingIntent.getActivity(this, 4207, acceptIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val declineIntent = Intent(this, UnifyPeerService::class.java)
+            .setAction(ACTION_DECLINE_MEDIA)
+            .putExtra("session_id", id)
+        val decline = PendingIntent.getService(this, 4208, declineIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val icon = when (kind) {
+            "android_camera" -> android.R.drawable.ic_menu_camera
+            "wireless_mic" -> android.R.drawable.ic_btn_speak_now
+            else -> android.R.drawable.ic_menu_view
+        }
         manager.notify(4206, Notification.Builder(this, "unify_media_request")
-            .setSmallIcon(android.R.drawable.ic_menu_view).setContentTitle(if (request.optString("kind") == "wireless_mic") "Microphone request" else "Screen sharing request")
-            .setContentText("Open Unify to approve or decline the capture request").setContentIntent(open).setAutoCancel(true).build())
+            .setSmallIcon(icon)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setContentIntent(open)
+            .addAction(Notification.Action.Builder(null, if (kind == "windows_display") "Open" else "Accept", accept).build())
+            .addAction(Notification.Action.Builder(null, "Decline", decline).build())
+            .setAutoCancel(true)
+            .build())
         notifiedMediaRequest = id
     }
 
@@ -596,6 +644,7 @@ class UnifyPeerService : Service() {
         const val ACTION_RESUME = "org.unify.app.action.RESUME_PEER"
         const val ACTION_STOP = "org.unify.app.action.STOP_PEER"
         const val ACTION_RESTART_DISCOVERY = "org.unify.app.action.RESTART_DISCOVERY"
+        const val ACTION_DECLINE_MEDIA = "org.unify.app.action.DECLINE_MEDIA"
 
         fun restartDiscovery(context: Context) {
             try {

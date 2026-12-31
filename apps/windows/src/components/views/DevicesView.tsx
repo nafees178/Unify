@@ -59,14 +59,19 @@ interface DevicesViewProps {
   onSetShowAddModal: (show: boolean) => void;
 }
 
-const PERMISSION_ITEMS: Array<{ key: string; label: string; desc: string }> = [
+const PERMISSION_ITEMS: Array<{ key: string; label: string; desc: string; sensitive?: boolean }> = [
   { key: "files", label: "File transfers", desc: "Auto-accept incoming files from this device." },
-  { key: "clipboard", label: "Clipboard", desc: "Allow incoming text to be applied to clipboard." },
+  { key: "clipboard", label: "Clipboard", desc: "Allow incoming text to be applied to this PC's clipboard." },
+  { key: "input", label: "Remote control & stylus", desc: "Allow mouse, keyboard, touchpad, and stylus input on this PC.", sensitive: true },
+  { key: "gallery", label: "Gallery access", desc: "Allow browsing and downloading shared photos and videos." },
   { key: "ring", label: "Find Device", desc: "Allow this device to ring this PC." },
   { key: "handoff", label: "Link handoff", desc: "Allow incoming URL open offers." },
   { key: "notifications", label: "Notifications", desc: "Show forwarded notifications from this device." },
   { key: "media", label: "Media controls", desc: "Allow remote play/pause and volume commands." },
   { key: "health", label: "Device health", desc: "Receive battery and storage status updates." },
+  { key: "health_share", label: "Share PC health", desc: "Send this PC's battery and storage status to this device." },
+  { key: "contacts", label: "Contacts access", desc: "Allow querying shared contact lists.", sensitive: true },
+  { key: "communications", label: "Calls & messaging offers", desc: "Allow dial or message handoff requests.", sensitive: true },
 ];
 
 export function DevicesView({
@@ -292,17 +297,23 @@ export function DevicesView({
 
         {/* Permissions */}
         <div className="card">
-          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
             <Shield size={16} style={{ color: "var(--accent)" }} />
             <h3 className="section-heading">Permissions for {selectedPeer.name}</h3>
           </div>
+          <p className="page-subtitle" style={{ fontSize: 12.5, marginBottom: 10 }}>
+            Controls what <strong>{selectedPeer.name}</strong> is allowed to send or trigger on <strong>this PC</strong>. To allow this PC to control {selectedPeer.name}, grant the matching permission on {selectedPeer.name} under Device Details → Permissions.
+          </p>
           <div>
             {PERMISSION_ITEMS.map(item => {
               const enabled = selectedPeer.allowed_native_actions.includes(item.key);
               return (
                 <div key={item.key} className="settings-row">
                   <div>
-                    <div className="settings-row-title">{item.label}</div>
+                    <div className="settings-row-title" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      {item.label}
+                      {item.sensitive && <span className="pill warn" style={{ fontSize: 10.5, padding: "1px 6px" }}>Sensitive</span>}
+                    </div>
                     <div className="settings-row-desc">{item.desc}</div>
                   </div>
                   <ToggleSwitch

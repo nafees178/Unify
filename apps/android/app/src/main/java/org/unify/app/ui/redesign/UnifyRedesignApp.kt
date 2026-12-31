@@ -95,6 +95,7 @@ private sealed interface SubRoute {
     data object Scanner : SubRoute
     data object Appearance : SubRoute
     data object Diagnostics : SubRoute
+    data object PermissionWizard : SubRoute
     data object About : SubRoute
 }
 
@@ -108,6 +109,10 @@ fun UnifyRedesignApp(
     initialSharedText: String?,
     showNotifications: Boolean,
     showTransfers: Boolean,
+    openMediaSessionId: String? = null,
+    openMediaKind: String? = null,
+    openMediaAutoAccept: Boolean = false,
+    onClearOpenMedia: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("unify_prefs", Context.MODE_PRIVATE) }
@@ -168,13 +173,54 @@ fun UnifyRedesignApp(
         val camPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (!granted) notify("Camera permission declined")
         }
+        var pendingCamSessionId by remember { mutableStateOf<String?>(null) }
+        val camStreamPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            val sid = pendingCamSessionId
+            pendingCamSessionId = null
+            if (sid != null) {
+                if (granted) {
+                    runCatching { UnifyCameraStreamService.start(context, sid, true) }
+                        .onSuccess { notify("Webcam streaming started") }
+                        .onFailure { UnifyCoreBridge.nativeStopMediaSession(sid); notify("Webcam could not start: ${it.message}") }
+                } else {
+                    UnifyCoreBridge.nativeStopMediaSession(sid)
+                    notify("Camera permission required for webcam sharing.")
+                }
+            }
+        }
+        var pendingMicSessionId by remember { mutableStateOf<String?>(null) }
+        val micStreamPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            val sid = pendingMicSessionId
+            pendingMicSessionId = null
+            if (sid != null) {
+                if (granted) {
+                    runCatching { UnifyAudioSessionService.start(context, sid, true) }
+                        .onSuccess { notify("Microphone sharing started") }
+                        .onFailure { UnifyCoreBridge.nativeStopMediaSession(sid); notify("Microphone could not start: ${it.message}") }
+                } else {
+                    UnifyCoreBridge.nativeStopMediaSession(sid)
+                    notify("Microphone permission required for wireless mic.")
+                }
+            }
+        }
+        val wizardPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            mediaPermRefresh++
+        }
+        var dismissedMediaIds by remember { mutableStateOf(setOf<String>()) }
         val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-            val target = firstOnlinePc?.optString("peer_id") ?: return@rememberLauncherForActivityResult
-            if (uris.isEmpty()) return@rememberLauncherForActivityResult
+            val target = firstOnlinePc?.optString("peer_id") ?: run {
+                notify("No online paired device selected.")
+                return@rememberLauncherForActivityResult
+            }
+            if (uris.isEmpty()) {
+                notify("No files selected.")
+                return@rememberLauncherForActivityResult
+            }
             scope.launch(Dispatchers.IO) {
                 var sent = 0
+                val errors = mutableListOf<String>()
                 for (uri in uris) {
-                    runCatching {
+                    val outcome = runCatching {
                         val name = context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
                             if (c.moveToFirst()) c.getString(0) else null
                         }?.takeIf { it.isNotBlank() } ?: "shared-${System.currentTimeMillis()}"
@@ -182,10 +228,22 @@ fun UnifyRedesignApp(
                         UnifyDocuments.stageDocument(context.contentResolver, uri, staged)
                         val res = UnifyCoreBridge.nativeSendFileToPeer(target, staged.absolutePath, name)
                         staged.delete()
-                        if (!res.startsWith("error:")) sent++
+                        if (res.startsWith("error:")) {
+                            errors += "$name: ${res.removePrefix("error:")}"
+                        } else {
+                            sent++
+                        }
+                    }
+                    outcome.exceptionOrNull()?.let { err ->
+                        errors += (err.message ?: err.javaClass.simpleName)
                     }
                 }
-                withContext(Dispatchers.Main) { notify("Sent $sent file(s)") }
+                val summary = when {
+                    errors.isEmpty() -> "Sent $sent file(s)."
+                    sent == 0 -> "File send failed: ${errors.first()}"
+                    else -> "Sent $sent file(s); ${errors.size} failed (${errors.first()})."
+                }
+                withContext(Dispatchers.Main) { notify(summary) }
             }
         }
         val scanPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -248,6 +306,111 @@ fun UnifyRedesignApp(
                     .putExtra(UnifyDisplayViewerActivity.EXTRA_PEER_ID, session.optString("peer_id"))
                     .putExtra(UnifyDisplayViewerActivity.EXTRA_WIDTH, session.optInt("width", 1920))
                     .putExtra(UnifyDisplayViewerActivity.EXTRA_HEIGHT, session.optInt("height", 1080)),
+            )
+        }
+
+        fun acceptIncomingMedia(session: JSONObject) {
+            val sid = session.optString("session_id")
+            val kind = session.optString("kind")
+            dismissedMediaIds = dismissedMediaIds + sid
+            when (kind) {
+                "android_mirror" -> {
+                    captureOffer.value = session
+                    runCatching {
+                        captureConsent.launch(context.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
+                    }.onFailure {
+                        notify("Could not open screen-capture prompt: ${it.message}")
+                    }
+                }
+                "android_camera" -> {
+                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                        runCatching { UnifyCameraStreamService.start(context, sid, true) }
+                            .onSuccess { notify("Webcam streaming started") }
+                            .onFailure { UnifyCoreBridge.nativeStopMediaSession(sid); notify("Webcam could not start: ${it.message}") }
+                    } else {
+                        pendingCamSessionId = sid
+                        camStreamPerm.launch(Manifest.permission.CAMERA)
+                    }
+                }
+                "wireless_mic" -> {
+                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                        runCatching { UnifyAudioSessionService.start(context, sid, true) }
+                            .onSuccess { notify("Microphone sharing started") }
+                            .onFailure { UnifyCoreBridge.nativeStopMediaSession(sid); notify("Microphone could not start: ${it.message}") }
+                    } else {
+                        pendingMicSessionId = sid
+                        micStreamPerm.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                }
+                "windows_display" -> openDisplayViewer(session)
+            }
+        }
+
+        // Deep-link handler for notification tap or Accept action button
+        LaunchedEffect(openMediaSessionId, mediaSessions) {
+            val targetId = openMediaSessionId ?: return@LaunchedEffect
+            val match = mediaSessions.firstOrNull { it.optString("session_id") == targetId }
+            if (match != null) {
+                if (openMediaAutoAccept) {
+                    onClearOpenMedia()
+                    acceptIncomingMedia(match)
+                } else {
+                    dismissedMediaIds = dismissedMediaIds - targetId
+                    onClearOpenMedia()
+                }
+            }
+        }
+
+        val missingOsPermCount = remember(mediaPermRefresh) {
+            var count = 0
+            if (Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) count++
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) count++
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) count++
+            if (!UnifyGallery.hasMediaStorePermission(context)) count++
+            count
+        }
+
+        // Global incoming media/display approval dialog shown on ANY tab
+        val promptSession = activeSessions.firstOrNull { s ->
+            val sid = s.optString("session_id")
+            val dir = s.optString("direction")
+            val state = s.optString("state")
+            val kind = s.optString("kind")
+            sid !in dismissedMediaIds &&
+                ((dir == "source" && state == "pending") ||
+                    (kind == "windows_display" && dir == "viewer" && state in setOf("pending", "active")))
+        }
+        if (promptSession != null) {
+            val sid = promptSession.optString("session_id")
+            val kind = promptSession.optString("kind")
+            val peerName = trustedPeers.firstOrNull { it.optString("peer_id") == promptSession.optString("peer_id") }
+                ?.optString("name")?.ifBlank { "Paired device" } ?: "Paired device"
+            val (dTitle, dBody, acceptLabel) = when (kind) {
+                "android_camera" -> Triple("Webcam request", "$peerName wants to use this device's camera as a live webcam. You can stop anytime.", "Accept & start")
+                "wireless_mic" -> Triple("Microphone request", "$peerName wants to receive audio from this device's microphone.", "Accept & start")
+                "windows_display" -> Triple("Extended display ready", "$peerName started an extended display for this device. Open fullscreen to view it.", "Open display")
+                else -> Triple("Screen sharing request", "$peerName wants to view this device's screen. Android will show its capture consent prompt next.", "Accept & share")
+            }
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { dismissedMediaIds = dismissedMediaIds + sid },
+                title = { Text(dTitle) },
+                text = { Text(dBody) },
+                confirmButton = {
+                    Button(onClick = { acceptIncomingMedia(promptSession) }) {
+                        Text(acceptLabel)
+                    }
+                },
+                dismissButton = {
+                    OutlinedButton(onClick = {
+                        dismissedMediaIds = dismissedMediaIds + sid
+                        UnifyCoreBridge.nativeStopMediaSession(sid)
+                        notify("Request declined")
+                    }) {
+                        Text("Decline")
+                    }
+                },
             )
         }
 
@@ -336,6 +499,8 @@ fun UnifyRedesignApp(
                                     onQuickAction = ::routeAction,
                                     onStopSession = { UnifyCoreBridge.nativeStopMediaSession(it) },
                                     onManageBackup = { subRoute = SubRoute.Gallery },
+                                    missingPermissionsCount = missingOsPermCount,
+                                    onOpenPermissions = { subRoute = SubRoute.PermissionWizard },
                                 )
                             }
                             UnifyNavTab.Devices -> RedesignedDevicesListScreen(
@@ -425,7 +590,8 @@ fun UnifyRedesignApp(
                                         "notifications" -> currentTab = UnifyNavTab.Activity
                                         "media" -> subRoute = SubRoute.Audio(firstOnlinePc?.optString("peer_id"))
                                         "control" -> subRoute = SubRoute.RemoteControl(firstOnlinePc?.optString("peer_id"), 0)
-                                        "diagnostics", "permissions" -> subRoute = SubRoute.Diagnostics
+                                        "diagnostics" -> subRoute = SubRoute.Diagnostics
+                                        "permissions" -> subRoute = SubRoute.PermissionWizard
                                         "about" -> subRoute = SubRoute.About
                                         "connectivity" -> subRoute = SubRoute.Troubleshooter
                                     }
@@ -489,8 +655,9 @@ fun UnifyRedesignApp(
                                     } else {
                                         scope.launch(Dispatchers.IO) {
                                             var sent = 0
+                                            val errors = mutableListOf<String>()
                                             for (uri in uris) {
-                                                runCatching {
+                                                val outcome = runCatching {
                                                     val name = context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
                                                         if (c.moveToFirst()) c.getString(0) else null
                                                     }?.takeIf { it.isNotBlank() } ?: "photo-${System.currentTimeMillis()}.jpg"
@@ -498,10 +665,22 @@ fun UnifyRedesignApp(
                                                     UnifyDocuments.stageDocument(context.contentResolver, uri, staged)
                                                     val res = UnifyCoreBridge.nativeSendFileToPeer(target, staged.absolutePath, name)
                                                     staged.delete()
-                                                    if (!res.startsWith("error:")) sent++
+                                                    if (res.startsWith("error:")) {
+                                                        errors += "$name: ${res.removePrefix("error:")}"
+                                                    } else {
+                                                        sent++
+                                                    }
+                                                }
+                                                outcome.exceptionOrNull()?.let { err ->
+                                                    errors += (err.message ?: err.javaClass.simpleName)
                                                 }
                                             }
-                                            withContext(Dispatchers.Main) { notify("Sent $sent photo(s)") }
+                                            val summary = when {
+                                                errors.isEmpty() -> "Sent $sent photo(s)."
+                                                sent == 0 -> "Photo send failed: ${errors.first()}"
+                                                else -> "Sent $sent photo(s); ${errors.size} failed (${errors.first()})."
+                                            }
+                                            withContext(Dispatchers.Main) { notify(summary) }
                                         }
                                     }
                                 },
@@ -1005,12 +1184,99 @@ fun UnifyRedesignApp(
                             }
                         }
 
+                        SubRoute.PermissionWizard -> SubPageShell("Permissions setup", { subRoute = SubRoute.None }) {
+                            val notifOk = Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                            val camOk = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                            val micOk = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                            val mediaOk = remember(mediaPermRefresh) { UnifyGallery.hasMediaStorePermission(context) }
+                            val contactsOk = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
+
+                            UnifySurfaceCard {
+                                Text("OS permissions for this device", style = MaterialTheme.typography.titleMedium)
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    "Grant the features you plan to use. Sensitive session prompts (screen capture, webcam, microphone) still ask when a session begins. Per-device permissions live under Devices → Select device → Device permissions.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                Button(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        val req = mutableListOf<String>()
+                                        if (Build.VERSION.SDK_INT >= 33 && !notifOk) req += Manifest.permission.POST_NOTIFICATIONS
+                                        if (!camOk) req += Manifest.permission.CAMERA
+                                        if (!micOk) req += Manifest.permission.RECORD_AUDIO
+                                        if (!mediaOk) {
+                                            if (Build.VERSION.SDK_INT >= 34) {
+                                                req += listOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+                                            } else if (Build.VERSION.SDK_INT == 33) {
+                                                req += listOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
+                                            } else {
+                                                req += Manifest.permission.READ_EXTERNAL_STORAGE
+                                            }
+                                        }
+                                        if (!contactsOk) req += Manifest.permission.READ_CONTACTS
+                                        if (req.isEmpty()) notify("All recommended permissions are already granted!")
+                                        else wizardPerm.launch(req.toTypedArray())
+                                    },
+                                ) { Text("Grant missing permissions") }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            UnifySettingsGroup {
+                                UnifySettingsRow(UnifyIcon.Bell, "Notifications", if (notifOk) "Granted" else "Needed for pairing & session alerts", trailingToggle = notifOk, onToggle = {
+                                    if (!notifOk && Build.VERSION.SDK_INT >= 33) wizardPerm.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+                                })
+                                UnifySettingsRow(UnifyIcon.Camera, "Camera", if (camOk) "Granted" else "Needed for QR scan & Continuity Camera", trailingToggle = camOk, onToggle = {
+                                    if (!camOk) wizardPerm.launch(arrayOf(Manifest.permission.CAMERA))
+                                })
+                                UnifySettingsRow(UnifyIcon.Mic, "Microphone", if (micOk) "Granted" else "Needed for wireless microphone", trailingToggle = micOk, onToggle = {
+                                    if (!micOk) wizardPerm.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                                })
+                                UnifySettingsRow(UnifyIcon.Gallery, "Photos & videos", if (mediaOk) "Granted" else "Needed for Gallery & backup", trailingToggle = mediaOk, onToggle = {
+                                    if (!mediaOk) {
+                                        val p = if (Build.VERSION.SDK_INT >= 34) arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+                                        else if (Build.VERSION.SDK_INT == 33) arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
+                                        else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+                                        wizardPerm.launch(p)
+                                    }
+                                })
+                                UnifySettingsRow(UnifyIcon.Phone, "Contacts", if (contactsOk) "Granted" else "Optional — for shared contact queries", showDivider = false, trailingToggle = contactsOk, onToggle = {
+                                    if (!contactsOk) wizardPerm.launch(arrayOf(Manifest.permission.READ_CONTACTS))
+                                })
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = {
+                                    context.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
+                                }) { Text("Open Android Settings") }
+                                OutlinedButton(onClick = { subRoute = SubRoute.Diagnostics }) { Text("Diagnostics") }
+                            }
+                        }
+
                         SubRoute.Diagnostics -> SubPageShell("Advanced diagnostics", { subRoute = SubRoute.None }) {
+                            val report = buildString {
+                                appendLine("Unify Android Redacted Diagnostics")
+                                appendLine("Runtime state: $initState")
+                                appendLine("Listener port: ${snapshot.optInt("local_port", 0)}")
+                                appendLine("Trusted peers: ${trustedPeers.size} (online: ${trustedPeers.count { it.optBoolean("online") }})")
+                                appendLine("Active media sessions: ${activeSessions.size}")
+                                appendLine("Pending requests: $requestCount")
+                                appendLine("Last service error: ${serviceLastError ?: "none"}")
+                                appendLine("Last runtime error: ${snapshot.optString("last_error").ifBlank { "none" }}")
+                                appendLine("Last status: ${statusMessage ?: "none"}")
+                            }
                             UnifySurfaceCard {
                                 Text("Runtime state: $initState", style = MaterialTheme.typography.titleMedium)
                                 Text("Trusted peers: ${trustedPeers.size}", style = MaterialTheme.typography.bodyMedium)
                                 Text("Active sessions: ${activeSessions.size}", style = MaterialTheme.typography.bodyMedium)
                                 Text("Pending requests: $requestCount", style = MaterialTheme.typography.bodyMedium)
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedButton(onClick = {
+                                    val cm = context.getSystemService(ClipboardManager::class.java)
+                                    cm?.setPrimaryClip(ClipData.newPlainText("Unify diagnostics", report))
+                                    notify("Copied redacted diagnostics")
+                                }) { Text("Copy redacted report") }
                             }
                             statusMessage?.let { msg ->
                                 Spacer(Modifier.height(8.dp))

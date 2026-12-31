@@ -143,6 +143,33 @@ impl PeerRuntime {
         self.request_media(peer, request).await
     }
 
+    /// Windows-initiated push offer for Extended Display: Windows is the video `source`,
+    /// Android is the hardware-decoding `viewer`.
+    pub async fn offer_extended_display(&self, peer: PeerId, width: u32, height: u32, fps: u32, bitrate_kbps: u32) -> Result<String, UnifyError> {
+        let request = v1::MediaRequest { media_id: OperationId::new().as_bytes().to_vec(), kind: "windows_display".into(), codec: "h264_annexb".into(), width, height, fps, bitrate_kbps, expires_at_ms: Utc::now().timestamp_millis() + 120_000, ..Default::default() };
+        if !valid_request(&request) { return Err(UnifyError::InvalidArgument("invalid extended display profile".into())); }
+        let id = hex::encode(&request.media_id);
+        {
+            let mut st = self.inner.lock().unwrap();
+            if st.mode != AvailabilityMode::Available || st.media.source.as_ref().is_some_and(Session::alive) {
+                return Err(UnifyError::Busy("another capture/display session is active".into()));
+            }
+            st.media.source = Some(Session::new(peer, request.clone()));
+        }
+        let result = async {
+            let mut tls = self.connect_trusted_peer(peer).await?;
+            let env = self.media_envelope(peer, v1::envelope::Payload::MediaRequest(request));
+            write_envelope(&mut tls, &env, MAX_FRAME_BYTES).await?;
+            let reply = Self::read_operation_result(&mut tls, &mut BytesMut::new(), &env).await?;
+            if !reply.result.is_some_and(|r| r.status == v1::ResultStatus::PendingApproval as i32) {
+                return Err(UnifyError::InvalidArgument("remote viewer did not accept extended display offer".into()));
+            }
+            Ok(id.clone())
+        }.await;
+        if result.is_err() { self.stop_media_session(&id); }
+        result
+    }
+
     pub async fn request_continuity_camera(&self, peer: PeerId, width: u32, height: u32, fps: u32, bitrate_kbps: u32) -> Result<String, UnifyError> {
         let request = v1::MediaRequest { media_id: OperationId::new().as_bytes().to_vec(), kind: "android_camera".into(), codec: "h264_annexb".into(), width, height, fps, bitrate_kbps, expires_at_ms: Utc::now().timestamp_millis() + 120_000, ..Default::default() };
         self.request_media(peer, request).await
@@ -181,9 +208,19 @@ impl PeerRuntime {
     pub(super) fn register_media_request(&self, sender: PeerId, request: v1::MediaRequest) -> Result<(), UnifyError> {
         if !valid_request(&request) { return Err(UnifyError::InvalidArgument("invalid mirror request".into())); }
         let mut st = self.inner.lock().unwrap();
+        let is_android = matches!(st.device_type.as_str(), "phone" | "tablet" | "android");
+        let is_windows = matches!(st.device_type.as_str(), "desktop" | "laptop" | "windows");
+        // Windows -> Android push offer for extended display registers Android as the `viewer`.
+        if request.kind == "windows_display" && is_android {
+            if st.media.viewer.as_ref().is_some_and(Session::alive) {
+                return Err(UnifyError::Busy("another display viewer session is already active".into()));
+            }
+            st.media.viewer = Some(Session::new(sender, request));
+            return Ok(());
+        }
         let supported = match request.kind.as_str() {
-            "android_mirror" | "wireless_mic" | "android_camera" => matches!(st.device_type.as_str(), "phone" | "tablet" | "android"),
-            "windows_audio" | "windows_display" => matches!(st.device_type.as_str(), "desktop" | "laptop" | "windows"),
+            "android_mirror" | "wireless_mic" | "android_camera" => is_android,
+            "windows_audio" | "windows_display" => is_windows,
             _ => false,
         };
         if !supported { return Err(UnifyError::Unsupported("media source unavailable on this platform".into())); }

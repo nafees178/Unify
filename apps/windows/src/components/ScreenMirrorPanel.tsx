@@ -9,6 +9,7 @@ interface Props {
   request: (peerId: string, width: number, height: number, fps: number, bitrateKbps: number) => Promise<string>;
   packets: (sessionId: string) => Promise<ArrayBuffer>;
   stop: (sessionId: string) => Promise<void>;
+  sendInput?: (peerId: string, action: string, dx: number, dy: number) => Promise<void>;
   mode?: "mirror" | "camera";
 }
 
@@ -23,18 +24,22 @@ function avcCodec(data: Uint8Array): string | undefined {
   return undefined;
 }
 
-export function ScreenMirrorPanel({ peers, sessions, request, packets, stop, mode = "mirror" }: Props) {
+export function ScreenMirrorPanel({ peers, sessions, request, packets, stop, sendInput, mode = "mirror" }: Props) {
   const isCamera = mode === "camera";
   const androidPeers = peers.filter(peer => ["phone", "tablet", "android"].includes(peer.device_type));
   const [target, setTarget] = useState(() => androidPeers.find(p => p.online)?.peer_id ?? androidPeers[0]?.peer_id ?? "");
+  const [preset, setPreset] = useState<"low_latency" | "balanced" | "high_quality">("low_latency");
   const [resolution, setResolution] = useState(720);
-  const [fps, setFps] = useState(20);
-  const [bitrate, setBitrate] = useState(2000);
+  const [fps, setFps] = useState(30);
+  const [bitrate, setBitrate] = useState(2500);
+  const [interactive, setInteractive] = useState(false);
+  const [controlNotice, setControlNotice] = useState("");
   const [sessionId, setSessionId] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [rendered, setRendered] = useState(0);
   const [throughput, setThroughput] = useState(0);
+  const [queueDepth, setQueueDepth] = useState(0);
   const canvas = useRef<HTMLCanvasElement>(null);
   const operations = useRef({ packets, stop });
   operations.current = { packets, stop };
@@ -46,7 +51,7 @@ export function ScreenMirrorPanel({ peers, sessions, request, packets, stop, mod
   useEffect(() => {
     if (!sessionId || !decoderAvailable || ended) return;
     let cancelled = false;
-    let animation = 0;
+    let timer = 0;
     let lastSequence: number | undefined;
     let needsKey = true;
     let decoder: VideoDecoder | undefined;
@@ -55,22 +60,26 @@ export function ScreenMirrorPanel({ peers, sessions, request, packets, stop, mod
     let lastReport = 0;
     let measuredBytes = 0;
     let lastRateAt = performance.now();
-    const ctx = canvas.current?.getContext("2d");
+    const ctx = canvas.current?.getContext("2d", { desynchronized: true });
     async function pump() {
       if (cancelled) return;
+      let hadFrames = false;
       try {
         const rawBytes = await operations.current.packets(sessionId);
         if (cancelled) return;
         const batch = parseMediaPacketBatch(rawBytes, { label: "video" });
+        hadFrames = batch.length > 0;
         for (const packet of batch) measuredBytes += packet.payload.byteLength;
         const now = performance.now();
         if (now - lastRateAt >= 1000) {
           setThroughput(measuredBytes * 8 / ((now - lastRateAt) * 1000));
+          setQueueDepth(decoder?.decodeQueueSize ?? 0);
           measuredBytes = 0; lastRateAt = now;
         }
         for (const packet of batch) {
           const { sequence, timestampUs: timestamp, keyFrame: key, payload: encoded } = packet;
-          if (lastSequence !== undefined && sequence !== lastSequence + 1 || (decoder?.decodeQueueSize ?? 0) > 6) {
+          // Only reset decoder on severe backlog (>12 frames) to avoid constant keyframe-wait stutters.
+          if (lastSequence !== undefined && sequence !== lastSequence + 1 || (decoder?.decodeQueueSize ?? 0) > 12) {
             decoder?.close(); decoder = undefined; needsKey = true;
           }
           lastSequence = sequence;
@@ -88,7 +97,7 @@ export function ScreenMirrorPanel({ peers, sessions, request, packets, stop, mod
                     }
                     ctx.drawImage(frame, 0, 0);
                     frameCount++;
-                    if (performance.now() - lastReport > 500) { setRendered(frameCount); lastReport = performance.now(); }
+                    if (performance.now() - lastReport > 400) { setRendered(frameCount); lastReport = performance.now(); }
                   }
                   frame.close();
                 },
@@ -103,7 +112,7 @@ export function ScreenMirrorPanel({ peers, sessions, request, packets, stop, mod
           copy.set(encoded);
           decoder?.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp, data: copy }));
         }
-        animation = requestAnimationFrame(() => void pump());
+        timer = window.setTimeout(() => void pump(), hadFrames ? 4 : 10);
       } catch (failure) {
         if (!cancelled) { setError(failure instanceof Error ? failure.message : String(failure)); void operations.current.stop(sessionId); }
       }
@@ -111,7 +120,7 @@ export function ScreenMirrorPanel({ peers, sessions, request, packets, stop, mod
     void pump();
     return () => {
       cancelled = true;
-      cancelAnimationFrame(animation);
+      window.clearTimeout(timer);
       if (decoder && decoder.state !== "closed") decoder.close();
       void operations.current.stop(sessionId);
       ctx?.clearRect(0, 0, canvas.current?.width ?? 0, canvas.current?.height ?? 0);
@@ -159,7 +168,25 @@ export function ScreenMirrorPanel({ peers, sessions, request, packets, stop, mod
             <option key={peer.peer_id} value={peer.peer_id}>{peer.name} · {peer.online ? "Online" : "Offline"}</option>
           ))}
         </select>
+        <select
+          className="select"
+          aria-label="Quality preset"
+          value={preset}
+          disabled={live || busy}
+          onChange={e => {
+            const next = e.target.value as "low_latency" | "balanced" | "high_quality";
+            setPreset(next);
+            if (next === "low_latency") { setResolution(480); setFps(30); setBitrate(1500); }
+            else if (next === "balanced") { setResolution(720); setFps(30); setBitrate(2500); }
+            else { setResolution(1080); setFps(30); setBitrate(6000); }
+          }}
+        >
+          <option value="low_latency">Low Latency</option>
+          <option value="balanced">Balanced</option>
+          <option value="high_quality">High Quality</option>
+        </select>
         <select className="select" aria-label="Resolution" value={resolution} disabled={live || busy} onChange={e => setResolution(Number(e.target.value))}>
+          <option value={480}>480p</option>
           <option value={720}>720p</option>
           <option value={1080}>1080p</option>
         </select>
@@ -167,13 +194,32 @@ export function ScreenMirrorPanel({ peers, sessions, request, packets, stop, mod
           <option value={15}>15 FPS</option>
           <option value={20}>20 FPS</option>
           <option value={30}>30 FPS</option>
+          <option value={60}>60 FPS</option>
         </select>
         <select className="select" aria-label="Bitrate" value={bitrate} disabled={live || busy} onChange={e => setBitrate(Number(e.target.value))}>
-          <option value={1000}>1 Mbps</option>
-          <option value={2000}>2 Mbps</option>
+          <option value={1500}>1.5 Mbps</option>
+          <option value={2500}>2.5 Mbps</option>
           <option value={4000}>4 Mbps</option>
+          <option value={6000}>6 Mbps</option>
           <option value={8000}>8 Mbps</option>
         </select>
+        {!isCamera && sendInput && (
+          <div className="segmented" role="group" aria-label="Mirroring interaction mode">
+            <button type="button" className={!interactive ? "active" : ""} onClick={() => { setInteractive(false); setControlNotice(""); }}>
+              View only
+            </button>
+            <button
+              type="button"
+              className={interactive ? "active" : ""}
+              onClick={() => {
+                setInteractive(true);
+                setControlNotice("Interactive mode requested. Note: Android restricts system-wide touch injection without an approved OS Accessibility/HID role; unsupported actions report clearly.");
+              }}
+            >
+              Interactive control
+            </button>
+          </div>
+        )}
 
         {!live ? (
           <button type="button" className="btn btn-primary" disabled={busy || !selected?.online || !decoderAvailable} onClick={() => void start()}>
@@ -189,10 +235,23 @@ export function ScreenMirrorPanel({ peers, sessions, request, packets, stop, mod
         </button>
       </div>
 
+      {controlNotice && <div className="alert warn" role="status">{controlNotice}</div>}
       {error && <div className="alert danger" role="alert">{error}</div>}
 
       <div style={{ position: "relative", background: "#090b10", borderRadius: "var(--radius-md)", border: "1px solid var(--border)", overflow: "hidden", minHeight: 260, display: "grid", placeItems: "center" }}>
-        <canvas ref={canvas} width={640} height={360} style={{ display: rendered ? "block" : "none", width: "100%", maxHeight: "62vh", objectFit: "contain" }} />
+        <canvas
+          ref={canvas}
+          width={640}
+          height={360}
+          style={{ display: rendered ? "block" : "none", width: "100%", maxHeight: "62vh", objectFit: "contain", cursor: interactive && !isCamera ? "pointer" : "default" }}
+          onClick={e => {
+            if (!interactive || isCamera || !sendInput || !canvas.current || !selected?.online) return;
+            const rect = canvas.current.getBoundingClientRect();
+            const nx = Math.round(((e.clientX - rect.left) / rect.width) * 1000);
+            const ny = Math.round(((e.clientY - rect.top) / rect.height) * 1000);
+            void sendInput(target, "tap", nx, ny).catch(err => setControlNotice(err instanceof Error ? err.message : String(err)));
+          }}
+        />
         {!rendered && (
           <div style={{ textAlign: "center", padding: 32, color: "var(--text-muted)" }}>
             <MonitorPlay size={36} strokeWidth={1.4} style={{ marginBottom: 8 }} />
@@ -206,6 +265,7 @@ export function ScreenMirrorPanel({ peers, sessions, request, packets, stop, mod
       {sessionId && (
         <div style={{ display: "flex", gap: 16, flexWrap: "wrap", fontSize: 12.5, color: "var(--text-secondary)" }}>
           <span>Frames: {rendered}</span>
+          <span>Queue: {queueDepth}</span>
           <span>Dropped: {session?.dropped_frames ?? 0}</span>
           {session?.state === "active" && <span>Bitrate: {throughput.toFixed(2)} Mbps</span>}
           {selected?.rtt_ms != null && <span>Latency: {selected.rtt_ms} ms</span>}

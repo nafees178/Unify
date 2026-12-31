@@ -50,6 +50,7 @@ interface DisplayLayoutViewProps {
   requestCamera: (peerId: string, width: number, height: number, fps: number, bitrateKbps: number) => Promise<string>;
   takePackets: (sessionId: string) => Promise<ArrayBuffer>;
   stopSession: (sessionId: string) => Promise<void>;
+  sendInput?: (peerId: string, action: string, dx: number, dy: number) => Promise<void>;
 }
 
 const LAYOUT_KEY = "unify.display.layout.v1";
@@ -86,6 +87,7 @@ export function DisplayLayoutView({
   requestCamera,
   takePackets,
   stopSession,
+  sendInput,
 }: DisplayLayoutViewProps) {
   const androidPeers = peers.filter(p => ["phone", "tablet", "android"].includes(p.device_type));
   const [driverPresent, setDriverPresent] = useState(false);
@@ -336,6 +338,7 @@ export function DisplayLayoutView({
         request={requestMirror}
         packets={takePackets}
         stop={stopSession}
+        sendInput={sendInput}
       />
 
       {/* Continuity Camera (Android -> Windows live H.264 feed) */}

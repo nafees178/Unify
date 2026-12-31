@@ -914,7 +914,7 @@ impl PeerRuntime {
                 "Request expired ({detail}). Send a fresh pairing request."
             ),
             UnifyError::PermissionRequired(detail) => format!(
-                "Permission required ({detail}). Grant the requested OS permission in Settings."
+                "Permission required ({detail}). Open Device Details → Permissions on the receiving device to grant this Unify capability, or allow the requested OS permission in Settings."
             ),
             UnifyError::VersionMismatch(detail) => format!(
                 "Protocol incompatibility ({detail}). Update Unify to matching versions on both devices."

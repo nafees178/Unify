@@ -147,28 +147,47 @@ fun RedesignedDeviceDetailScreen(
             }
 
             UnifySectionHeader("Device permissions")
+            Text(
+                "Controls what $name is allowed to send or trigger on this Android device.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             UnifySettingsGroup {
-                UnifySettingsRow(
-                    UnifyIcon.Clipboard, "Receive clipboard", "Allow text pasted from this device",
-                    trailingToggle = "clipboard" in allowed,
-                    onToggle = { onTogglePermission(peerId, "clipboard", it) },
+                val items = listOf(
+                    Triple("files", "Receive files", "Auto-accept verified incoming file transfers"),
+                    Triple("clipboard", "Receive clipboard", "Allow text pasted from this device"),
+                    Triple("input", "Remote input (Sensitive)", "Allow authorized input actions where OS permits"),
+                    Triple("gallery", "Gallery sharing", "Allow browsing and downloading shared media"),
+                    Triple("notifications", "Notifications", "Receive forwarded notifications from this device"),
+                    Triple("media", "Media controls", "Allow remote play/pause and volume commands"),
+                    Triple("handoff", "Link handoff", "Allow incoming URL open offers"),
+                    Triple("health", "Device health", "Receive battery and storage status updates"),
+                    Triple("health_share", "Share battery & storage", "Send this device's health to $name"),
+                    Triple("contacts", "Contacts (Sensitive)", "Allow querying shared contacts"),
+                    Triple("communications", "Calls & SMS offers (Sensitive)", "Allow dial or message handoff requests"),
+                    Triple("ring", "Find Device ring", "Play alert sound when requested"),
                 )
-                UnifySettingsRow(
-                    UnifyIcon.Files, "Receive files", "Auto-accept verified transfers",
-                    trailingToggle = "files" in allowed,
-                    onToggle = { onTogglePermission(peerId, "files", it) },
-                )
-                UnifySettingsRow(
-                    UnifyIcon.Control, "Remote input", "Allow pointer, keyboard & stylus",
-                    trailingToggle = "input" in allowed,
-                    onToggle = { onTogglePermission(peerId, "input", it) },
-                )
-                UnifySettingsRow(
-                    UnifyIcon.Find, "Find Device ring", "Play alert sound when requested",
-                    showDivider = false,
-                    trailingToggle = "ring" in allowed,
-                    onToggle = { onTogglePermission(peerId, "ring", it) },
-                )
+                items.forEachIndexed { idx, (key, title, desc) ->
+                    UnifySettingsRow(
+                        when (key) {
+                            "files" -> UnifyIcon.Files
+                            "clipboard" -> UnifyIcon.Clipboard
+                            "input" -> UnifyIcon.Control
+                            "gallery" -> UnifyIcon.Gallery
+                            "notifications" -> UnifyIcon.Bell
+                            "media" -> UnifyIcon.Audio
+                            "handoff" -> UnifyIcon.Handoff
+                            "health", "health_share" -> UnifyIcon.Activity
+                            "contacts", "communications" -> UnifyIcon.Phone
+                            else -> UnifyIcon.Find
+                        },
+                        title,
+                        desc,
+                        showDivider = idx < items.lastIndex,
+                        trailingToggle = key in allowed,
+                        onToggle = { onTogglePermission(peerId, key, it) },
+                    )
+                }
             }
 
             Spacer(Modifier.height(4.dp))

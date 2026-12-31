@@ -41,6 +41,8 @@ fun RedesignedHomeScreen(
     onQuickAction: (String, String?) -> Unit,
     onStopSession: (String) -> Unit,
     onManageBackup: () -> Unit,
+    missingPermissionsCount: Int = 0,
+    onOpenPermissions: () -> Unit = {},
 ) {
     val onlineCount = trustedPeers.count { it.optBoolean("online") }
     Column(
@@ -86,6 +88,18 @@ fun RedesignedHomeScreen(
                     "Local network",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            // Dismissible setup banner when key OS permissions are missing
+            if (missingPermissionsCount > 0) {
+                UnifyStatusBanner(
+                    icon = UnifyIcon.Lock,
+                    title = "Finish permission setup",
+                    subtitle = "$missingPermissionsCount recommended permission${if (missingPermissionsCount == 1) "" else "s"} not granted yet",
+                    positive = false,
+                    actionLabel = "Set up",
+                    onAction = onOpenPermissions,
                 )
             }
 

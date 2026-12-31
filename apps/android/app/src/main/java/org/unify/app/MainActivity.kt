@@ -127,8 +127,29 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
+    private var pendingMediaSessionId = mutableStateOf<String?>(null)
+    private var pendingMediaKind = mutableStateOf<String?>(null)
+    private var pendingMediaAutoAccept = mutableStateOf(false)
+
+    private fun handleIntent(intent: Intent?) {
+        if (intent == null) return
+        val sid = intent.getStringExtra("open_media_session_id")
+        if (!sid.isNullOrBlank()) {
+            pendingMediaSessionId.value = sid
+            pendingMediaKind.value = intent.getStringExtra("open_media_kind")
+            pendingMediaAutoAccept.value = intent.getBooleanExtra("open_media_auto_accept", false)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntent(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleIntent(intent)
         val sharedText = if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             intent.getStringExtra(Intent.EXTRA_TEXT)
         } else {
@@ -139,6 +160,14 @@ class MainActivity : ComponentActivity() {
                 initialSharedText = sharedText,
                 showNotifications = intent?.getBooleanExtra("show_notifications", false) == true,
                 showTransfers = intent?.getBooleanExtra("show_transfers", false) == true,
+                openMediaSessionId = pendingMediaSessionId.value,
+                openMediaKind = pendingMediaKind.value,
+                openMediaAutoAccept = pendingMediaAutoAccept.value,
+                onClearOpenMedia = {
+                    pendingMediaSessionId.value = null
+                    pendingMediaKind.value = null
+                    pendingMediaAutoAccept.value = false
+                },
             )
         }
     }

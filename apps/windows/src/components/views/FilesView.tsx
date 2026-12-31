@@ -47,7 +47,11 @@ export function FilesView({
     setError("");
     try {
       const msg = await onPickAndSend(target);
-      setStatus(msg || `Transfer queued to ${selectedPeer.name}.`);
+      if (msg.toLowerCase().includes("sent 0 ") || msg.toLowerCase().startsWith("failed")) {
+        setError(msg);
+      } else {
+        setStatus(msg || `Transfer queued to ${selectedPeer.name}.`);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {

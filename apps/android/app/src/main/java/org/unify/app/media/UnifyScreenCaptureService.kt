@@ -31,6 +31,8 @@ import kotlinx.coroutines.launch
 import org.unify.app.MainActivity
 import org.unify.bridge.UnifyCoreBridge
 import java.nio.ByteBuffer
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.min
 
@@ -100,14 +102,20 @@ class UnifyScreenCaptureService : Service() {
             val width = ((screenWidth * scale).toInt() / 2 * 2).coerceAtLeast(160)
             val height = ((screenHeight * scale).toInt() / 2 * 2).coerceAtLeast(160)
             codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            val targetFps = fps.coerceIn(10, 60)
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, bitrate.coerceIn(250, 8000) * 1000)
-                setInteger(MediaFormat.KEY_FRAME_RATE, fps.coerceIn(5, 30))
-                setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, fps.coerceIn(5, 30).toFloat())
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                setInteger(MediaFormat.KEY_BIT_RATE, bitrate.coerceIn(250, 12_000) * 1000)
+                setInteger(MediaFormat.KEY_FRAME_RATE, targetFps)
+                setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, targetFps.toFloat())
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
                 setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
-                setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 1_000_000L)
+                setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 500_000L)
+                // Low-latency realtime encoding hints (cuts hardware encode buffering dramatically)
+                setInteger(MediaFormat.KEY_PRIORITY, 0)
+                setInteger(MediaFormat.KEY_OPERATING_RATE, targetFps)
+                if (Build.VERSION.SDK_INT >= 23) setInteger(MediaFormat.KEY_LATENCY, 1)
+                if (Build.VERSION.SDK_INT >= 30) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             }
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             surface = codec.createInputSurface()
@@ -115,44 +123,81 @@ class UnifyScreenCaptureService : Service() {
             val started = UnifyCoreBridge.nativeStartScreenSource(id, width, height)
             check(started == "ok" && !stopping.get()) { "Remote viewer is unavailable" }
             display = projection.createVirtualDisplay("Unify screen", width, height, metrics.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, null)
+
+            // Bounded sender queue decouples MediaCodec drain from TLS socket writes so frames never pile up.
+            data class OutPacket(val seq: Long, val tsUs: Long, val key: Boolean, val data: ByteArray)
+            val queue = ArrayBlockingQueue<OutPacket>(4)
+            val sendFailed = AtomicBoolean(false)
+            val senderThread = Thread {
+                var currentBitrate = bitrate.coerceIn(250, 12_000) * 1000
+                var slowWrites = 0
+                try {
+                    while (!stopping.get() && !sendFailed.get()) {
+                        val pkt = queue.poll(100, TimeUnit.MILLISECONDS) ?: continue
+                        val sentAt = System.nanoTime()
+                        val ok = UnifyCoreBridge.nativeSendScreenPacket(id, pkt.seq, pkt.tsUs, if (pkt.key) 1 else 0, pkt.data) == 1
+                        if (!ok) {
+                            sendFailed.set(true)
+                            break
+                        }
+                        val writeMillis = (System.nanoTime() - sentAt) / 1_000_000
+                        slowWrites = if (writeMillis > (1500 / targetFps)) slowWrites + 1 else 0
+                        if (slowWrites >= 4 && currentBitrate > 400_000) {
+                            currentBitrate = (currentBitrate * 4 / 5).coerceAtLeast(400_000)
+                            runCatching { codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, currentBitrate) }) }
+                            slowWrites = 0
+                        }
+                    }
+                } catch (_: Throwable) {
+                    sendFailed.set(true)
+                }
+            }.apply { name = "unify-mirror-tx"; isDaemon = true; start() }
+
             val info = MediaCodec.BufferInfo()
             var config = ByteArray(0)
             var sequence = 0L
             var lastActivityCheck = 0L
-            var currentBitrate = bitrate.coerceIn(250, 8000) * 1000
-            var slowWrites = 0
-            while (!stopping.get()) {
-                if (System.currentTimeMillis() - lastActivityCheck > 250) {
-                    if (UnifyCoreBridge.nativeMediaSessionActive(id) != 1) break
-                    lastActivityCheck = System.currentTimeMillis()
-                }
-                val index = codec.dequeueOutputBuffer(info, 20_000)
-                if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    config = listOfNotNull(codec.outputFormat.getByteBuffer("csd-0"), codec.outputFormat.getByteBuffer("csd-1")).fold(ByteArray(0)) { bytes, buffer -> bytes + annexB(bufferBytes(buffer)) }
-                } else if (index >= 0) {
-                    val bytes = try {
-                        codec.getOutputBuffer(index)?.let { buffer -> buffer.position(info.offset); buffer.limit(info.offset + info.size); bufferBytes(buffer) } ?: ByteArray(0)
-                    } finally { codec.releaseOutputBuffer(index, false) }
-                    if (bytes.isEmpty()) continue
-                    val data = annexB(bytes)
-                    if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) { config = data; continue }
-                    val key = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
-                    val packet = if (key && config.isNotEmpty()) config + data else data
-                    if (packet.size > 900_000) {
-                        codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
-                        sequence++
-                        continue
+            try {
+                while (!stopping.get() && !sendFailed.get()) {
+                    if (System.currentTimeMillis() - lastActivityCheck > 400) {
+                        if (UnifyCoreBridge.nativeMediaSessionActive(id) != 1) break
+                        lastActivityCheck = System.currentTimeMillis()
                     }
-                    val sentAt = System.nanoTime()
-                    if (UnifyCoreBridge.nativeSendScreenPacket(id, sequence++, info.presentationTimeUs.coerceAtLeast(0), if (key) 1 else 0, packet) != 1) break
-                    val writeMillis = (System.nanoTime() - sentAt) / 1_000_000
-                    slowWrites = if (writeMillis > 2000 / fps.coerceIn(5, 30)) slowWrites + 1 else 0
-                    if (slowWrites >= 3 && currentBitrate > 250_000) {
-                        currentBitrate = (currentBitrate * 3 / 4).coerceAtLeast(250_000)
-                        runCatching { codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, currentBitrate) }) }
-                        slowWrites = 0
+                    val index = codec.dequeueOutputBuffer(info, 10_000)
+                    if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        config = listOfNotNull(codec.outputFormat.getByteBuffer("csd-0"), codec.outputFormat.getByteBuffer("csd-1")).fold(ByteArray(0)) { bytes, buffer -> bytes + annexB(bufferBytes(buffer)) }
+                    } else if (index >= 0) {
+                        val bytes = try {
+                            codec.getOutputBuffer(index)?.let { buffer -> buffer.position(info.offset); buffer.limit(info.offset + info.size); bufferBytes(buffer) } ?: ByteArray(0)
+                        } finally { codec.releaseOutputBuffer(index, false) }
+                        if (bytes.isEmpty()) continue
+                        val data = annexB(bytes)
+                        if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) { config = data; continue }
+                        val key = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
+                        val packet = if (key && config.isNotEmpty()) config + data else data
+                        if (packet.size > 900_000) {
+                            codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
+                            continue
+                        }
+                        val out = OutPacket(sequence++, info.presentationTimeUs.coerceAtLeast(0), key, packet)
+                        if (!queue.offer(out)) {
+                            // Drop oldest queued delta frame so latency stays low; ask for a clean keyframe on pressure.
+                            val dropped = queue.poll()
+                            if (dropped != null && dropped.key) {
+                                queue.offer(dropped)
+                            } else {
+                                queue.offer(out)
+                            }
+                            if (key) {
+                                runCatching { codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }) }
+                            }
+                        }
                     }
                 }
+            } finally {
+                sendFailed.set(true)
+                runCatching { senderThread.interrupt() }
+                runCatching { senderThread.join(500) }
             }
         } catch (_: Exception) {
             // Native session state is cleared below; the viewer never reports unavailable frames as rendered.

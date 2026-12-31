@@ -460,20 +460,48 @@ async fn sync_folder_to_peer(state: State<'_, AppState>, peer_id_hex: String, so
 async fn pick_and_send_files(app: tauri::AppHandle, state: State<'_, AppState>, peer_id_hex: String) -> Result<String, String> {
     use tauri_plugin_dialog::DialogExt;
     let peer = parse_peer_id_hex(&peer_id_hex)?;
-    let files = match app.dialog().file().set_title("Choose files to send to trusted device").blocking_pick_files() {
-        Some(files) => files,
-        None => return Ok("Selection cancelled".into()),
+    let app_clone = app.clone();
+    let files = tokio::task::spawn_blocking(move || {
+        app_clone
+            .dialog()
+            .file()
+            .set_title("Choose files to send to trusted device")
+            .blocking_pick_files()
+    })
+    .await
+    .map_err(|e| format!("File picker error: {e}"))?;
+    let Some(files) = files else {
+        return Ok("Selection cancelled".into());
     };
+    if files.is_empty() {
+        return Ok("Selection cancelled".into());
+    }
     let runtime = state.peer_rt.clone();
-    let mut count = 0;
+    let mut count = 0usize;
     let mut bytes = 0u64;
+    let mut failures = Vec::new();
     for file in files {
-        let path = file.into_path().map_err(|e| e.to_string())?;
-        let name = path.file_name().and_then(|n| n.to_str()).ok_or("Invalid filename")?;
-        match runtime.send_file(peer, &path, name).await {
+        let path = match file.into_path() {
+            Ok(p) => p,
+            Err(e) => { failures.push(e.to_string()); continue; }
+        };
+        let name = match path.file_name().and_then(|n| n.to_str()) {
+            Some(n) => n.to_string(),
+            None => { failures.push("Invalid filename".into()); continue; }
+        };
+        match runtime.send_file(peer, &path, &name).await {
             Ok(size) => { count += 1; bytes += size; }
-            Err(error) => return Err(format!("{count} file(s) sent before failure: {error}")),
+            Err(error) => {
+                let msg = unify_core::PeerRuntime::classify_error(&error);
+                failures.push(format!("{name}: {msg}"));
+            }
         }
+    }
+    if count == 0 && !failures.is_empty() {
+        return Err(failures.join(" | "));
+    }
+    if !failures.is_empty() {
+        return Ok(format!("Sent {count} file(s) ({bytes} bytes); failed: {}", failures.join(" | ")));
     }
     Ok(format!("Sent {count} file(s), {bytes} bytes verified"))
 }
@@ -619,11 +647,11 @@ async fn start_extended_display(
     let peer = parse_peer_id_hex(&peer_id_hex)?;
     let session_id = state
         .peer_rt
-        .request_extended_display(peer, monitor.width, monitor.height, fps.clamp(15, 60), bitrate_kbps.clamp(500, 20_000))
+        .offer_extended_display(peer, monitor.width, monitor.height, fps.clamp(15, 60), bitrate_kbps.clamp(500, 20_000))
         .await
         .map_err(|e| {
             let _ = virtual_display::deactivate_extended_display();
-            e.to_string()
+            unify_core::PeerRuntime::classify_error(&e)
         })?;
     let encoder = display_capture::start_display_stream(
         state.peer_rt.clone(),

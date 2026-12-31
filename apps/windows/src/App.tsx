@@ -500,6 +500,7 @@ export function App() {
             requestCamera={agent.requestContinuityCamera}
             takePackets={agent.takeScreenPackets}
             stopSession={agent.stopMediaSession}
+            sendInput={agent.sendInputToPeer}
           />
         );
       case "media":
