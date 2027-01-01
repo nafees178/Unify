@@ -239,19 +239,19 @@ class UnifyPeerService : Service() {
                     for (job in galleryQueue) sendGalleryOriginal(job)
                 }
                 actionJob = serviceScope.launch {
-                    var idleDelayMs = 4L
+                    var idleDelayMs = 2L
                     while (isActive) {
                         var drained = 0
-                        while (isActive && drained < 16) {
+                        while (isActive && drained < 24) {
                             val request = UnifyCoreBridge.nativeTakeNextAction()
                             if (request.isBlank()) break
                             drained++
-                            idleDelayMs = 4L
+                            idleDelayMs = 2L
                             executeNativeAction(request)
                         }
                         if (drained == 0) {
                             delay(idleDelayMs)
-                            idleDelayMs = (idleDelayMs + 4L).coerceAtMost(24L)
+                            idleDelayMs = (idleDelayMs + 2L).coerceAtMost(16L)
                         }
                     }
                 }

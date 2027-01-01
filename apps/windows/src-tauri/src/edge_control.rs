@@ -23,8 +23,8 @@ use unify_types::PeerId;
 pub const SWITCH_CORNER_DEADZONE_PX: i32 = 36;
 pub const SWITCH_DWELL_MS: u64 = 150;
 pub const EDGE_BAND_PX: i32 = 4;
-const MOVE_COALESCE_INTERVAL: Duration = Duration::from_millis(16); // ~60 Hz
-const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(30); // tick dwell even when mouse is still!
+const MOVE_COALESCE_INTERVAL: Duration = Duration::from_millis(10); // ~100 Hz ultra-snappy flush
+const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(24); // tick dwell even when mouse is still!
 const REENTRY_COOLDOWN: Duration = Duration::from_millis(450);
 const SEND_TIMEOUT: Duration = Duration::from_millis(1200);
 const ENTER_SEND_TIMEOUT: Duration = Duration::from_millis(3000); // allow cold mTLS 1.3 handshake + Android round-trip
@@ -240,7 +240,10 @@ static LAST_CURSOR_X: AtomicI32 = AtomicI32::new(0);
 static LAST_CURSOR_Y: AtomicI32 = AtomicI32::new(0);
 static EVENTS_SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-const CURSOR_SPEED_NUM: i32 = 8; // 8/5 = 1.6x smooth speed multiplier for tall Android screens
+static LEFT_HELD: AtomicBool = AtomicBool::new(false);
+static CURSOR_HIDDEN: AtomicBool = AtomicBool::new(false);
+
+const CURSOR_SPEED_NUM: i32 = 9; // 9/5 = 1.8x smooth speed multiplier for tall Android screens
 const CURSOR_SPEED_DEN: i32 = 5;
 const REMOTE_WATCHDOG_MS: u64 = 2500;
 const RETURN_OVERSHOOT_PX: i32 = 140;
@@ -269,7 +272,8 @@ static SHARED: Mutex<SharedRuntime> = Mutex::new(SharedRuntime {
 #[derive(Debug)]
 enum HookEvent {
     MouseMove { x: i32, y: i32, ts_ms: u64 },
-    LeftClick,
+    LeftDown,
+    LeftUp,
     RightClick,
     Scroll { dy: i32 },
     KeyDown { vk: u32, shift: bool },
@@ -383,8 +387,25 @@ pub fn get_status() -> EdgeControlStatus {
     }
 }
 
+pub fn restore_system_cursor() {
+    #[cfg(target_os = "windows")]
+    if CURSOR_HIDDEN.swap(false, Ordering::AcqRel) {
+        win32::restore_global_cursor();
+    }
+}
+
+pub fn ensure_cursor_visible_on_startup() {
+    #[cfg(target_os = "windows")]
+    {
+        CURSOR_HIDDEN.store(false, Ordering::Release);
+        win32::restore_global_cursor();
+    }
+}
+
 pub fn release_control() {
     REMOTE_ACTIVE.store(false, Ordering::Release);
+    LEFT_HELD.store(false, Ordering::Release);
+    restore_system_cursor();
     #[cfg(target_os = "windows")]
     win32::unclip_cursor();
     if let Ok(guard) = EVENT_TX.lock() {
@@ -402,6 +423,8 @@ pub fn release_control() {
 pub fn shutdown() {
     ENABLED.store(false, Ordering::Release);
     REMOTE_ACTIVE.store(false, Ordering::Release);
+    LEFT_HELD.store(false, Ordering::Release);
+    restore_system_cursor();
     #[cfg(target_os = "windows")]
     win32::unclip_cursor();
     if let Ok(mut guard) = EVENT_TX.lock() {
@@ -518,7 +541,29 @@ fn vk_to_action(vk: u32, shift: bool) -> Option<String> {
         return Some(format!("cursor_text:{ch}"));
     }
     if (0x30..=0x39).contains(&vk) {
-        let ch = vk as u8 as char;
+        let shifted = [')', '!', '@', '#', '$', '%', '^', '&', '*', '('];
+        let ch = if shift {
+            shifted[(vk - 0x30) as usize]
+        } else {
+            vk as u8 as char
+        };
+        return Some(format!("cursor_text:{ch}"));
+    }
+    let punct = match vk {
+        0xBA => Some(if shift { ':' } else { ';' }),
+        0xBB => Some(if shift { '+' } else { '=' }),
+        0xBC => Some(if shift { '<' } else { ',' }),
+        0xBD => Some(if shift { '_' } else { '-' }),
+        0xBE => Some(if shift { '>' } else { '.' }),
+        0xBF => Some(if shift { '?' } else { '/' }),
+        0xC0 => Some(if shift { '~' } else { '`' }),
+        0xDB => Some(if shift { '{' } else { '[' }),
+        0xDC => Some(if shift { '|' } else { '\\' }),
+        0xDD => Some(if shift { '}' } else { ']' }),
+        0xDE => Some(if shift { '"' } else { '\'' }),
+        _ => None,
+    };
+    if let Some(ch) = punct {
         return Some(format!("cursor_text:{ch}"));
     }
     None
@@ -609,8 +654,10 @@ fn run_worker(
                         leave_edge: &mut Option<String>,
                         err: Option<String>| {
         REMOTE_ACTIVE.store(false, Ordering::Release);
+        LEFT_HELD.store(false, Ordering::Release);
         PENDING_DX.store(0, Ordering::Release);
         PENDING_DY.store(0, Ordering::Release);
+        restore_system_cursor();
         win32::unclip_cursor();
         dwell_t.reset();
         if let Some((pid, _, name, edge)) = active.take() {
@@ -720,6 +767,9 @@ fn run_worker(
                         triggered.edge.to_string(),
                     ));
                     REMOTE_ACTIVE.store(true, Ordering::Release);
+                    if !CURSOR_HIDDEN.swap(true, Ordering::AcqRel) {
+                        win32::hide_global_cursor();
+                    }
                     if let Ok(mut g) = SHARED.lock() {
                         g.active_peer_id = Some(rule.peer_id);
                         g.active_peer_name = Some(rule.peer_name);
@@ -896,12 +946,26 @@ fn run_worker(
                     &mut last_leave_edge,
                 );
             }
-            HookEvent::LeftClick => {
+            HookEvent::LeftDown => {
                 if let Some((pid, _, _, _)) = active_peer.as_ref() {
+                    LEFT_HELD.store(true, Ordering::Release);
                     if let Err(e) =
-                        dispatch_input(&tokio_handle, &peer_rt, *pid, "cursor_click", 0, 0)
+                        dispatch_input(&tokio_handle, &peer_rt, *pid, "left_down", 0, 0)
                     {
-                        append_edge_log(&format!("CLICK_ERR {e}"));
+                        append_edge_log(&format!("LDOWN_ERR {e}"));
+                        if is_fatal_peer_error(&e) {
+                            leave_remote(&mut active_peer, &mut dwell, &mut last_leave_at, &mut last_leave_edge, Some(e));
+                        }
+                    }
+                }
+            }
+            HookEvent::LeftUp => {
+                if let Some((pid, _, _, _)) = active_peer.as_ref() {
+                    LEFT_HELD.store(false, Ordering::Release);
+                    if let Err(e) =
+                        dispatch_input(&tokio_handle, &peer_rt, *pid, "left_up", 0, 0)
+                    {
+                        append_edge_log(&format!("LUP_ERR {e}"));
                         if is_fatal_peer_error(&e) {
                             leave_remote(&mut active_peer, &mut dwell, &mut last_leave_at, &mut last_leave_edge, Some(e));
                         }
@@ -1035,6 +1099,59 @@ mod win32 {
         fn GetCursorPos(lp_point: *mut Point) -> i32;
         fn ClipCursor(lp_rect: *const c_void) -> i32;
         fn SetThreadDpiAwarenessContext(value: isize) -> isize;
+        fn CreateCursor(
+            h_inst: *mut c_void,
+            x_hot_spot: i32,
+            y_hot_spot: i32,
+            n_width: i32,
+            n_height: i32,
+            pv_and_plane: *const u8,
+            pv_xor_plane: *const u8,
+        ) -> *mut c_void;
+        fn SetSystemCursor(hcur: *mut c_void, id: u32) -> i32;
+        fn SystemParametersInfoW(
+            ui_action: u32,
+            ui_param: u32,
+            pv_param: *mut c_void,
+            f_win_ini: u32,
+        ) -> i32;
+    }
+
+    const SPI_SETCURSORS: u32 = 0x0057;
+    const SYSTEM_CURSOR_IDS: [u32; 5] = [
+        32512, // OCR_NORMAL
+        32513, // OCR_IBEAM
+        32515, // OCR_CROSS
+        32649, // OCR_HAND
+        32514, // OCR_WAIT
+    ];
+
+    pub fn hide_global_cursor() {
+        // 32x32 1bpp transparent cursor (AND = 0xFF, XOR = 0x00)
+        let and_mask = [0xFFu8; 128];
+        let xor_mask = [0x00u8; 128];
+        unsafe {
+            for id in SYSTEM_CURSOR_IDS {
+                let blank = CreateCursor(
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    32,
+                    32,
+                    and_mask.as_ptr(),
+                    xor_mask.as_ptr(),
+                );
+                if !blank.is_null() {
+                    let _ = SetSystemCursor(blank, id);
+                }
+            }
+        }
+    }
+
+    pub fn restore_global_cursor() {
+        unsafe {
+            let _ = SystemParametersInfoW(SPI_SETCURSORS, 0, std::ptr::null_mut(), 0);
+        }
     }
 
     pub fn get_cursor_pos() -> Option<(i32, i32)> {
@@ -1146,10 +1263,11 @@ mod win32 {
                         });
                     }
                     WM_LBUTTONDOWN if remote => {
-                        try_emit(HookEvent::LeftClick);
+                        try_emit(HookEvent::LeftDown);
                         return 1;
                     }
                     WM_LBUTTONUP if remote => {
+                        try_emit(HookEvent::LeftUp);
                         return 1;
                     }
                     WM_RBUTTONDOWN if remote => {
@@ -1200,8 +1318,10 @@ mod win32 {
 
                     if is_panic_chord(ctrl, alt, info.vk_code) {
                         REMOTE_ACTIVE.store(false, Ordering::Release);
+                        LEFT_HELD.store(false, Ordering::Release);
                         PENDING_DX.store(0, Ordering::Release);
                         PENDING_DY.store(0, Ordering::Release);
+                        restore_system_cursor();
                         unclip_cursor();
                         try_emit(HookEvent::PanicReset);
                         return 1;
@@ -1236,8 +1356,10 @@ mod win32 {
 
     impl Drop for HookGuard {
         fn drop(&mut self) {
+            restore_system_cursor();
             unclip_cursor();
             REMOTE_ACTIVE.store(false, Ordering::Release);
+            LEFT_HELD.store(false, Ordering::Release);
             HOOK_RUNNING.store(false, Ordering::Release);
             HOOK_THREAD_ID.store(0, Ordering::Release);
             if !self.mouse.is_null() {

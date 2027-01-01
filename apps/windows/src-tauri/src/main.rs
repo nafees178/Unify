@@ -1746,6 +1746,8 @@ fn main() {
     // Register user-scoped Start Menu AUMID shortcut so native Windows 11 toast banners
     // and Action Center notifications work even when running the portable ZIP.
     let _ = win_toast::ensure_toast_shortcut();
+    // Always ensure the global Windows cursor is visible on launch (safety net after crash/kill).
+    edge_control::ensure_cursor_visible_on_startup();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())

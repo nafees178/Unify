@@ -476,11 +476,25 @@ class UnifyAccessibilityService : AccessibilityService() {
         return ok
     }
 
+    private fun editableText(target: AccessibilityNodeInfo): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && target.isShowingHintText) {
+            return ""
+        }
+        return target.text?.toString().orEmpty()
+    }
+
     private fun performSetText(text: String): Boolean {
         val target = focusedEditable() ?: return false
-        val current = target.text?.toString().orEmpty()
-        val updated = current + text
-        return setTextAndMoveCursorToEnd(target, updated, updated.length)
+        val current = editableText(target)
+        val selStart = target.textSelectionStart
+        val selEnd = target.textSelectionEnd
+        val (updated, cursorPos) = if (selStart in 0..current.length && selEnd in selStart..current.length) {
+            val replaced = current.substring(0, selStart) + text + current.substring(selEnd)
+            replaced to (selStart + text.length)
+        } else {
+            (current + text) to (current.length + text.length)
+        }
+        return setTextAndMoveCursorToEnd(target, updated, cursorPos)
     }
 
     private fun performCursorKey(name: String): Pair<Boolean, String> {
@@ -491,6 +505,8 @@ class UnifyAccessibilityService : AccessibilityService() {
                 performGlobalAction(GLOBAL_ACTION_HOME) to "Home dispatched"
             "recents" ->
                 performGlobalAction(GLOBAL_ACTION_RECENTS) to "Recents dispatched"
+            "space" ->
+                performSetText(" ") to "Space entered"
             "enter", "return" -> {
                 val target = focusedEditable()
                 if (target != null) {
@@ -502,7 +518,7 @@ class UnifyAccessibilityService : AccessibilityService() {
                     if (imeOk) {
                         true to "Enter dispatched"
                     } else if (target.isMultiLine) {
-                        val current = target.text?.toString().orEmpty()
+                        val current = editableText(target)
                         val updated = "$current\n"
                         setTextAndMoveCursorToEnd(target, updated, updated.length) to "Newline entered"
                     } else {
@@ -514,7 +530,7 @@ class UnifyAccessibilityService : AccessibilityService() {
             }
             "backspace", "delete", "del" -> {
                 val target = focusedEditable() ?: return false to "Focus a text field on Android first."
-                val current = target.text?.toString().orEmpty()
+                val current = editableText(target)
                 if (current.isEmpty()) return true to "Nothing to delete"
                 val selStart = target.textSelectionStart
                 val selEnd = target.textSelectionEnd
