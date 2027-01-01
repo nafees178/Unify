@@ -230,9 +230,20 @@ static HOOK_RUNNING: AtomicBool = AtomicBool::new(false);
 static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 static ANCHOR_X: AtomicI32 = AtomicI32::new(0);
 static ANCHOR_Y: AtomicI32 = AtomicI32::new(0);
+static PENDING_DX: AtomicI32 = AtomicI32::new(0);
+static PENDING_DY: AtomicI32 = AtomicI32::new(0);
+static MOD_CTRL: AtomicBool = AtomicBool::new(false);
+static MOD_ALT: AtomicBool = AtomicBool::new(false);
+static MOD_SHIFT: AtomicBool = AtomicBool::new(false);
+static REMOTE_HEARTBEAT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static LAST_CURSOR_X: AtomicI32 = AtomicI32::new(0);
 static LAST_CURSOR_Y: AtomicI32 = AtomicI32::new(0);
 static EVENTS_SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+const CURSOR_SPEED_NUM: i32 = 8; // 8/5 = 1.6x smooth speed multiplier for tall Android screens
+const CURSOR_SPEED_DEN: i32 = 5;
+const REMOTE_WATCHDOG_MS: u64 = 2500;
+const RETURN_OVERSHOOT_PX: i32 = 140;
 
 #[derive(Default)]
 struct SharedRuntime {
@@ -582,8 +593,10 @@ fn run_worker(
     let mut active_peer: Option<(PeerId, String, String, String)> = None; // (id, hex, name, edge)
     let mut accum_dx = 0i32;
     let mut accum_dy = 0i32;
-    let mut return_accum_x = 0i32;
-    let mut return_accum_y = 0i32;
+    let mut remote_y_virtual = 0i32;
+    let mut remote_x_virtual = 0i32;
+    let mut remote_overshoot = 0i32;
+    let mut consecutive_move_errs = 0u32;
     let mut last_move_sent = Instant::now();
     let mut last_leave_at = Instant::now() - REENTRY_COOLDOWN;
     let mut last_leave_edge: Option<String> = None;
@@ -596,6 +609,8 @@ fn run_worker(
                         leave_edge: &mut Option<String>,
                         err: Option<String>| {
         REMOTE_ACTIVE.store(false, Ordering::Release);
+        PENDING_DX.store(0, Ordering::Release);
+        PENDING_DY.store(0, Ordering::Release);
         win32::unclip_cursor();
         dwell_t.reset();
         if let Some((pid, _, name, edge)) = active.take() {
@@ -682,12 +697,22 @@ fn run_worker(
                     let ay = (rect.top + rect.bottom) / 2;
                     ANCHOR_X.store(ax, Ordering::Release);
                     ANCHOR_Y.store(ay, Ordering::Release);
+                    PENDING_DX.store(0, Ordering::Release);
+                    PENDING_DY.store(0, Ordering::Release);
+                    REMOTE_HEARTBEAT_MS.store(win32::tick_count_ms(), Ordering::Release);
                     win32::set_cursor_pos(ax, ay);
                     *last_p = Some((ax, ay));
                     *adx = 0;
                     *ady = 0;
-                    *rax = 0;
-                    *ray = 0;
+                    // Initialize virtual remote cursor coordinates along facing entry edge
+                    // (generic 1200x1800 canvas so full screen travel works smoothly before edge return).
+                    match triggered.edge {
+                        "top" => { *rax = 600; *ray = 1780; }
+                        "bottom" => { *rax = 600; *ray = 20; }
+                        "right" => { *rax = 20; *ray = 900; }
+                        "left" => { *rax = 1180; *ray = 900; }
+                        _ => { *rax = 600; *ray = 900; }
+                    }
                     *active = Some((
                         pid,
                         rule.peer_id.clone(),
@@ -709,36 +734,129 @@ fn run_worker(
         }
     };
 
+    let is_fatal_peer_error = |err: &str| {
+        let lower = err.to_ascii_lowercase();
+        lower.contains("offline")
+            || lower.contains("revoked")
+            || lower.contains("untrusted")
+            || lower.contains("unreachable")
+            || lower.contains("connection refused")
+            || lower.contains("broken pipe")
+    };
+
     append_edge_log(&format!("WORKER_START rect={:?}", win32::virtual_screen_rect()));
     loop {
-        let evt = match rx.recv_timeout(WORKER_POLL_INTERVAL) {
-            Ok(e) => e,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                // CRITICAL: Keep ticking dwell timer even when cursor sits motionless at the edge!
-                if active_peer.is_none() && ENABLED.load(Ordering::Acquire) && !EDGE_LOCKED.load(Ordering::Acquire) {
-                    if let Some((lx, ly)) = win32::get_cursor_pos().or(last_seen_cursor) {
-                        LAST_CURSOR_X.store(lx, Ordering::Relaxed);
-                        LAST_CURSOR_Y.store(ly, Ordering::Relaxed);
-                        let ts_ms = win32::tick_count_ms();
-                        try_dwell_check(
-                            lx,
-                            ly,
-                            ts_ms,
-                            &mut dwell,
-                            &mut active_peer,
-                            &mut last_pos,
-                            &mut accum_dx,
-                            &mut accum_dy,
-                            &mut return_accum_x,
-                            &mut return_accum_y,
-                            &mut last_leave_at,
-                            &mut last_leave_edge,
-                        );
+        let poll_ms = if active_peer.is_some() {
+            MOVE_COALESCE_INTERVAL
+        } else {
+            WORKER_POLL_INTERVAL
+        };
+        let evt_opt = match rx.recv_timeout(poll_ms) {
+            Ok(e) => Some(e),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+
+        // Always flush lock-free coalesced relative cursor deltas at ~60 Hz when remote is active!
+        if let Some((pid, _, _, edge)) = active_peer.clone() {
+            REMOTE_HEARTBEAT_MS.store(win32::tick_count_ms(), Ordering::Release);
+            let raw_dx = PENDING_DX.swap(0, Ordering::AcqRel);
+            let raw_dy = PENDING_DY.swap(0, Ordering::AcqRel);
+            if (raw_dx != 0 || raw_dy != 0) && last_move_sent.elapsed() >= MOVE_COALESCE_INTERVAL {
+                let sdx = ((raw_dx * CURSOR_SPEED_NUM) / CURSOR_SPEED_DEN).clamp(-450, 450);
+                let sdy = ((raw_dy * CURSOR_SPEED_NUM) / CURSOR_SPEED_DEN).clamp(-450, 450);
+                last_move_sent = Instant::now();
+
+                // Track virtual remote position so return-to-PC only fires when pushing past the facing edge!
+                let next_x = remote_x_virtual + sdx;
+                let next_y = remote_y_virtual + sdy;
+                let pushing_back = match edge.as_str() {
+                    "top" => next_y > 1800 && sdy > 0,
+                    "bottom" => next_y < 0 && sdy < 0,
+                    "left" => next_x > 1200 && sdx > 0,
+                    "right" => next_x < 0 && sdx < 0,
+                    _ => false,
+                };
+                if pushing_back {
+                    remote_overshoot = remote_overshoot.saturating_add(match edge.as_str() {
+                        "top" => sdy,
+                        "bottom" => -sdy,
+                        "left" => sdx,
+                        "right" => -sdx,
+                        _ => 0,
+                    });
+                } else {
+                    remote_overshoot = 0;
+                }
+                remote_x_virtual = next_x.clamp(0, 1200);
+                remote_y_virtual = next_y.clamp(0, 1800);
+
+                if remote_overshoot >= RETURN_OVERSHOOT_PX {
+                    let rect = win32::virtual_screen_rect();
+                    let park_x = match edge.as_str() {
+                        "left" => rect.left + 28,
+                        "right" => rect.right - 28,
+                        _ => (rect.left + rect.right) / 2,
+                    };
+                    let park_y = match edge.as_str() {
+                        "top" => rect.top + 28,
+                        "bottom" => rect.bottom - 28,
+                        _ => (rect.top + rect.bottom) / 2,
+                    };
+                    remote_overshoot = 0;
+                    consecutive_move_errs = 0;
+                    last_pos = None;
+                    leave_remote(&mut active_peer, &mut dwell, &mut last_leave_at, &mut last_leave_edge, None);
+                    win32::set_cursor_pos(park_x, park_y);
+                    continue;
+                }
+
+                match dispatch_input_with_timeout(
+                    &tokio_handle,
+                    &peer_rt,
+                    pid,
+                    "cursor_move",
+                    sdx,
+                    sdy,
+                    Duration::from_millis(500),
+                ) {
+                    Ok(()) => consecutive_move_errs = 0,
+                    Err(e) => {
+                        consecutive_move_errs += 1;
+                        if is_fatal_peer_error(&e) || consecutive_move_errs >= 4 {
+                            consecutive_move_errs = 0;
+                            leave_remote(&mut active_peer, &mut dwell, &mut last_leave_at, &mut last_leave_edge, Some(e));
+                            continue;
+                        }
                     }
                 }
-                continue;
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+
+        let Some(evt) = evt_opt else {
+            // Keep ticking dwell timer even when cursor sits motionless at the edge!
+            if active_peer.is_none() && ENABLED.load(Ordering::Acquire) && !EDGE_LOCKED.load(Ordering::Acquire) {
+                if let Some((lx, ly)) = win32::get_cursor_pos().or(last_seen_cursor) {
+                    LAST_CURSOR_X.store(lx, Ordering::Relaxed);
+                    LAST_CURSOR_Y.store(ly, Ordering::Relaxed);
+                    let ts_ms = win32::tick_count_ms();
+                    try_dwell_check(
+                        lx,
+                        ly,
+                        ts_ms,
+                        &mut dwell,
+                        &mut active_peer,
+                        &mut last_pos,
+                        &mut accum_dx,
+                        &mut accum_dy,
+                        &mut remote_x_virtual,
+                        &mut remote_y_virtual,
+                        &mut last_leave_at,
+                        &mut last_leave_edge,
+                    );
+                }
+            }
+            continue;
         };
         match evt {
             HookEvent::Shutdown => {
@@ -748,8 +866,8 @@ fn run_worker(
             HookEvent::PanicReset => {
                 accum_dx = 0;
                 accum_dy = 0;
-                return_accum_x = 0;
-                return_accum_y = 0;
+                remote_overshoot = 0;
+                consecutive_move_errs = 0;
                 last_pos = None;
                 leave_remote(&mut active_peer, &mut dwell, &mut last_leave_at, &mut last_leave_edge, None);
             }
@@ -760,76 +878,9 @@ fn run_worker(
             }
             HookEvent::MouseMove { x, y, ts_ms } => {
                 last_seen_cursor = Some((x, y));
-                if let Some((pid, _, _, edge)) = active_peer.clone() {
-                    let ax = ANCHOR_X.load(Ordering::Acquire);
-                    let ay = ANCHOR_Y.load(Ordering::Acquire);
-                    let (prev_x, prev_y) = last_pos.unwrap_or((ax, ay));
-                    let dx = x - prev_x;
-                    let dy = y - prev_y;
-                    accum_dx = accum_dx.saturating_add(dx);
-                    accum_dy = accum_dy.saturating_add(dy);
-                    // Track reverse push toward entry edge so moving back returns cleanly to PC!
-                    return_accum_x = return_accum_x.saturating_add(dx);
-                    return_accum_y = return_accum_y.saturating_add(dy);
-                    last_pos = Some((x, y));
-
-                    let returned_to_pc = match edge.as_str() {
-                        "top" => return_accum_y > 180,
-                        "bottom" => return_accum_y < -180,
-                        "left" => return_accum_x > 180,
-                        "right" => return_accum_x < -180,
-                        _ => false,
-                    };
-                    if returned_to_pc {
-                        let rect = win32::virtual_screen_rect();
-                        let park_x = match edge.as_str() {
-                            "left" => rect.left + 24,
-                            "right" => rect.right - 24,
-                            _ => ax,
-                        };
-                        let park_y = match edge.as_str() {
-                            "top" => rect.top + 24,
-                            "bottom" => rect.bottom - 24,
-                            _ => ay,
-                        };
-                        accum_dx = 0;
-                        accum_dy = 0;
-                        return_accum_x = 0;
-                        return_accum_y = 0;
-                        last_pos = None;
-                        leave_remote(&mut active_peer, &mut dwell, &mut last_leave_at, &mut last_leave_edge, None);
-                        win32::set_cursor_pos(park_x, park_y);
-                        continue;
-                    }
-
-                    // Re-center cursor when straying far from anchor so local edges never clamp.
-                    if (x - ax).abs() > 240 || (y - ay).abs() > 240 {
-                        win32::set_cursor_pos(ax, ay);
-                        last_pos = Some((ax, ay));
-                    }
-
-                    if (accum_dx != 0 || accum_dy != 0)
-                        && last_move_sent.elapsed() >= MOVE_COALESCE_INTERVAL
-                    {
-                        let send_dx = accum_dx.clamp(-400, 400);
-                        let send_dy = accum_dy.clamp(-400, 400);
-                        accum_dx = 0;
-                        accum_dy = 0;
-                        last_move_sent = Instant::now();
-                        if let Err(e) = dispatch_input(
-                            &tokio_handle,
-                            &peer_rt,
-                            pid,
-                            "cursor_move",
-                            send_dx,
-                            send_dy,
-                        ) {
-                            leave_remote(&mut active_peer, &mut dwell, &mut last_leave_at, &mut last_leave_edge, Some(e));
-                        }
-                    }
+                if active_peer.is_some() {
                     continue;
                 }
-
                 try_dwell_check(
                     x,
                     y,
@@ -839,8 +890,8 @@ fn run_worker(
                     &mut last_pos,
                     &mut accum_dx,
                     &mut accum_dy,
-                    &mut return_accum_x,
-                    &mut return_accum_y,
+                    &mut remote_x_virtual,
+                    &mut remote_y_virtual,
                     &mut last_leave_at,
                     &mut last_leave_edge,
                 );
@@ -850,7 +901,10 @@ fn run_worker(
                     if let Err(e) =
                         dispatch_input(&tokio_handle, &peer_rt, *pid, "cursor_click", 0, 0)
                     {
-                        leave_remote(&mut active_peer, &mut dwell, &mut last_leave_at, &mut last_leave_edge, Some(e));
+                        append_edge_log(&format!("CLICK_ERR {e}"));
+                        if is_fatal_peer_error(&e) {
+                            leave_remote(&mut active_peer, &mut dwell, &mut last_leave_at, &mut last_leave_edge, Some(e));
+                        }
                     }
                 }
             }
@@ -859,7 +913,10 @@ fn run_worker(
                     if let Err(e) =
                         dispatch_input(&tokio_handle, &peer_rt, *pid, "cursor_right_click", 0, 0)
                     {
-                        leave_remote(&mut active_peer, &mut dwell, &mut last_leave_at, &mut last_leave_edge, Some(e));
+                        append_edge_log(&format!("RCLICK_ERR {e}"));
+                        if is_fatal_peer_error(&e) {
+                            leave_remote(&mut active_peer, &mut dwell, &mut last_leave_at, &mut last_leave_edge, Some(e));
+                        }
                     }
                 }
             }
@@ -868,7 +925,10 @@ fn run_worker(
                     if let Err(e) =
                         dispatch_input(&tokio_handle, &peer_rt, *pid, "cursor_scroll", 0, dy)
                     {
-                        leave_remote(&mut active_peer, &mut dwell, &mut last_leave_at, &mut last_leave_edge, Some(e));
+                        append_edge_log(&format!("SCROLL_ERR {e}"));
+                        if is_fatal_peer_error(&e) {
+                            leave_remote(&mut active_peer, &mut dwell, &mut last_leave_at, &mut last_leave_edge, Some(e));
+                        }
                     }
                 }
             }
@@ -878,7 +938,11 @@ fn run_worker(
                         if let Err(e) =
                             dispatch_input(&tokio_handle, &peer_rt, *pid, &action, 0, 0)
                         {
-                            leave_remote(&mut active_peer, &mut dwell, &mut last_leave_at, &mut last_leave_edge, Some(e));
+                            // Never drop the remote cursor session just because a single key isn't supported on Android!
+                            append_edge_log(&format!("KEY_IGNORED {action}: {e}"));
+                            if is_fatal_peer_error(&e) {
+                                leave_remote(&mut active_peer, &mut dwell, &mut last_leave_at, &mut last_leave_edge, Some(e));
+                            }
                         }
                     }
                 }
@@ -899,10 +963,14 @@ mod win32 {
     const WM_QUIT: u32 = 0x0012;
     const WM_MOUSEMOVE: usize = 0x0200;
     const WM_LBUTTONDOWN: usize = 0x0201;
+    const WM_LBUTTONUP: usize = 0x0202;
     const WM_RBUTTONDOWN: usize = 0x0204;
+    const WM_RBUTTONUP: usize = 0x0205;
     const WM_MOUSEWHEEL: usize = 0x020A;
     const WM_KEYDOWN: usize = 0x0100;
+    const WM_KEYUP: usize = 0x0101;
     const WM_SYSKEYDOWN: usize = 0x0104;
+    const WM_SYSKEYUP: usize = 0x0105;
     const VK_CONTROL: i32 = 0x11;
     const VK_MENU: i32 = 0x12; // Alt
     const VK_SHIFT: i32 = 0x10;
@@ -1050,13 +1118,27 @@ mod win32 {
             let info = unsafe { &*(l_param as *const MsLlHookStruct) };
             // Ignore synthetic injected events to avoid feedback loops.
             if (info.flags & 1) == 0 {
-                let remote = REMOTE_ACTIVE.load(Ordering::Acquire);
+                let ts_ms = unsafe { GetTickCount64() };
+                let hb = REMOTE_HEARTBEAT_MS.load(Ordering::Relaxed);
+                let remote = REMOTE_ACTIVE.load(Ordering::Acquire)
+                    && ts_ms.saturating_sub(hb) < REMOTE_WATCHDOG_MS;
                 match w_param {
                     WM_MOUSEMOVE => {
                         LAST_CURSOR_X.store(info.pt.x, Ordering::Relaxed);
                         LAST_CURSOR_Y.store(info.pt.y, Ordering::Relaxed);
                         EVENTS_SEEN.fetch_add(1, Ordering::Relaxed);
-                        let ts_ms = unsafe { GetTickCount64() };
+                        if remote {
+                            // Input Leap / Deskflow-style pinned relative mouse:
+                            // Swallow local cursor move (ZERO jitter / ZERO SetCursorPos loop!)
+                            // and accumulate raw delta atomically with zero channel backlog.
+                            let dx = info.pt.x - ANCHOR_X.load(Ordering::Relaxed);
+                            let dy = info.pt.y - ANCHOR_Y.load(Ordering::Relaxed);
+                            if dx != 0 || dy != 0 {
+                                PENDING_DX.fetch_add(dx, Ordering::Relaxed);
+                                PENDING_DY.fetch_add(dy, Ordering::Relaxed);
+                            }
+                            return 1;
+                        }
                         try_emit(HookEvent::MouseMove {
                             x: info.pt.x,
                             y: info.pt.y,
@@ -1067,8 +1149,14 @@ mod win32 {
                         try_emit(HookEvent::LeftClick);
                         return 1;
                     }
+                    WM_LBUTTONUP if remote => {
+                        return 1;
+                    }
                     WM_RBUTTONDOWN if remote => {
                         try_emit(HookEvent::RightClick);
+                        return 1;
+                    }
+                    WM_RBUTTONUP if remote => {
                         return 1;
                     }
                     WM_MOUSEWHEEL if remote => {
@@ -1090,32 +1178,50 @@ mod win32 {
     ) -> isize {
         if n_code >= 0 && l_param != 0 && ENABLED.load(Ordering::Acquire) {
             let info = unsafe { &*(l_param as *const KbdLlHookStruct) };
-            if (w_param == WM_KEYDOWN || w_param == WM_SYSKEYDOWN) && (info.flags & 0x10) == 0 {
-                let ctrl = unsafe { GetAsyncKeyState(VK_CONTROL) } < 0;
-                let alt = unsafe { GetAsyncKeyState(VK_MENU) } < 0;
-                let shift = unsafe { GetAsyncKeyState(VK_SHIFT) } < 0;
+            let is_down = w_param == WM_KEYDOWN || w_param == WM_SYSKEYDOWN;
+            let is_up = w_param == WM_KEYUP || w_param == WM_SYSKEYUP;
+            // Track modifier state directly from KBDLLHOOKSTRUCT (works reliably even under UIPI
+            // where GetAsyncKeyState returns 0 for elevated/Admin foreground windows).
+            if (info.flags & 0x10) == 0 && (is_down || is_up) {
+                let pressed = is_down && (info.flags & 0x80) == 0;
+                match info.vk_code {
+                    0x11 | 0xA2 | 0xA3 => MOD_CTRL.store(pressed, Ordering::Release),
+                    0x12 | 0xA4 | 0xA5 => MOD_ALT.store(pressed, Ordering::Release),
+                    0x10 | 0xA0 | 0xA1 => MOD_SHIFT.store(pressed, Ordering::Release),
+                    _ => {}
+                }
+                if is_down {
+                    let ctrl = MOD_CTRL.load(Ordering::Acquire)
+                        || unsafe { GetAsyncKeyState(VK_CONTROL) } < 0;
+                    let alt = MOD_ALT.load(Ordering::Acquire)
+                        || unsafe { GetAsyncKeyState(VK_MENU) } < 0;
+                    let shift = MOD_SHIFT.load(Ordering::Acquire)
+                        || unsafe { GetAsyncKeyState(VK_SHIFT) } < 0;
 
-                if is_panic_chord(ctrl, alt, info.vk_code) {
-                    REMOTE_ACTIVE.store(false, Ordering::Release);
-                    unclip_cursor();
-                    try_emit(HookEvent::PanicReset);
-                    return 1;
-                }
-                if is_edge_lock_chord(ctrl, alt, info.vk_code) {
-                    try_emit(HookEvent::ToggleEdgeLock);
-                    if info.vk_code == VK_SCROLL {
-                        return unsafe {
-                            CallNextHookEx(std::ptr::null_mut(), n_code, w_param, l_param)
-                        };
+                    if is_panic_chord(ctrl, alt, info.vk_code) {
+                        REMOTE_ACTIVE.store(false, Ordering::Release);
+                        PENDING_DX.store(0, Ordering::Release);
+                        PENDING_DY.store(0, Ordering::Release);
+                        unclip_cursor();
+                        try_emit(HookEvent::PanicReset);
+                        return 1;
                     }
-                    return 1;
-                }
-                if REMOTE_ACTIVE.load(Ordering::Acquire) {
-                    try_emit(HookEvent::KeyDown {
-                        vk: info.vk_code,
-                        shift,
-                    });
-                    return 1;
+                    if is_edge_lock_chord(ctrl, alt, info.vk_code) {
+                        try_emit(HookEvent::ToggleEdgeLock);
+                        if info.vk_code == VK_SCROLL {
+                            return unsafe {
+                                CallNextHookEx(std::ptr::null_mut(), n_code, w_param, l_param)
+                            };
+                        }
+                        return 1;
+                    }
+                    if REMOTE_ACTIVE.load(Ordering::Acquire) {
+                        try_emit(HookEvent::KeyDown {
+                            vk: info.vk_code,
+                            shift,
+                        });
+                        return 1;
+                    }
                 }
             }
         }

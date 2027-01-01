@@ -239,15 +239,19 @@ class UnifyPeerService : Service() {
                     for (job in galleryQueue) sendGalleryOriginal(job)
                 }
                 actionJob = serviceScope.launch {
-                    var idleDelayMs = 40L
+                    var idleDelayMs = 4L
                     while (isActive) {
-                        val request = UnifyCoreBridge.nativeTakeNextAction()
-                        if (request.isNotBlank()) {
-                            idleDelayMs = 40L
+                        var drained = 0
+                        while (isActive && drained < 16) {
+                            val request = UnifyCoreBridge.nativeTakeNextAction()
+                            if (request.isBlank()) break
+                            drained++
+                            idleDelayMs = 4L
                             executeNativeAction(request)
-                        } else {
+                        }
+                        if (drained == 0) {
                             delay(idleDelayMs)
-                            idleDelayMs = (idleDelayMs + 40L).coerceAtMost(280L)
+                            idleDelayMs = (idleDelayMs + 4L).coerceAtMost(24L)
                         }
                     }
                 }
@@ -386,6 +390,32 @@ class UnifyPeerService : Service() {
                         val dy = action.optInt("dy", 0)
                         val a11y = org.unify.app.input.UnifyAccessibilityService
                         val (ok, msg) = when {
+                            inputAction == "camera_flip" || inputAction == "switch_camera" -> {
+                                org.unify.app.media.UnifyCameraStreamService.switchCamera(this@UnifyPeerService)
+                                true to "Camera flipped"
+                            }
+                            inputAction.startsWith("notif_reply:") -> {
+                                val rest = inputAction.removePrefix("notif_reply:")
+                                val sep = rest.indexOf(':')
+                                if (sep > 0) {
+                                    val nid = rest.substring(0, sep)
+                                    val replyText = rest.substring(sep + 1)
+                                    val replied = org.unify.app.notifications.UnifyNotificationListener.sendReply(this@UnifyPeerService, nid, replyText)
+                                    replied to if (replied) "Reply sent" else "Notification no longer supports inline reply"
+                                } else {
+                                    false to "Invalid reply format"
+                                }
+                            }
+                            inputAction.startsWith("notif_read:") -> {
+                                val nid = inputAction.removePrefix("notif_read:")
+                                val readOk = org.unify.app.notifications.UnifyNotificationListener.markAsRead(this@UnifyPeerService, nid)
+                                readOk to if (readOk) "Marked as read" else "Mark as read action unavailable"
+                            }
+                            inputAction.startsWith("notif_dismiss:") -> {
+                                val nid = inputAction.removePrefix("notif_dismiss:")
+                                val dismissed = org.unify.app.notifications.UnifyNotificationListener.dismiss(nid)
+                                dismissed to if (dismissed) "Dismissed" else "Notification already dismissed"
+                            }
                             inputAction.startsWith("edge_enter") ||
                                 inputAction == "edge_leave" ||
                                 inputAction == "cursor_move" ||
@@ -402,32 +432,6 @@ class UnifyPeerService : Service() {
                                     inputAction == "edge_leave" -> {
                                         val hidden = a11y.edgeLeave()
                                         hidden to if (hidden) "Cursor hidden" else a11y.ERROR_ACCESSIBILITY_DISABLED
-                                    }
-                                    inputAction == "camera_flip" || inputAction == "switch_camera" -> {
-                                        org.unify.app.media.UnifyCameraStreamService.switchCamera(this@UnifyPeerService)
-                                        true to "Camera flipped"
-                                    }
-                                    inputAction.startsWith("notif_reply:") -> {
-                                        val rest = inputAction.removePrefix("notif_reply:")
-                                        val sep = rest.indexOf(':')
-                                        if (sep > 0) {
-                                            val nid = rest.substring(0, sep)
-                                            val replyText = rest.substring(sep + 1)
-                                            val ok = org.unify.app.notifications.UnifyNotificationListener.sendReply(this@UnifyPeerService, nid, replyText)
-                                            ok to if (ok) "Reply sent" else "Notification no longer supports inline reply"
-                                        } else {
-                                            false to "Invalid reply format"
-                                        }
-                                    }
-                                    inputAction.startsWith("notif_read:") -> {
-                                        val nid = inputAction.removePrefix("notif_read:")
-                                        val ok = org.unify.app.notifications.UnifyNotificationListener.markAsRead(this@UnifyPeerService, nid)
-                                        ok to if (ok) "Marked as read" else "Mark as read action unavailable"
-                                    }
-                                    inputAction.startsWith("notif_dismiss:") -> {
-                                        val nid = inputAction.removePrefix("notif_dismiss:")
-                                        val ok = org.unify.app.notifications.UnifyNotificationListener.dismiss(nid)
-                                        ok to if (ok) "Dismissed" else "Notification already dismissed"
                                     }
                                     inputAction == "cursor_move" -> {
                                         val moved = a11y.cursorMove(dx, dy)

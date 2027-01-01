@@ -53,6 +53,9 @@ class UnifyAccessibilityService : AccessibilityService() {
 
     @Volatile private var cursorX = 0f
     @Volatile private var cursorY = 0f
+    @Volatile private var cachedScreenW = 0
+    @Volatile private var cachedScreenH = 0
+    private val moveRenderQueued = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile private var dragStartX = 0f
     @Volatile private var dragStartY = 0f
     @Volatile private var enteredEdge = "left"
@@ -135,24 +138,38 @@ class UnifyAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun screenSize(): Pair<Int, Int> {
+    private fun screenSize(refresh: Boolean = false): Pair<Int, Int> {
+        if (!refresh && cachedScreenW > 0 && cachedScreenH > 0) {
+            return cachedScreenW to cachedScreenH
+        }
         val wm = windowManager ?: (getSystemService(Context.WINDOW_SERVICE) as? WindowManager)
         if (wm != null) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val bounds: Rect = wm.currentWindowMetrics.bounds
+                val bounds: Rect = wm.maximumWindowMetrics.bounds
                 if (bounds.width() > 0 && bounds.height() > 0) {
-                    return bounds.width() to bounds.height()
+                    cachedScreenW = bounds.width()
+                    cachedScreenH = bounds.height()
+                    return cachedScreenW to cachedScreenH
                 }
             } else {
                 @Suppress("DEPRECATION")
                 val dm = DisplayMetrics().also { wm.defaultDisplay?.getRealMetrics(it) }
                 if (dm.widthPixels > 0 && dm.heightPixels > 0) {
-                    return dm.widthPixels to dm.heightPixels
+                    cachedScreenW = dm.widthPixels
+                    cachedScreenH = dm.heightPixels
+                    return cachedScreenW to cachedScreenH
                 }
             }
         }
         val dm = resources.displayMetrics
-        return dm.widthPixels.coerceAtLeast(1) to dm.heightPixels.coerceAtLeast(1)
+        cachedScreenW = dm.widthPixels.coerceAtLeast(1)
+        cachedScreenH = dm.heightPixels.coerceAtLeast(1)
+        return cachedScreenW to cachedScreenH
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        screenSize(refresh = true)
     }
 
     private fun isDeviceInteractiveAndUnlocked(): Boolean {
@@ -220,16 +237,21 @@ class UnifyAccessibilityService : AccessibilityService() {
         val lp = cursorParams ?: return
         val wm = windowManager ?: return
         if (!overlayAttached) return
-        lp.x = (cursorX - view.hotspotX).roundToInt()
-        lp.y = (cursorY - view.hotspotY).roundToInt()
-        view.visibility = View.VISIBLE
+        val nextX = (cursorX - view.hotspotX).roundToInt()
+        val nextY = (cursorY - view.hotspotY).roundToInt()
+        val wasHidden = view.visibility != View.VISIBLE
+        if (wasHidden) view.visibility = View.VISIBLE
         if (triggerPulse) {
             view.triggerClickPulse()
         }
-        runCatching {
-            wm.updateViewLayout(view, lp)
-        }.onFailure {
-            overlayAttached = false
+        if (wasHidden || lp.x != nextX || lp.y != nextY) {
+            lp.x = nextX
+            lp.y = nextY
+            runCatching {
+                wm.updateViewLayout(view, lp)
+            }.onFailure {
+                overlayAttached = false
+            }
         }
     }
 
@@ -262,7 +284,7 @@ class UnifyAccessibilityService : AccessibilityService() {
     private fun showEdgeEnter(edge: String, normY: Int): Boolean {
         if (!isDeviceInteractiveAndUnlocked()) return false
         val normalizedEdge = edge.trim().lowercase().ifEmpty { "left" }
-        val (w, h) = screenSize()
+        val (w, h) = screenSize(refresh = true)
         val ratio = (normY.coerceIn(0, 1000)) / 1000f
         val edgeInset = TypedValue.applyDimension(
             TypedValue.COMPLEX_UNIT_DIP,
@@ -304,23 +326,20 @@ class UnifyAccessibilityService : AccessibilityService() {
     }
 
     private fun moveVirtualCursor(dx: Int, dy: Int): Boolean {
-        if (!isDeviceInteractiveAndUnlocked()) {
-            hideCursorOverlay()
-            return false
-        }
         val (w, h) = screenSize()
         cursorX = (cursorX + dx).coerceIn(0f, (w - 1).toFloat())
         cursorY = (cursorY + dy).coerceIn(0f, (h - 1).toFloat())
-        var ok = true
-        runOnMain {
-            if (ensureCursorOverlay()) {
-                updateCursorOverlayPosition(triggerPulse = false)
-                rescheduleIdleHide()
-            } else {
-                ok = false
+        // Coalesce high-frequency moves onto a single Main-thread frame update.
+        if (moveRenderQueued.compareAndSet(false, true)) {
+            mainHandler.post {
+                moveRenderQueued.set(false)
+                if (ensureCursorOverlay()) {
+                    updateCursorOverlayPosition(triggerPulse = false)
+                    rescheduleIdleHide()
+                }
             }
         }
-        return ok
+        return true
     }
 
     private fun performCursorTap(longPress: Boolean): Boolean {
@@ -334,13 +353,32 @@ class UnifyAccessibilityService : AccessibilityService() {
                 rescheduleIdleHide()
             }
         }
-        val path = Path().apply {
-            moveTo(x, y)
-            lineTo(x + 0.5f, y + 0.5f)
-        }
-        val durationMs = if (longPress) 520L else 45L
+        val path = Path().apply { moveTo(x, y) }
+        val durationMs = if (longPress) 520L else 35L
         val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
-        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        return dispatchGesture(
+            GestureDescription.Builder().addStroke(stroke).build(),
+            object : GestureResultCallback() {
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    Log.w("UnifyEdge", "cursor_tap cancelled at (${x.toInt()},${y.toInt()}) long=$longPress")
+                }
+            },
+            mainHandler,
+        )
+    }
+
+    private fun performCursorDoubleTap(): Boolean {
+        if (!isDeviceInteractiveAndUnlocked()) return false
+        val (w, h) = screenSize()
+        val x = cursorX.coerceIn(1f, (w - 2).coerceAtLeast(1).toFloat())
+        val y = cursorY.coerceIn(1f, (h - 2).coerceAtLeast(1).toFloat())
+        val p1 = Path().apply { moveTo(x, y) }
+        val p2 = Path().apply { moveTo(x, y) }
+        val g = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(p1, 0L, 35L))
+            .addStroke(GestureDescription.StrokeDescription(p2, 85L, 35L))
+            .build()
+        return dispatchGesture(g, null, mainHandler)
     }
 
     private fun performCursorScroll(dy: Int): Boolean {
@@ -666,11 +704,8 @@ class UnifyAccessibilityService : AccessibilityService() {
                 }
                 action == "cursor_click" ->
                     svc.performCursorTap(longPress = false) to "Cursor click dispatched"
-                action == "double_click" -> {
-                    val first = svc.performCursorTap(longPress = false)
-                    val second = svc.performCursorTap(longPress = false)
-                    (first || second) to "Double-click dispatched"
-                }
+                action == "double_click" ->
+                    svc.performCursorDoubleTap() to "Double-click dispatched"
                 action == "cursor_right_click" || action == "right_click" ->
                     svc.performCursorTap(longPress = true) to "Cursor right-click dispatched"
                 action == "cursor_scroll" ->
