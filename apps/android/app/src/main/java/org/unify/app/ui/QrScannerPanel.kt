@@ -48,7 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -190,14 +190,25 @@ fun QrScannerPanel(
 
     val previewView = remember {
         PreviewView(context).apply {
-            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            implementationMode = PreviewView.ImplementationMode.PERFORMANCE
             scaleType = PreviewView.ScaleType.FILL_CENTER
         }
     }
 
-    DisposableEffect(lifecycleOwner, previewView, hasPermission, paused, resumeToken) {
+    val pausedFlag = remember { AtomicBoolean(paused) }
+    val scannedFlag = remember { AtomicBoolean(false) }
+    pausedFlag.set(paused)
+    LaunchedEffect(paused) {
+        if (paused) {
+            scannerStatus = "Paused while connecting…"
+        } else {
+            scannedFlag.set(false)
+            scannerStatus = "Looking for QR code…"
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, previewView, hasPermission, resumeToken) {
         val closed = AtomicBoolean(false)
-        val scanned = AtomicBoolean(false)
         val executor = Executors.newSingleThreadExecutor()
         val main = ContextCompat.getMainExecutor(context)
         val providerFuture = ProcessCameraProvider.getInstance(context)
@@ -209,12 +220,12 @@ fun QrScannerPanel(
 
         analysis.setAnalyzer(executor) { image ->
             try {
-                if (closed.get() || paused || scanned.get()) return@setAnalyzer
+                if (closed.get() || pausedFlag.get() || scannedFlag.get()) return@setAnalyzer
                 val now = System.currentTimeMillis()
                 if (now - lastAnalyzeMs < 140L) return@setAnalyzer
                 lastAnalyzeMs = now
                 val decoded = decodeQr(image)
-                if (decoded != null && scanned.compareAndSet(false, true)) {
+                if (decoded != null && scannedFlag.compareAndSet(false, true)) {
                     main.execute {
                         if (!closed.get()) {
                             scannerStatus = "QR code detected!"
@@ -224,7 +235,7 @@ fun QrScannerPanel(
                     }
                 } else {
                     main.execute {
-                        if (!closed.get() && !paused && !scanned.get()) {
+                        if (!closed.get() && !pausedFlag.get() && !scannedFlag.get()) {
                             frameCounter++
                         }
                     }
@@ -249,7 +260,7 @@ fun QrScannerPanel(
                 cameraRef = cam
                 hasFlash = cam.cameraInfo.hasFlashUnit()
                 cameraError = null
-                scannerStatus = if (paused) "Paused while connecting…" else "Looking for QR code…"
+                scannerStatus = if (pausedFlag.get()) "Paused while connecting…" else "Looking for QR code…"
             } catch (e: Exception) {
                 cameraError = "Camera unavailable: ${e.message ?: e.javaClass.simpleName}"
                 scannerStatus = "Camera failed to start"

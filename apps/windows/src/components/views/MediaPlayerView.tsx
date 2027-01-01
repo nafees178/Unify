@@ -1,12 +1,14 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Music, Pause, Play, SkipBack, SkipForward, Volume1, Volume2, VolumeX } from "lucide-react";
 import type { MediaSession, RuntimeTrustedPeer } from "../../hooks/useUnifyAgent";
 import { AudioStreamingPanel } from "../AudioStreamingPanel";
 import { DeviceIcon } from "../ui/DeviceIcon";
+import { FriendlyErrorCard } from "../ui/Primitives";
 
 interface MediaPlayerViewProps {
   peers: RuntimeTrustedPeer[];
   sessions: MediaSession[];
+  focusSection?: "player" | "mic" | "audio";
   onLocalCommand: (cmd: "play_pause" | "next" | "prev" | "vol_up" | "vol_down" | "mute") => Promise<boolean | null>;
   onRemoteCommand: (peerId: string, cmd: string) => Promise<string>;
   requestMic: (peerId: string) => Promise<string>;
@@ -18,6 +20,7 @@ interface MediaPlayerViewProps {
 export function MediaPlayerView({
   peers,
   sessions,
+  focusSection,
   onLocalCommand,
   onRemoteCommand,
   requestMic,
@@ -29,6 +32,13 @@ export function MediaPlayerView({
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const audioRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (focusSection === "mic" || focusSection === "audio") {
+      audioRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, [focusSection]);
 
   const selectedPeer = peers.find(p => p.peer_id === target);
 
@@ -60,7 +70,6 @@ export function MediaPlayerView({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
-      {/* Player Card */}
       <div
         className="card"
         style={{
@@ -117,7 +126,6 @@ export function MediaPlayerView({
             </select>
           </div>
 
-          {/* Transport Controls */}
           <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
             <button type="button" className="btn" disabled={busy} aria-label="Previous track" onClick={() => void dispatch("prev")}>
               <SkipBack size={16} />
@@ -151,20 +159,21 @@ export function MediaPlayerView({
             </button>
           </div>
 
-          {error && <div className="alert danger" role="alert">{error}</div>}
+          {error && <FriendlyErrorCard error={error} peerName={selectedPeer?.name} featureHint="Media controls" />}
           {status && <div className="alert ok" role="status">{status}</div>}
         </div>
       </div>
 
-      {/* Audio Streaming & Wireless Mic */}
-      <AudioStreamingPanel
-        peers={peers}
-        sessions={sessions}
-        request={requestMic}
-        approve={approveAudio}
-        packets={takePackets}
-        stop={stopSession}
-      />
+      <div ref={audioRef} style={{ borderRadius: "var(--radius-md)", outline: focusSection === "mic" || focusSection === "audio" ? "1px solid var(--accent-border)" : "none" }}>
+        <AudioStreamingPanel
+          peers={peers}
+          sessions={sessions}
+          request={requestMic}
+          approve={approveAudio}
+          packets={takePackets}
+          stop={stopSession}
+        />
+      </div>
     </div>
   );
 }

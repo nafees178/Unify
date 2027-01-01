@@ -4,22 +4,24 @@ import {
   Camera,
   CheckCircle2,
   FileUp,
-  Headphones,
+  FolderSync,
+  Image as ImageIcon,
   Maximize,
-  Mic,
   MonitorUp,
   Plus,
   Send,
   Square,
 } from "lucide-react";
 import type { MediaSession, RuntimeSnapshot, RuntimeTrustedPeer } from "../../hooks/useUnifyAgent";
+import { humanizeSessionKind } from "../../lib/errorCopy";
 import type { RouteId } from "../../routes/routes";
 import { DeviceIcon, formatRelativeTime } from "../ui/DeviceIcon";
+import { StatusDot } from "../ui/Primitives";
 
 interface OverviewViewProps {
   runtime: RuntimeSnapshot | null;
   localBattery: { percent: number; charging: boolean } | null;
-  onNavigate: (route: RouteId) => void;
+  onNavigate: (route: RouteId, focusHint?: string) => void;
   onSelectDevice: (peerId: string) => void;
   onAddDevice: () => void;
   onStopSession: (sessionId: string) => void;
@@ -62,7 +64,6 @@ export function OverviewView({
 
   return (
     <div className="main-container">
-      {/* Header matching mockup */}
       <div className="page-header">
         <div>
           <h1 className="page-title">Your ecosystem</h1>
@@ -74,17 +75,15 @@ export function OverviewView({
         </button>
       </div>
 
-      {/* Connected Devices Grid */}
       <div className="device-grid">
-        {/* This device */}
         <button type="button" className="device-card" onClick={() => onNavigate("settings")}>
           <div className="device-card-icon">
-            <DeviceIcon type="desktop" size={24} />
+            <DeviceIcon type="desktop" size={22} />
+            <StatusDot tone="online" />
           </div>
           <div className="device-card-name">{runtime?.device_name ?? "This PC"}</div>
           <div className="device-card-status">
-            <span className="status-dot online" />
-            This device
+            <span>This device</span>
           </div>
           <div className="device-card-meta">
             {localBattery ? (
@@ -93,14 +92,16 @@ export function OverviewView({
                 {localBattery.percent}%{localBattery.charging ? " · Charging" : ""}
               </>
             ) : (
-              <span>Connected locally</span>
+              <span>Ready on local network</span>
             )}
           </div>
         </button>
 
-        {/* Paired Devices */}
         {trusted.map(peer => {
-          const hasFreshBattery = peerHealthFresh(peer) && peer.health?.battery_percent !== null && peer.health?.battery_percent !== undefined;
+          const hasFreshBattery =
+            peerHealthFresh(peer) &&
+            peer.health?.battery_percent !== null &&
+            peer.health?.battery_percent !== undefined;
           return (
             <button
               key={peer.peer_id}
@@ -109,14 +110,14 @@ export function OverviewView({
               onClick={() => onSelectDevice(peer.peer_id)}
             >
               <div className="device-card-icon">
-                <DeviceIcon type={peer.device_type} size={24} />
+                <DeviceIcon type={peer.device_type} size={22} />
+                <StatusDot tone={peer.online ? "online" : "offline"} />
               </div>
               <div className="device-card-name">{peer.name}</div>
               <div className={`device-card-status ${peer.online ? "" : "offline"}`}>
-                <span className={`status-dot ${peer.online ? "online" : "offline"}`} />
                 {peer.online ? "Connected" : "Offline"}
               </div>
-              <div className="device-card-meta">
+              <div className="device-card-meta" style={{ fontVariantNumeric: "tabular-nums" }}>
                 {hasFreshBattery ? (
                   <>
                     {peer.health?.charging ? <BatteryCharging size={14} /> : <Battery size={14} />}
@@ -135,79 +136,87 @@ export function OverviewView({
         })}
 
         {trusted.length === 0 && (
-          <button type="button" className="device-card" onClick={onAddDevice} style={{ borderStyle: "dashed", alignItems: "center", justifyContent: "center", textAlign: "center", color: "var(--text-secondary)" }}>
-            <Plus size={22} />
+          <button
+            type="button"
+            className="device-card"
+            onClick={onAddDevice}
+            style={{
+              borderStyle: "dashed",
+              alignItems: "center",
+              justifyContent: "center",
+              textAlign: "center",
+              color: "var(--text-secondary)",
+            }}
+          >
+            <Plus size={20} />
             <div style={{ fontSize: 13.5, fontWeight: 500, color: "var(--text)" }}>Pair a phone or tablet</div>
-            <div style={{ fontSize: 12 }}>Use QR code or nearby discovery</div>
+            <div style={{ fontSize: 12 }}>Use QR code or nearby radar</div>
           </button>
         )}
       </div>
 
-      {/* Quick Actions 3x2 grid matching mockup */}
       <section>
         <div className="section-row">
           <h2 className="section-heading">Quick actions</h2>
         </div>
         <div className="quick-grid">
-          <button type="button" className="quick-tile" onClick={() => onNavigate("files")}>
-            <Send size={22} strokeWidth={1.75} />
-            Send files
+          <button type="button" className="quick-tile" onClick={() => onNavigate("send")}>
+            <Send size={20} strokeWidth={1.75} />
+            Send Files
           </button>
-          <button type="button" className="quick-tile" onClick={() => onNavigate("displays")}>
-            <MonitorUp size={22} strokeWidth={1.75} />
-            Extend display
+          <button type="button" className="quick-tile" onClick={() => onNavigate("gallery")}>
+            <ImageIcon size={20} strokeWidth={1.75} />
+            Gallery
           </button>
-          <button type="button" className="quick-tile" onClick={() => onNavigate("displays")}>
-            <Maximize size={22} strokeWidth={1.75} />
-            Mirror screen
+          <button type="button" className="quick-tile" onClick={() => onNavigate("displays", "extend")}>
+            <MonitorUp size={20} strokeWidth={1.75} />
+            Displays
           </button>
-          <button type="button" className="quick-tile" onClick={() => onNavigate("displays")}>
-            <Camera size={22} strokeWidth={1.75} />
-            Webcam
+          <button type="button" className="quick-tile" onClick={() => onNavigate("mirror")}>
+            <Maximize size={20} strokeWidth={1.75} />
+            Screen Mirror
           </button>
-          <button type="button" className="quick-tile" onClick={() => onNavigate("media")}>
-            <Mic size={22} strokeWidth={1.75} />
-            Microphone
+          <button type="button" className="quick-tile" onClick={() => onNavigate("camera")}>
+            <Camera size={20} strokeWidth={1.75} />
+            Camera &amp; Mic
           </button>
-          <button type="button" className="quick-tile" onClick={() => onNavigate("media")}>
-            <Headphones size={22} strokeWidth={1.75} />
-            Stream audio
+          <button type="button" className="quick-tile" onClick={() => onNavigate("sync")}>
+            <FolderSync size={20} strokeWidth={1.75} />
+            Folder Sync
           </button>
         </div>
       </section>
 
-      {/* Active Sessions */}
       <section>
         <div className="section-row">
           <h2 className="section-heading">Active sessions</h2>
         </div>
         {activeSessions.length === 0 ? (
-          <div className="list-row" style={{ color: "var(--text-secondary)", fontSize: 13.5 }}>
+          <div className="list-row" style={{ color: "var(--text-secondary)", fontSize: 13 }}>
             No active streaming or remote-control sessions right now.
           </div>
         ) : (
           <div className="list-stack">
             {activeSessions.map(session => {
               const peerName = trusted.find(p => p.peer_id === session.peer_id)?.name ?? "Paired device";
-              const label =
-                session.kind === "screen_mirror"
-                  ? "Screen mirroring"
-                  : session.kind === "windows_audio"
-                    ? "PC audio stream"
-                    : session.kind === "wireless_mic"
-                      ? "Wireless microphone"
-                      : session.kind;
+              const label = humanizeSessionKind(session.kind);
               const detail =
                 session.width > 0
                   ? `${peerName} · ${session.width} × ${session.height} · ${session.fps} FPS`
                   : `${peerName} · ${session.state === "pending" ? "Waiting for approval" : "Active"}`;
               return (
                 <div key={session.session_id} className="list-row">
-                  <div className="row-icon"><MonitorUp size={18} /></div>
+                  <div className={`row-icon ${session.state === "active" ? "ok" : ""}`}>
+                    <MonitorUp size={17} />
+                  </div>
                   <div className="row-body">
                     <div className="row-title">{label}</div>
-                    <div className="row-subtitle">{detail}</div>
+                    <div className="row-subtitle" style={{ fontVariantNumeric: "tabular-nums" }}>{detail}</div>
                   </div>
+                  <span className={`pill ${session.state === "active" ? "ok" : "accent"}`}>
+                    <StatusDot tone={session.state === "active" ? "live" : "syncing"} pulse={session.state === "active"} size={6} />
+                    {session.state === "active" ? "Live" : "Pending"}
+                  </span>
                   <button type="button" className="btn btn-sm" onClick={() => onStopSession(session.session_id)}>
                     <Square size={12} /> Stop
                   </button>
@@ -218,25 +227,24 @@ export function OverviewView({
         )}
       </section>
 
-      {/* Recent Activity */}
       <section>
         <div className="section-row">
           <h2 className="section-heading">Recent activity</h2>
         </div>
         {activityItems.length === 0 ? (
-          <div className="list-row" style={{ color: "var(--text-secondary)", fontSize: 13.5 }}>
+          <div className="list-row" style={{ color: "var(--text-secondary)", fontSize: 13 }}>
             Recent file transfers, synced backups, and device alerts will appear here.
           </div>
         ) : (
           <div className="list-stack">
             {activityItems.map(item => (
               <div key={item.id} className="list-row">
-                <div className="row-icon"><FileUp size={17} /></div>
+                <div className="row-icon"><FileUp size={16} /></div>
                 <div className="row-body">
                   <div className="row-title">{item.title}</div>
                   <div className="row-subtitle">{item.subtitle}</div>
                 </div>
-                {item.ok && <CheckCircle2 size={17} style={{ color: "var(--connected)", flexShrink: 0 }} />}
+                {item.ok && <CheckCircle2 size={16} style={{ color: "var(--connected)", flexShrink: 0 }} />}
               </div>
             ))}
           </div>

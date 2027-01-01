@@ -2,64 +2,374 @@ package org.unify.app.input
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
+import android.util.DisplayMetrics
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
- * Opt-in AccessibilityService powering legitimate interactive screen mirroring
- * (tap, swipe, scroll, Back/Home/Recents, and text entry into the focused field).
+ * Opt-in AccessibilityService powering interactive screen mirroring and
+ * Multi-Screen Connect / Universal Control floating cursor control.
  *
- * Strictly opt-in by the user in Android Settings -> Accessibility; disabled by default,
- * never bypasses lock screens, biometrics, or protected FLAG_SECURE surfaces, and can be
+ * Uses `TYPE_ACCESSIBILITY_OVERLAY` (requires NO separate `SYSTEM_ALERT_WINDOW`
+ * permission), strictly opt-in in Android Settings -> Accessibility, never bypasses
+ * lock screens, biometrics, or protected `FLAG_SECURE` surfaces, and can be
  * revoked at any time.
  */
 class UnifyAccessibilityService : AccessibilityService() {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var windowManager: WindowManager? = null
+    private var cursorView: VirtualCursorView? = null
+    private var cursorParams: WindowManager.LayoutParams? = null
+    private var overlayAttached = false
+    private var screenReceiverRegistered = false
+
+    @Volatile private var cursorX = 0f
+    @Volatile private var cursorY = 0f
+    @Volatile private var enteredEdge = "left"
+    @Volatile private var activeDragCancelled = false
+    @Volatile private var isDragging = false
+
+    private val idleHideRunnable = Runnable {
+        hideCursorOverlay()
+    }
+
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                activeDragCancelled = true
+                isDragging = false
+                hideCursorOverlay()
+            }
+        }
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
+        windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        registerScreenOffReceiver()
         instance = this
         _enabled.value = true
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
 
-    override fun onInterrupt() = Unit
+    override fun onInterrupt() {
+        activeDragCancelled = true
+        isDragging = false
+        removeCursorOverlay()
+    }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        teardownOverlayAndReceiver()
         instance = null
         _enabled.value = false
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        teardownOverlayAndReceiver()
         instance = null
         _enabled.value = false
         super.onDestroy()
     }
 
-    private fun performNormalizedTap(nx: Int, ny: Int): Boolean {
+    private fun registerScreenOffReceiver() {
+        if (screenReceiverRegistered) return
+        val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenOffReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(screenOffReceiver, filter)
+            }
+            screenReceiverRegistered = true
+        }
+    }
+
+    private fun teardownOverlayAndReceiver() {
+        activeDragCancelled = true
+        isDragging = false
+        mainHandler.removeCallbacks(idleHideRunnable)
+        removeCursorOverlay()
+        if (screenReceiverRegistered) {
+            runCatching { unregisterReceiver(screenOffReceiver) }
+            screenReceiverRegistered = false
+        }
+    }
+
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
+    }
+
+    private fun screenSize(): Pair<Int, Int> {
+        val wm = windowManager ?: (getSystemService(Context.WINDOW_SERVICE) as? WindowManager)
+        if (wm != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val bounds: Rect = wm.currentWindowMetrics.bounds
+                if (bounds.width() > 0 && bounds.height() > 0) {
+                    return bounds.width() to bounds.height()
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val dm = DisplayMetrics().also { wm.defaultDisplay?.getRealMetrics(it) }
+                if (dm.widthPixels > 0 && dm.heightPixels > 0) {
+                    return dm.widthPixels to dm.heightPixels
+                }
+            }
+        }
         val dm = resources.displayMetrics
-        val x = (nx.coerceIn(0, 1000) / 1000f) * dm.widthPixels
-        val y = (ny.coerceIn(0, 1000) / 1000f) * dm.heightPixels
+        return dm.widthPixels.coerceAtLeast(1) to dm.heightPixels.coerceAtLeast(1)
+    }
+
+    private fun isDeviceInteractiveAndUnlocked(): Boolean {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (pm != null && !pm.isInteractive) return false
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        if (km != null && km.isKeyguardLocked) return false
+        return true
+    }
+
+    private fun ensureCursorOverlay(): Boolean {
+        if (!isDeviceInteractiveAndUnlocked()) {
+            hideCursorOverlay()
+            return false
+        }
+        val wm = windowManager ?: (getSystemService(Context.WINDOW_SERVICE) as? WindowManager)?.also {
+            windowManager = it
+        } ?: return false
+
+        if (overlayAttached && cursorView != null && cursorParams != null) {
+            return true
+        }
+
+        val view = cursorView ?: VirtualCursorView(this).also { cursorView = it }
+        val sizePx = view.overlaySizePx
+        val lp = WindowManager.LayoutParams(
+            sizePx,
+            sizePx,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = (cursorX - view.hotspotX).roundToInt()
+            y = (cursorY - view.hotspotY).roundToInt()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+
+        return runCatching {
+            wm.addView(view, lp)
+            cursorParams = lp
+            overlayAttached = true
+            view.visibility = View.VISIBLE
+            true
+        }.getOrElse {
+            overlayAttached = false
+            false
+        }
+    }
+
+    private fun updateCursorOverlayPosition(triggerPulse: Boolean = false) {
+        val view = cursorView ?: return
+        val lp = cursorParams ?: return
+        val wm = windowManager ?: return
+        if (!overlayAttached) return
+        lp.x = (cursorX - view.hotspotX).roundToInt()
+        lp.y = (cursorY - view.hotspotY).roundToInt()
+        view.visibility = View.VISIBLE
+        if (triggerPulse) {
+            view.triggerClickPulse()
+        }
+        runCatching {
+            wm.updateViewLayout(view, lp)
+        }.onFailure {
+            overlayAttached = false
+        }
+    }
+
+    private fun rescheduleIdleHide() {
+        mainHandler.removeCallbacks(idleHideRunnable)
+        mainHandler.postDelayed(idleHideRunnable, IDLE_HIDE_MS)
+    }
+
+    private fun hideCursorOverlay() {
+        runOnMain {
+            mainHandler.removeCallbacks(idleHideRunnable)
+            cursorView?.visibility = View.GONE
+        }
+    }
+
+    private fun removeCursorOverlay() {
+        runOnMain {
+            mainHandler.removeCallbacks(idleHideRunnable)
+            val view = cursorView
+            val wm = windowManager
+            if (overlayAttached && view != null && wm != null) {
+                runCatching { wm.removeViewImmediate(view) }
+            }
+            overlayAttached = false
+            cursorView = null
+            cursorParams = null
+        }
+    }
+
+    private fun showEdgeEnter(edge: String, normY: Int): Boolean {
+        if (!isDeviceInteractiveAndUnlocked()) return false
+        val normalizedEdge = edge.trim().lowercase().ifEmpty { "left" }
+        val (w, h) = screenSize()
+        val ratio = (normY.coerceIn(0, 1000)) / 1000f
+        val edgeInset = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            6f,
+            resources.displayMetrics,
+        ).coerceAtLeast(4f)
+
+        val (startX, startY) = when (normalizedEdge) {
+            "right" -> (w - edgeInset) to (ratio * (h - 1))
+            "top" -> (ratio * (w - 1)) to edgeInset
+            "bottom" -> (ratio * (w - 1)) to (h - edgeInset)
+            else -> edgeInset to (ratio * (h - 1))
+        }
+        enteredEdge = normalizedEdge
+        cursorX = startX.coerceIn(0f, (w - 1).toFloat())
+        cursorY = startY.coerceIn(0f, (h - 1).toFloat())
+        activeDragCancelled = false
+
+        var shown = true
+        runOnMain {
+            if (ensureCursorOverlay()) {
+                updateCursorOverlayPosition(triggerPulse = false)
+                rescheduleIdleHide()
+            } else {
+                shown = false
+            }
+        }
+        return shown
+    }
+
+    private fun hideEdgeLeave() {
+        activeDragCancelled = true
+        isDragging = false
+        hideCursorOverlay()
+    }
+
+    private fun moveVirtualCursor(dx: Int, dy: Int): Boolean {
+        if (!isDeviceInteractiveAndUnlocked()) {
+            hideCursorOverlay()
+            return false
+        }
+        val (w, h) = screenSize()
+        cursorX = (cursorX + dx).coerceIn(0f, (w - 1).toFloat())
+        cursorY = (cursorY + dy).coerceIn(0f, (h - 1).toFloat())
+        var ok = true
+        runOnMain {
+            if (ensureCursorOverlay()) {
+                updateCursorOverlayPosition(triggerPulse = false)
+                rescheduleIdleHide()
+            } else {
+                ok = false
+            }
+        }
+        return ok
+    }
+
+    private fun performCursorTap(longPress: Boolean): Boolean {
+        if (!isDeviceInteractiveAndUnlocked()) return false
+        val (w, h) = screenSize()
+        val x = cursorX.coerceIn(1f, (w - 2).coerceAtLeast(1).toFloat())
+        val y = cursorY.coerceIn(1f, (h - 2).coerceAtLeast(1).toFloat())
+        runOnMain {
+            if (ensureCursorOverlay()) {
+                updateCursorOverlayPosition(triggerPulse = true)
+                rescheduleIdleHide()
+            }
+        }
+        val path = Path().apply { moveTo(x, y) }
+        val durationMs = if (longPress) 520L else 45L
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
+        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+    }
+
+    private fun performCursorScroll(dy: Int): Boolean {
+        if (!isDeviceInteractiveAndUnlocked()) return false
+        val (w, h) = screenSize()
+        val startX = cursorX.coerceIn(40f, (w - 40).coerceAtLeast(41).toFloat())
+        val startY = cursorY.coerceIn(60f, (h - 60).coerceAtLeast(61).toFloat())
+        val rawTravel = dy * 2.2f
+        val minTravel = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 48f, resources.displayMetrics)
+        val signedTravel = when {
+            dy == 0 -> 0f
+            abs(rawTravel) < minTravel -> if (dy > 0) minTravel else -minTravel
+            else -> rawTravel.coerceIn(-h * 0.45f, h * 0.45f)
+        }
+        if (signedTravel == 0f) return true
+        val endY = (startY + signedTravel).coerceIn(24f, (h - 24).coerceAtLeast(25).toFloat())
+        runOnMain {
+            if (ensureCursorOverlay()) {
+                updateCursorOverlayPosition(triggerPulse = false)
+                rescheduleIdleHide()
+            }
+        }
+        val path = Path().apply {
+            moveTo(startX, startY)
+            lineTo(startX, endY)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 180L)
+        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+    }
+
+    private fun performNormalizedTap(nx: Int, ny: Int): Boolean {
+        val (w, h) = screenSize()
+        val x = (nx.coerceIn(0, 1000) / 1000f) * w
+        val y = (ny.coerceIn(0, 1000) / 1000f) * h
         val path = Path().apply { moveTo(x, y) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, 45L)
         return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
     private fun performScroll(dx: Int, dy: Int): Boolean {
-        val dm = resources.displayMetrics
-        val cx = dm.widthPixels * 0.5f
-        val cy = dm.heightPixels * 0.5f
-        val endX = (cx + dx * 2f).coerceIn(40f, dm.widthPixels - 40f)
-        val endY = (cy + dy * 2f).coerceIn(40f, dm.heightPixels - 40f)
+        val (w, h) = screenSize()
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val endX = (cx + dx * 2f).coerceIn(40f, (w - 40).coerceAtLeast(41).toFloat())
+        val endY = (cy + dy * 2f).coerceIn(40f, (h - 40).coerceAtLeast(41).toFloat())
         val path = Path().apply {
             moveTo(cx, cy)
             lineTo(endX, endY)
@@ -69,11 +379,11 @@ class UnifyAccessibilityService : AccessibilityService() {
     }
 
     private fun performNormalizedSwipe(x1n: Int, y1n: Int, x2n: Int, y2n: Int): Boolean {
-        val dm = resources.displayMetrics
-        val x1 = (x1n.coerceIn(0, 1000) / 1000f) * dm.widthPixels
-        val y1 = (y1n.coerceIn(0, 1000) / 1000f) * dm.heightPixels
-        val x2 = (x2n.coerceIn(0, 1000) / 1000f) * dm.widthPixels
-        val y2 = (y2n.coerceIn(0, 1000) / 1000f) * dm.heightPixels
+        val (w, h) = screenSize()
+        val x1 = (x1n.coerceIn(0, 1000) / 1000f) * w
+        val y1 = (y1n.coerceIn(0, 1000) / 1000f) * h
+        val x2 = (x2n.coerceIn(0, 1000) / 1000f) * w
+        val y2 = (y2n.coerceIn(0, 1000) / 1000f) * h
         val path = Path().apply {
             moveTo(x1, y1)
             lineTo(x2, y2)
@@ -91,17 +401,178 @@ class UnifyAccessibilityService : AccessibilityService() {
         return null
     }
 
-    private fun performSetText(text: String): Boolean {
-        val root = rootInActiveWindow ?: return false
-        val target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findFirstEditable(root) ?: return false
-        val current = target.text?.toString().orEmpty()
+    private fun focusedEditable(): AccessibilityNodeInfo? {
+        val root = rootInActiveWindow ?: return null
+        return root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findFirstEditable(root)
+    }
+
+    private fun setTextAndMoveCursorToEnd(target: AccessibilityNodeInfo, updated: String, selectionIndex: Int): Boolean {
         val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, current + text)
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, updated)
         }
-        return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        val ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        if (ok) {
+            val selArgs = Bundle().apply {
+                val pos = selectionIndex.coerceIn(0, updated.length)
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, pos)
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, pos)
+            }
+            target.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
+        }
+        return ok
+    }
+
+    private fun performSetText(text: String): Boolean {
+        val target = focusedEditable() ?: return false
+        val current = target.text?.toString().orEmpty()
+        val updated = current + text
+        return setTextAndMoveCursorToEnd(target, updated, updated.length)
+    }
+
+    private fun performCursorKey(name: String): Pair<Boolean, String> {
+        return when (name.trim().lowercase()) {
+            "back", "esc", "escape" ->
+                performGlobalAction(GLOBAL_ACTION_BACK) to "Back dispatched"
+            "home" ->
+                performGlobalAction(GLOBAL_ACTION_HOME) to "Home dispatched"
+            "recents" ->
+                performGlobalAction(GLOBAL_ACTION_RECENTS) to "Recents dispatched"
+            "enter", "return" -> {
+                val target = focusedEditable()
+                if (target != null) {
+                    val imeOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                    } else {
+                        false
+                    }
+                    if (imeOk) {
+                        true to "Enter dispatched"
+                    } else if (target.isMultiLine) {
+                        val current = target.text?.toString().orEmpty()
+                        val updated = "$current\n"
+                        setTextAndMoveCursorToEnd(target, updated, updated.length) to "Newline entered"
+                    } else {
+                        target.performAction(AccessibilityNodeInfo.ACTION_CLICK) to "Enter action sent"
+                    }
+                } else {
+                    false to "Focus a text field on Android first."
+                }
+            }
+            "backspace", "delete", "del" -> {
+                val target = focusedEditable() ?: return false to "Focus a text field on Android first."
+                val current = target.text?.toString().orEmpty()
+                if (current.isEmpty()) return true to "Nothing to delete"
+                val selStart = target.textSelectionStart
+                val selEnd = target.textSelectionEnd
+                val (updated, newCursor) = if (selStart >= 0 && selEnd > selStart && selEnd <= current.length) {
+                    current.removeRange(selStart, selEnd) to selStart
+                } else if (selStart > 0 && selStart <= current.length) {
+                    val prevIdx = current.offsetByCodePoints(selStart, -1)
+                    current.removeRange(prevIdx, selStart) to prevIdx
+                } else {
+                    val prevIdx = current.offsetByCodePoints(current.length, -1)
+                    current.substring(0, prevIdx) to prevIdx
+                }
+                setTextAndMoveCursorToEnd(target, updated, newCursor) to "Backspace dispatched"
+            }
+            else -> false to "Unsupported cursor key: $name"
+        }
+    }
+
+    /**
+     * Sleek floating pointer overlay rendered inside `TYPE_ACCESSIBILITY_OVERLAY`.
+     * Pure white arrow with a crisp dark border and a subtle Signal Blue (`#3B82F6`)
+     * pulse ring/dot at the arrow tip when clicking.
+     */
+    private class VirtualCursorView(context: Context) : View(context) {
+        private val density = context.resources.displayMetrics.density
+        val overlaySizePx: Int = (36f * density).roundToInt().coerceAtLeast(36)
+        val hotspotX: Float = 8f * density
+        val hotspotY: Float = 8f * density
+
+        private var pulseStartMs = 0L
+
+        private val arrowPath = Path().apply {
+            val ox = hotspotX
+            val oy = hotspotY
+            moveTo(ox, oy)
+            lineTo(ox, oy + 18.5f * density)
+            lineTo(ox + 4.4f * density, oy + 14.3f * density)
+            lineTo(ox + 7.7f * density, oy + 21.0f * density)
+            lineTo(ox + 10.6f * density, oy + 19.6f * density)
+            lineTo(ox + 7.3f * density, oy + 13.0f * density)
+            lineTo(ox + 13.0f * density, oy + 12.8f * density)
+            close()
+        }
+
+        private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = 0x9909090B.toInt()
+            strokeWidth = 3.2f * density
+            strokeJoin = Paint.Join.ROUND
+            strokeCap = Paint.Cap.ROUND
+        }
+
+        private val outlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = 0xE609090B.toInt()
+            strokeWidth = 1.4f * density
+            strokeJoin = Paint.Join.ROUND
+            strokeCap = Paint.Cap.ROUND
+        }
+
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.WHITE
+        }
+
+        private val glowRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2.0f * density
+            color = SIGNAL_BLUE
+        }
+
+        private val glowDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = SIGNAL_BLUE
+        }
+
+        fun triggerClickPulse() {
+            pulseStartMs = SystemClock.uptimeMillis()
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val elapsed = SystemClock.uptimeMillis() - pulseStartMs
+            if (pulseStartMs > 0L && elapsed in 0L..PULSE_DURATION_MS) {
+                val t = elapsed.toFloat() / PULSE_DURATION_MS.toFloat()
+                val eased = 1f - (1f - t) * (1f - t)
+                val alpha = ((1f - t) * 230f).roundToInt().coerceIn(0, 255)
+                glowRingPaint.alpha = alpha
+                glowDotPaint.alpha = alpha
+                val ringRadius = (3.0f + eased * 11.0f) * density
+                canvas.drawCircle(hotspotX, hotspotY, ringRadius, glowRingPaint)
+                canvas.drawCircle(hotspotX, hotspotY, 2.8f * density, glowDotPaint)
+                postInvalidateOnAnimation()
+            }
+
+            canvas.save()
+            canvas.translate(0.5f * density, 1.0f * density)
+            canvas.drawPath(arrowPath, shadowPaint)
+            canvas.restore()
+
+            canvas.drawPath(arrowPath, outlinePaint)
+            canvas.drawPath(arrowPath, fillPaint)
+        }
     }
 
     companion object {
+        private const val IDLE_HIDE_MS = 4_000L
+        private const val PULSE_DURATION_MS = 240L
+        private const val SIGNAL_BLUE = 0xFF3B82F6.toInt()
+        const val ERROR_ACCESSIBILITY_DISABLED = "Enable Unify Accessibility on Android for mouse control"
+
         @Volatile
         private var instance: UnifyAccessibilityService? = null
 
@@ -123,11 +594,75 @@ class UnifyAccessibilityService : AccessibilityService() {
             context.startActivity(intent)
         }
 
+        fun edgeEnter(edge: String, normY: Int): Boolean =
+            instance?.showEdgeEnter(edge, normY) ?: false
+
+        fun edgeLeave(): Boolean {
+            val svc = instance ?: return false
+            svc.hideEdgeLeave()
+            return true
+        }
+
+        fun cursorMove(dx: Int, dy: Int): Boolean =
+            instance?.moveVirtualCursor(dx, dy) ?: false
+
+        fun cursorClick(): Boolean =
+            instance?.performCursorTap(longPress = false) ?: false
+
+        fun cursorRightClick(): Boolean =
+            instance?.performCursorTap(longPress = true) ?: false
+
+        fun cursorScroll(dy: Int): Boolean =
+            instance?.performCursorScroll(dy) ?: false
+
+        fun cursorText(text: String): Boolean =
+            instance?.performSetText(text) ?: false
+
+        fun cursorKey(name: String): Boolean =
+            instance?.performCursorKey(name)?.first ?: false
+
+        fun executeEdgeEnter(action: String, dx: Int, dy: Int): Pair<Boolean, String> {
+            val svc = instance ?: return false to ERROR_ACCESSIBILITY_DISABLED
+            val suffix = if (action.contains(':')) action.substringAfter(':').trim() else ""
+            val parts = suffix.split(',', ':').map { it.trim() }.filter { it.isNotEmpty() }
+            val edge = parts.firstOrNull()?.lowercase()?.takeIf {
+                it in setOf("left", "right", "top", "bottom")
+            } ?: "left"
+            val explicitNorm = parts.getOrNull(1)?.toIntOrNull()
+            val normPos = explicitNorm ?: when (edge) {
+                "top", "bottom" -> if (dx != 0 || dy == 0) dx else dy
+                else -> if (dy != 0 || dx == 0) dy else dx
+            }
+            val ok = svc.showEdgeEnter(edge, normPos)
+            return ok to if (ok) "Cursor entered ($edge)" else "Screen is off or locked"
+        }
+
         /** Returns `Pair(ok, message)` for `PeerRuntime` `NativeAction::Input` execution. */
         fun execute(action: String, dx: Int, dy: Int): Pair<Boolean, String> {
             val svc = instance
-                ?: return false to "Interactive control is off. On Android, open Unify -> Settings -> Permissions setup -> Enable Interactive Control (Accessibility)."
+                ?: return false to ERROR_ACCESSIBILITY_DISABLED
             return when {
+                action.startsWith("edge_enter") -> executeEdgeEnter(action, dx, dy)
+                action == "edge_leave" -> {
+                    svc.hideEdgeLeave()
+                    true to "Cursor hidden"
+                }
+                action == "cursor_move" -> {
+                    val ok = svc.moveVirtualCursor(dx, dy)
+                    ok to if (ok) "Cursor moved" else "Screen is off or locked"
+                }
+                action == "cursor_click" ->
+                    svc.performCursorTap(longPress = false) to "Cursor click dispatched"
+                action == "cursor_right_click" ->
+                    svc.performCursorTap(longPress = true) to "Cursor right-click dispatched"
+                action == "cursor_scroll" ->
+                    svc.performCursorScroll(dy) to "Cursor scroll dispatched"
+                action.startsWith("cursor_text:") -> {
+                    val ok = svc.performSetText(action.removePrefix("cursor_text:"))
+                    ok to if (ok) "Text entered" else "Focus a text field on Android first."
+                }
+                action.startsWith("cursor_key:") ->
+                    svc.performCursorKey(action.removePrefix("cursor_key:"))
                 action == "tap" || action == "left_click" ->
                     svc.performNormalizedTap(dx, dy) to "Tap dispatched"
                 action.startsWith("swipe:") -> {

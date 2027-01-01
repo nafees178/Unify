@@ -37,6 +37,15 @@ pub fn ensure_toast_shortcut() -> Result<std::path::PathBuf, String> {
     };
 
     unsafe {
+        // Bind the running process itself to our AUMID so Windows labels notifications "Unify"
+        // instead of falling back to "Windows PowerShell".
+        #[link(name = "shell32")]
+        unsafe extern "system" {
+            fn SetCurrentProcessExplicitAppUserModelID(app_id: *const u16) -> i32;
+        }
+        let app_id_w: Vec<u16> = APP_USER_MODEL_ID.encode_utf16().chain([0]).collect();
+        let _ = SetCurrentProcessExplicitAppUserModelID(app_id_w.as_ptr());
+
         let init_hr: HRESULT = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let should_uninit = init_hr.is_ok();
         let res = (|| -> Result<(), String> {

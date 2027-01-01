@@ -12,9 +12,11 @@ class UnifyAudioPlayback(
     private val channelCount: Int = 2,
     private val latencyMs: Int = 100,
 ) {
+    private val lock = Any()
     private var track: AudioTrack? = null
 
-    fun start(): Boolean {
+    fun start(): Boolean = synchronized(lock) {
+        if (track != null) return@synchronized true
         val channelMask = if (channelCount == 1) {
             AudioFormat.CHANNEL_OUT_MONO
         } else {
@@ -25,7 +27,7 @@ class UnifyAudioPlayback(
             channelMask,
             AudioFormat.ENCODING_PCM_16BIT,
         )
-        if (minBuf <= 0) return false
+        if (minBuf <= 0) return@synchronized false
         val audioTrack = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -45,29 +47,41 @@ class UnifyAudioPlayback(
             .build()
         track = audioTrack
         audioTrack.play()
-        return true
+        true
     }
 
-    fun writePcm(samples: ShortArray, count: Int = samples.size): Int {
-        val output = track ?: return 0
+    fun writePcm(samples: ShortArray, count: Int = samples.size): Int = synchronized(lock) {
+        val output = track ?: return@synchronized 0
         var written = 0
         while (written < count) {
             val result = output.write(samples, written, count - written, AudioTrack.WRITE_BLOCKING)
             if (result <= 0) break
             written += result
         }
-        return written
+        written
     }
 
-    fun setVolume(volume: Float) { track?.setVolume(volume.coerceIn(0f, 1f)) }
+    fun setVolume(volume: Float) {
+        synchronized(lock) {
+            track?.setVolume(volume.coerceIn(0f, 1f))
+        }
+    }
 
     fun stop() {
-        try {
-            track?.stop()
-        } catch (_: IllegalStateException) {
-            // Already stopped.
+        synchronized(lock) {
+            val output = track ?: return@synchronized
+            try {
+                output.stop()
+            } catch (_: IllegalStateException) {
+                // Already stopped.
+            }
+            try {
+                output.flush()
+            } catch (_: IllegalStateException) {
+                // Already released or uninitialized.
+            }
+            output.release()
+            track = null
         }
-        track?.release()
-        track = null
     }
 }

@@ -18,7 +18,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -30,21 +29,26 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONObject
-import org.unify.app.ui.theme.UnifyColors
+import org.unify.app.ui.theme.UnifyThemeTokens
 
 /** Concept 02 / DEVICE DETAILS — dedicated page for every paired PC, phone, or tablet. */
 @Composable
 fun RedesignedDeviceDetailScreen(
     peer: JSONObject,
+    permissionError: FriendlyError? = null,
+    onDismissPermissionError: () -> Unit = {},
     onBack: () -> Unit,
     onAction: (String, String) -> Unit,
     onTogglePermission: (String, String, Boolean) -> Unit,
+    onAllowAllRecommended: (String) -> Unit = {},
     onRevoke: (String) -> Unit,
 ) {
+    val sem = UnifyThemeTokens.colors
     val peerId = peer.optString("peer_id")
     val name = peer.optString("name", "Device")
     val type = peer.optString("device_type", "phone")
     val online = peer.optBoolean("online")
+    val statusColor = if (online) sem.statusOk else sem.textMuted
     val rtt = if (peer.has("rtt_ms") && !peer.isNull("rtt_ms")) "${peer.optInt("rtt_ms")} ms" else "—"
     val health = peer.optJSONObject("health")
     val power = when {
@@ -52,6 +56,10 @@ fun RedesignedDeviceDetailScreen(
         type.lowercase() in setOf("desktop", "windows") -> "AC"
         else -> "—"
     }
+    val transport = peer.optString("transport")
+        .takeIf { it.isNotBlank() && it != "null" }
+        ?.replaceFirstChar { it.uppercase() }
+        ?: "Local network"
     val allowedArr = peer.optJSONArray("allowed_native_actions")
     val allowed = (0 until (allowedArr?.length() ?: 0)).mapNotNull { allowedArr?.optString(it) }.toSet()
 
@@ -93,13 +101,13 @@ fun RedesignedDeviceDetailScreen(
                         Modifier
                             .size(7.dp)
                             .clip(CircleShape)
-                            .background(if (online) UnifyColors.Connected else MaterialTheme.colorScheme.onSurfaceVariant),
+                            .background(statusColor),
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
                         if (online) "Connected · Trusted device" else "Offline · Trusted device",
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (online) UnifyColors.Connected else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = statusColor,
                     )
                 }
             }
@@ -114,10 +122,10 @@ fun RedesignedDeviceDetailScreen(
                     .padding(vertical = 14.dp),
             ) {
                 StatCell(rtt, "Latency", Modifier.weight(1f))
-                Box(Modifier.width(1.dp).height(32.dp).background(MaterialTheme.colorScheme.outline))
+                Box(Modifier.width(1.dp).height(32.dp).background(MaterialTheme.colorScheme.outlineVariant))
                 StatCell(power, "Power", Modifier.weight(1f))
-                Box(Modifier.width(1.dp).height(32.dp).background(MaterialTheme.colorScheme.outline))
-                StatCell("Wi-Fi", "Network", Modifier.weight(1f))
+                Box(Modifier.width(1.dp).height(32.dp).background(MaterialTheme.colorScheme.outlineVariant))
+                StatCell(transport, "Network", Modifier.weight(1f))
             }
 
             UnifySectionHeader("Share & sync")
@@ -146,13 +154,69 @@ fun RedesignedDeviceDetailScreen(
                 UnifyActionTile(UnifyIcon.Find, "Find device", Modifier.weight(1f), online) { onAction("find", peerId) }
             }
 
+            val recommendedKeys = setOf(
+                "files", "clipboard", "input", "gallery", "notifications",
+                "media", "health", "health_share", "handoff", "ring",
+            )
+            val enabledRecCount = recommendedKeys.count { it in allowed }
+            val allRecEnabled = enabledRecCount == recommendedKeys.size
+
             UnifySectionHeader("Device permissions")
             Text(
                 "Controls what $name is allowed to send or trigger on this Android device.",
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            UnifySettingsGroup {
+            UnifySurfaceCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (allRecEnabled) "All recommended enabled" else "$enabledRecCount of ${recommendedKeys.size} recommended enabled",
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            if (allRecEnabled) "Files, clipboard, gallery, health & media are ready."
+                            else "Enable all standard continuity permissions in one tap.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (allRecEnabled) {
+                        UnifyBadgePill("Ready", UnifyBannerTone.Ok)
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = { onAllowAllRecommended(peerId) },
+                    enabled = !allRecEnabled,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                ) {
+                    UnifyGlyph(
+                        UnifyIcon.Check,
+                        if (allRecEnabled) MaterialTheme.colorScheme.onSurfaceVariant else androidx.compose.ui.graphics.Color.White,
+                        16.dp,
+                    )
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        if (allRecEnabled) "All recommended allowed" else "Allow all recommended",
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+            if (permissionError != null) {
+                UnifyFriendlyErrorCard(
+                    error = permissionError,
+                    tone = UnifyBannerTone.Error,
+                    onDismiss = onDismissPermissionError,
+                )
+            }
+            UnifySettingsGroupCard {
                 val items = listOf(
                     Triple("files", "Receive files", "Auto-accept verified incoming file transfers"),
                     Triple("clipboard", "Receive clipboard", "Allow text pasted from this device"),
@@ -195,7 +259,7 @@ fun RedesignedDeviceDetailScreen(
                 onClick = { onRevoke(peerId) },
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Remove trusted device", color = UnifyColors.Danger)
+                Text("Remove trusted device", color = sem.statusError)
             }
             Spacer(Modifier.height(20.dp))
         }
@@ -205,18 +269,24 @@ fun RedesignedDeviceDetailScreen(
 @Composable
 private fun StatCell(value: String, label: String, modifier: Modifier = Modifier) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontSize = 16.sp))
+        Text(
+            value,
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontSize = 15.sp),
+            color = MaterialTheme.colorScheme.onSurface,
+        )
         Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
-/** Devices tab list: trusted devices, always-visible nearby discoveries with Refresh/Troubleshooter, and Add Device hub. */
+/** Devices tab list: trusted devices, LocalSend-style nearby radar, and prominent QR pairing action. */
 @Composable
 fun RedesignedDevicesListScreen(
     trustedPeers: List<JSONObject>,
     discoveredPeers: List<JSONObject>,
     requestCount: Int,
     pairingStatus: String? = null,
+    pairingIsError: Boolean = false,
+    pairingError: FriendlyError? = null,
     pairingBusy: Boolean = false,
     onQrClick: () -> Unit,
     onRequestsClick: () -> Unit,
@@ -240,19 +310,41 @@ fun RedesignedDevicesListScreen(
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text("Devices", style = MaterialTheme.typography.headlineLarge)
+            Text(
+                "Devices",
+                style = MaterialTheme.typography.headlineLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
             Text(
                 "Manage paired devices and connect nearby ones.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            pairingStatus?.let { msg ->
+            // Prominent primary pill button for QR pairing
+            Button(
+                onClick = onQrClick,
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+            ) {
+                UnifyGlyph(UnifyIcon.Qr, MaterialTheme.colorScheme.onPrimary, 18.dp)
+                Spacer(Modifier.width(8.dp))
+                Text("Scan PC QR Code", fontWeight = FontWeight.SemiBold)
+            }
+
+            if (pairingIsError && pairingError != null) {
+                UnifyFriendlyErrorCard(
+                    error = pairingError,
+                    tone = UnifyBannerTone.Error,
+                    actionLabel = "Retry discovery",
+                    onAction = onRefreshDiscovery,
+                )
+            } else if (pairingStatus != null) {
                 UnifyStatusBanner(
-                    icon = if (msg.startsWith("Error") || msg.contains("failed", ignoreCase = true) || msg.contains("timed out", ignoreCase = true)) UnifyIcon.Bell else UnifyIcon.Sync,
-                    title = if (pairingBusy) "Connecting…" else "Pairing status",
-                    subtitle = msg,
-                    positive = !msg.startsWith("Error") && !msg.contains("failed", ignoreCase = true) && !msg.contains("timed out", ignoreCase = true),
+                    icon = if (pairingBusy) UnifyIcon.Sync else UnifyIcon.Check,
+                    title = if (pairingBusy) "Connecting…" else "Pairing update",
+                    subtitle = pairingStatus,
+                    tone = if (pairingBusy) UnifyBannerTone.Info else UnifyBannerTone.Ok,
                 )
             }
 
@@ -264,7 +356,7 @@ fun RedesignedDevicesListScreen(
                         name = peer.optString("name", "Device"),
                         deviceType = peer.optString("device_type", "phone"),
                         online = true,
-                        meta = "Connected",
+                        meta = "Local network",
                         actions = emptyList(),
                         onOpen = { onOpenDevice(peerId) },
                     )
@@ -278,25 +370,25 @@ fun RedesignedDevicesListScreen(
             )
             if (trustedPeers.isEmpty()) {
                 UnifySurfaceCard {
-                    Text("No paired devices yet", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Tap + Add device to scan a QR code, show your QR, connect by address, or pair a nearby device below.",
+                        "No paired devices yet",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        "Scan your PC's QR code above, show your QR, or tap a nearby device on the radar below.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Spacer(Modifier.height(8.dp))
-                    Button(onClick = onQrClick, modifier = Modifier.fillMaxWidth()) {
-                        Text("Add device")
-                    }
                 }
-            } else {
+            } else if (offlinePeers.isNotEmpty()) {
                 offlinePeers.forEach { peer ->
                     val peerId = peer.optString("peer_id")
                     UnifyDeviceCard(
                         name = peer.optString("name", "Device"),
                         deviceType = peer.optString("device_type", "phone"),
                         online = false,
-                        meta = "Offline",
+                        meta = "Trusted",
                         actions = emptyList(),
                         onOpen = { onOpenDevice(peerId) },
                     )
@@ -304,12 +396,22 @@ fun RedesignedDevicesListScreen(
             }
 
             UnifySectionHeader("Nearby devices (${discoveredPeers.size})", "Refresh", onRefreshDiscovery)
+            UnifyRadarView(
+                discoveredPeers = discoveredPeers,
+                busy = pairingBusy,
+                onPairNearby = onPairNearby,
+            )
+
             if (discoveredPeers.isEmpty()) {
                 UnifySurfaceCard {
-                    Text("Looking for nearby devices…", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Scanning your local network…",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "Make sure Unify is open on both devices and they are on the same Wi-Fi (not a guest/isolated network).",
+                        "Make sure Unify is open on both devices on the same Wi-Fi or local network (not a guest/isolated network).",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -336,10 +438,22 @@ fun RedesignedDevicesListScreen(
                             }
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(peer.optString("display_name", "Nearby device"), style = MaterialTheme.typography.titleMedium)
-                                Text("$host:$port · Ready to pair", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    peer.optString("display_name", "Nearby device"),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    "$host:$port · Local network",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
-                            Button(enabled = !pairingBusy, onClick = { onPairNearby(host, port) }) {
+                            Button(
+                                enabled = !pairingBusy,
+                                shape = RoundedCornerShape(999.dp),
+                                onClick = { onPairNearby(host, port) },
+                            ) {
                                 Text(if (pairingBusy) "…" else "Pair")
                             }
                         }

@@ -1,7 +1,17 @@
 import { useState } from "react";
-import { Activity, Cpu, Info, Palette, RefreshCw, Shield, Sliders } from "lucide-react";
+import {
+  Activity,
+  Cpu,
+  Info,
+  Loader2,
+  Palette,
+  RefreshCw,
+  Shield,
+  Sliders,
+} from "lucide-react";
 import type { AgentStatus, AuditEvent, RuntimeSnapshot } from "../../hooks/useUnifyAgent";
-import { ToggleSwitch } from "../ui/Primitives";
+import type { SettingsTabId } from "../../routes/routes";
+import { FriendlyErrorCard, SegmentedControl, ToggleSwitch } from "../ui/Primitives";
 
 export type ThemeChoice = "dark" | "light" | "system";
 
@@ -39,6 +49,8 @@ export interface SecurityStatus {
 interface SettingsViewProps {
   theme: ThemeChoice;
   onThemeChange: (next: ThemeChoice) => void;
+  activeTab?: SettingsTabId;
+  onTabChange?: (tab: SettingsTabId) => void;
   runtime: RuntimeSnapshot | null;
   status: AgentStatus | null;
   securityStatus?: SecurityStatus | null;
@@ -48,24 +60,33 @@ interface SettingsViewProps {
   onRefreshComponents: () => Promise<void>;
   onInstallComponent: (id: string) => Promise<string>;
   onUninstallComponent: (id: string) => Promise<string>;
+  onRegisterVirtualCamera?: () => Promise<string>;
   onSetAvailability: (mode: "available" | "paused" | "offline") => void;
   onSetClipboardPaused: (paused: boolean) => void;
 }
 
-type Category = "general" | "connectivity" | "privacy" | "components" | "diagnostics" | "about";
-
-const CATEGORIES: Array<{ id: Category; label: string; icon: typeof Sliders }> = [
-  { id: "general", label: "General", icon: Palette },
-  { id: "connectivity", label: "Connectivity", icon: Activity },
-  { id: "privacy", label: "Privacy", icon: Shield },
-  { id: "components", label: "System Components", icon: Cpu },
-  { id: "diagnostics", label: "Advanced Diagnostics", icon: Sliders },
-  { id: "about", label: "About", icon: Info },
+const CATEGORIES: Array<{ id: SettingsTabId; label: string; icon: typeof Sliders; group: "general" | "system" }> = [
+  { id: "appearance", label: "Appearance", icon: Palette, group: "general" },
+  { id: "drivers", label: "Permissions & Drivers", icon: Cpu, group: "general" },
+  { id: "privacy", label: "Privacy & Security", icon: Shield, group: "system" },
+  { id: "diagnostics", label: "Diagnostics", icon: Activity, group: "system" },
+  { id: "about", label: "About", icon: Info, group: "system" },
 ];
+
+function getTauriInvoke(): (<T>(cmd: string, args?: Record<string, unknown>) => Promise<T>) | null {
+  const win = window as unknown as {
+    __TAURI_INTERNALS__?: { invoke?: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T> };
+  };
+  return typeof win.__TAURI_INTERNALS__?.invoke === "function"
+    ? win.__TAURI_INTERNALS__.invoke.bind(win.__TAURI_INTERNALS__)
+    : null;
+}
 
 export function SettingsView({
   theme,
   onThemeChange,
+  activeTab,
+  onTabChange,
   runtime,
   status,
   securityStatus,
@@ -75,14 +96,80 @@ export function SettingsView({
   onRefreshComponents,
   onInstallComponent,
   onUninstallComponent,
+  onRegisterVirtualCamera,
   onSetAvailability,
   onSetClipboardPaused,
 }: SettingsViewProps) {
-  const [cat, setCat] = useState<Category>("general");
+  const [localCat, setLocalCat] = useState<SettingsTabId>(activeTab ?? "appearance");
+  const cat = activeTab ?? localCat;
+  const setCat = (next: SettingsTabId) => {
+    setLocalCat(next);
+    onTabChange?.(next);
+  };
+
   const [compBusy, setCompBusy] = useState<string | null>(null);
   const [compMsg, setCompMsg] = useState("");
   const [compErr, setCompErr] = useState("");
   const [diagMsg, setDiagMsg] = useState("");
+
+  const items: ComponentInfo[] = systemComponents?.components ?? [
+    {
+      id: "virtual_display",
+      name: "Virtual Display Driver",
+      role: "IddCx 1.11 virtual monitor for true extended desktop (MttVDD)",
+      installed: systemComponents?.virtual_display_driver === "detected" || systemComponents?.virtual_display_driver === "ready",
+      ready: systemComponents?.virtual_display_driver === "detected" || systemComponents?.virtual_display_driver === "ready",
+      status: systemComponents?.virtual_display_driver ?? "not_installed",
+      version: null,
+      signature: "SignPath Foundation",
+      compatibility: "Windows 10/11 x64",
+      details: "",
+      installable: true,
+      removable: false,
+    },
+    {
+      id: "virtual_microphone",
+      name: "VB-CABLE Virtual Mic",
+      role: "System recording endpoint so Zoom, Discord, and Teams can use your phone mic",
+      installed: systemComponents?.virtual_microphone === "detected" || systemComponents?.virtual_microphone === "ready",
+      ready: systemComponents?.virtual_microphone === "detected" || systemComponents?.virtual_microphone === "ready",
+      status: systemComponents?.virtual_microphone ?? "not_installed",
+      version: null,
+      signature: "WHQL-signed VB-Audio driver",
+      compatibility: "Windows 10/11 x64",
+      details: "After installing, select CABLE Input in Unify and CABLE Output in your meeting app.",
+      installable: false,
+      removable: false,
+    },
+    {
+      id: "virtual_camera",
+      name: "Unify Virtual Camera",
+      role: "Media Foundation virtual webcam source for Zoom, Discord, and Teams",
+      installed: systemComponents?.virtual_camera === "detected" || systemComponents?.virtual_camera === "ready",
+      ready: systemComponents?.virtual_camera === "detected" || systemComponents?.virtual_camera === "ready",
+      status: systemComponents?.virtual_camera ?? "not_installed",
+      version: null,
+      signature: "Media Foundation COM source",
+      compatibility: "Windows 11+",
+      details: "Exposes your streamed phone camera as Unify Camera in meeting apps.",
+      installable: false,
+      removable: false,
+    },
+    {
+      id: "virtual_gamepad",
+      name: "Virtual Gamepad",
+      role: "Virtual Xbox 360 / DS4 controller bus",
+      installed: false,
+      ready: false,
+      status: "not_installed",
+      version: null,
+      signature: "Optional ViGEmBus 1.22.0",
+      compatibility: "Windows 10/11 x64",
+      details: "",
+      installable: false,
+      removable: false,
+    },
+  ];
 
   function buildRedactedReport(): string {
     return JSON.stringify(
@@ -140,105 +227,91 @@ export function SettingsView({
     );
   }
 
-  const items: ComponentInfo[] = systemComponents?.components ?? [
-    {
-      id: "virtual_display",
-      name: "Virtual Display Driver",
-      role: "IddCx 1.11 virtual monitor for true extended desktop (MttVDD)",
-      installed: systemComponents?.virtual_display_driver === "detected" || systemComponents?.virtual_display_driver === "ready",
-      ready: systemComponents?.virtual_display_driver === "detected" || systemComponents?.virtual_display_driver === "ready",
-      status: systemComponents?.virtual_display_driver ?? "not_installed",
-      version: null,
-      signature: "SignPath Foundation",
-      compatibility: "Windows 10/11 x64",
-      details: "",
-      installable: true,
-      removable: false,
-    },
-    {
-      id: "virtual_microphone",
-      name: "Virtual Microphone",
-      role: "System recording endpoint for Android wireless mic",
-      installed: false,
-      ready: false,
-      status: "not_installed",
-      version: null,
-      signature: "Optional signed driver",
-      compatibility: "Windows 10/11 x64",
-      details: "",
-      installable: false,
-      removable: false,
-    },
-    {
-      id: "virtual_camera",
-      name: "Virtual Camera",
-      role: "Media Foundation virtual webcam source",
-      installed: false,
-      ready: false,
-      status: "not_installed",
-      version: null,
-      signature: "Media Foundation COM source",
-      compatibility: "Windows 11+",
-      details: "",
-      installable: false,
-      removable: false,
-    },
-    {
-      id: "virtual_gamepad",
-      name: "Virtual Gamepad",
-      role: "Virtual Xbox 360 / DS4 controller bus",
-      installed: false,
-      ready: false,
-      status: "not_installed",
-      version: null,
-      signature: "Optional ViGEmBus 1.22.0",
-      compatibility: "Windows 10/11 x64",
-      details: "",
-      installable: false,
-      removable: false,
-    },
-  ];
+  const handleEnableVirtualCamera = async () => {
+    setCompBusy("virtual_camera");
+    setCompErr("");
+    setCompMsg("");
+    try {
+      let resultMsg = "Unify Virtual Camera enabled.";
+      if (onRegisterVirtualCamera) {
+        resultMsg = await onRegisterVirtualCamera();
+      } else {
+        const invoke = getTauriInvoke();
+        if (!invoke) throw new Error("Unify desktop runtime unavailable");
+        const res = await invoke<string | null>("register_virtual_camera");
+        if (typeof res === "string" && res.trim()) resultMsg = res;
+      }
+      await onRefreshComponents();
+      setCompMsg(resultMsg);
+    } catch (e) {
+      setCompErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setCompBusy(null);
+    }
+  };
+
+  const renderCategoryGroup = (label: string, group: "general" | "system") => (
+    <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+      <div className="nav-section-label" style={{ paddingTop: group === "general" ? 2 : 10 }}>{label}</div>
+      {CATEGORIES.filter(c => c.group === group).map(item => {
+        const Icon = item.icon;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            className={`nav-item ${cat === item.id ? "active" : ""}`}
+            onClick={() => setCat(item.id)}
+          >
+            <Icon size={15} />
+            <span>{item.label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
 
   return (
     <div className="settings-layout">
-      <aside className="card card-compact" style={{ display: "flex", flexDirection: "column", gap: 3, alignSelf: "start" }}>
-        {CATEGORIES.map(item => {
-          const Icon = item.icon;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              className={`nav-item ${cat === item.id ? "active" : ""}`}
-              onClick={() => setCat(item.id)}
-            >
-              <Icon size={15} />
-              <span>{item.label}</span>
-            </button>
-          );
-        })}
+      <aside className="card card-compact" style={{ display: "flex", flexDirection: "column", gap: 2, alignSelf: "start" }}>
+        {renderCategoryGroup("Preferences", "general")}
+        {renderCategoryGroup("System", "system")}
       </aside>
 
-      <div className="card">
-        {cat === "general" && (
-          <div>
-            <h2 className="section-heading" style={{ marginBottom: 10 }}>General</h2>
+      <div style={{ minWidth: 0, display: "flex", flexDirection: "column", gap: 16 }}>
+        {cat === "appearance" && (
+          <div className="card">
+            <h2 className="section-heading" style={{ marginBottom: 10 }}>Appearance &amp; General</h2>
             <div className="settings-row">
               <div>
-                <div className="settings-row-title">Appearance</div>
-                <div className="settings-row-desc">Choose Dark, Light, or match Windows theme.</div>
+                <div className="settings-row-title">Theme</div>
+                <div className="settings-row-desc">Switch between Obsidian Dark, crisp Light, or follow Windows.</div>
               </div>
-              <div className="segmented" role="group" aria-label="Theme">
-                {(["dark", "light", "system"] as const).map(choice => (
-                  <button
-                    key={choice}
-                    type="button"
-                    className={theme === choice ? "active" : ""}
-                    onClick={() => onThemeChange(choice)}
-                  >
-                    {choice.charAt(0).toUpperCase() + choice.slice(1)}
-                  </button>
-                ))}
+              <SegmentedControl
+                ariaLabel="Theme"
+                value={theme}
+                onChange={onThemeChange}
+                options={[
+                  { value: "dark", label: "Dark" },
+                  { value: "light", label: "Light" },
+                  { value: "system", label: "System" },
+                ]}
+              />
+            </div>
+            <div className="settings-row">
+              <div>
+                <div className="settings-row-title">Availability</div>
+                <div className="settings-row-desc">Control whether your PC is discoverable and accepts connections.</div>
               </div>
+              <SegmentedControl
+                ariaLabel="Availability"
+                value={runtime?.mode ?? "available"}
+                onChange={onSetAvailability}
+                options={[
+                  { value: "available", label: "Available" },
+                  { value: "paused", label: "Paused" },
+                  { value: "offline", label: "Offline" },
+                ]}
+              />
             </div>
             <div className="settings-row">
               <div>
@@ -250,40 +323,9 @@ export function SettingsView({
           </div>
         )}
 
-        {cat === "connectivity" && (
-          <div>
-            <h2 className="section-heading" style={{ marginBottom: 10 }}>Connectivity</h2>
-            <div className="settings-row">
-              <div>
-                <div className="settings-row-title">Availability</div>
-                <div className="settings-row-desc">Control whether your PC is discoverable and accepts connections.</div>
-              </div>
-              <div className="segmented">
-                {(["available", "paused", "offline"] as const).map(mode => (
-                  <button
-                    key={mode}
-                    type="button"
-                    className={runtime?.mode === mode ? "active" : ""}
-                    onClick={() => onSetAvailability(mode)}
-                  >
-                    {mode.charAt(0).toUpperCase() + mode.slice(1)}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="settings-row">
-              <div>
-                <div className="settings-row-title">Transport encryption</div>
-                <div className="settings-row-desc">All device-to-device connections use mutual TLS with pinned certificates.</div>
-              </div>
-              <span className="pill ok">Encrypted</span>
-            </div>
-          </div>
-        )}
-
         {cat === "privacy" && (
-          <div>
-            <h2 className="section-heading" style={{ marginBottom: 10 }}>Privacy &amp; security</h2>
+          <div className="card">
+            <h2 className="section-heading" style={{ marginBottom: 10 }}>Privacy &amp; Security</h2>
             <div className="settings-row">
               <div>
                 <div className="settings-row-title">Pause clipboard sync</div>
@@ -297,8 +339,15 @@ export function SettingsView({
             </div>
             <div className="settings-row">
               <div>
+                <div className="settings-row-title">Transport encryption</div>
+                <div className="settings-row-desc">All device-to-device connections use mutual TLS with pinned certificates.</div>
+              </div>
+              <span className="pill ok">Encrypted</span>
+            </div>
+            <div className="settings-row">
+              <div>
                 <div className="settings-row-title">One-time password protection</div>
-                <div className="settings-row-desc">Numeric verification codes are automatically suppressed from clipboard send.</div>
+                <div className="settings-row-desc">Numeric verification codes are automatically skipped from clipboard send.</div>
               </div>
               <span className="pill ok">Enabled</span>
             </div>
@@ -323,13 +372,13 @@ export function SettingsView({
           </div>
         )}
 
-        {cat === "components" && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+        {cat === "drivers" && (
+          <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
               <div>
-                <h2 className="section-heading">System Components</h2>
+                <h2 className="section-heading">Permissions &amp; Drivers</h2>
                 <p className="page-subtitle" style={{ fontSize: 13 }}>
-                  Optional Windows drivers extend Unify with native virtual hardware devices.
+                  One-click setup for optional virtual hardware devices used across Windows apps.
                 </p>
               </div>
               <button
@@ -343,85 +392,133 @@ export function SettingsView({
                   setCompBusy(null);
                 }}
               >
-                <RefreshCw size={13} /> Refresh
+                <RefreshCw size={13} className={compBusy === "refresh" ? "spin" : undefined} />
+                Refresh
               </button>
             </div>
             {compMsg && <div className="alert ok">{compMsg}</div>}
-            {compErr && <div className="alert danger">{compErr}</div>}
+            {compErr && <FriendlyErrorCard error={compErr} />}
 
-            {items.map(comp => (
-              <div key={comp.id} className="card card-compact" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
-                  <div>
-                    <div className="settings-row-title">
-                      {comp.name} {comp.version ? <span style={{ color: "var(--text-muted)", fontWeight: 400 }}>v{comp.version}</span> : null}
+            {items.map(comp => {
+              const isMic = comp.id === "virtual_microphone";
+              const isCam = comp.id === "virtual_camera";
+              const displayName = isMic ? "VB-CABLE Virtual Mic" : isCam ? "Unify Virtual Camera" : comp.name;
+              return (
+                <div
+                  key={comp.id}
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 8,
+                    padding: "14px 16px",
+                    borderRadius: "var(--radius-md)",
+                    background: "var(--sidebar)",
+                    border: "1px solid var(--border-subtle)",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div className="settings-row-title">
+                        {displayName}{" "}
+                        {comp.version ? <span style={{ color: "var(--text-muted)", fontWeight: 400 }}>v{comp.version}</span> : null}
+                      </div>
+                      <div className="settings-row-desc">{comp.role}</div>
                     </div>
-                    <div className="settings-row-desc">{comp.role}</div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      <span className={`pill ${comp.ready ? "ok" : comp.installed ? "accent" : "warn"}`}>
+                        {comp.ready ? "Ready" : comp.installed ? "Installed" : "Not installed"}
+                      </span>
+                      {isCam && (
+                        <button
+                          type="button"
+                          className={`btn btn-sm ${comp.ready ? "" : "btn-primary"}`}
+                          disabled={compBusy === "virtual_camera"}
+                          onClick={() => void handleEnableVirtualCamera()}
+                          title="Requests Windows administrator permission (UAC) to register Unify Virtual Camera."
+                        >
+                          {compBusy === "virtual_camera" ? (
+                            <Loader2 size={13} style={{ animation: "spin 1s linear infinite" }} />
+                          ) : (
+                            <Shield size={13} />
+                          )}
+                          {comp.ready ? "Re-register Camera" : "Enable Unify Camera"}
+                        </button>
+                      )}
+                      {comp.installable && !isCam && (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          disabled={compBusy === comp.id}
+                          onClick={async () => {
+                            setCompBusy(comp.id);
+                            setCompErr("");
+                            setCompMsg("");
+                            try {
+                              setCompMsg(await onInstallComponent(comp.id));
+                              await onRefreshComponents();
+                            } catch (e) {
+                              setCompErr(e instanceof Error ? e.message : String(e));
+                            } finally {
+                              setCompBusy(null);
+                            }
+                          }}
+                        >
+                          Install
+                        </button>
+                      )}
+                      {comp.removable && (
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          disabled={compBusy === comp.id}
+                          onClick={async () => {
+                            setCompBusy(comp.id);
+                            setCompErr("");
+                            setCompMsg("");
+                            try {
+                              setCompMsg(await onUninstallComponent(comp.id));
+                              await onRefreshComponents();
+                            } catch (e) {
+                              setCompErr(e instanceof Error ? e.message : String(e));
+                            } finally {
+                              setCompBusy(null);
+                            }
+                          }}
+                        >
+                          Uninstall
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                    <span className={`pill ${comp.ready ? "ok" : comp.installed ? "accent" : "warn"}`}>
-                      {comp.ready ? "Ready" : comp.installed ? "Installed" : "Not installed"}
-                    </span>
-                    {comp.installable && (
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-sm"
-                        disabled={compBusy === comp.id}
-                        onClick={async () => {
-                          setCompBusy(comp.id);
-                          setCompErr("");
-                          setCompMsg("");
-                          try {
-                            setCompMsg(await onInstallComponent(comp.id));
-                            await onRefreshComponents();
-                          } catch (e) {
-                            setCompErr(e instanceof Error ? e.message : String(e));
-                          } finally {
-                            setCompBusy(null);
-                          }
-                        }}
-                      >
-                        Install
-                      </button>
-                    )}
-                    {comp.removable && (
-                      <button
-                        type="button"
-                        className="btn btn-danger btn-sm"
-                        disabled={compBusy === comp.id}
-                        onClick={async () => {
-                          setCompBusy(comp.id);
-                          setCompErr("");
-                          setCompMsg("");
-                          try {
-                            setCompMsg(await onUninstallComponent(comp.id));
-                            await onRefreshComponents();
-                          } catch (e) {
-                            setCompErr(e instanceof Error ? e.message : String(e));
-                          } finally {
-                            setCompBusy(null);
-                          }
-                        }}
-                      >
-                        Uninstall
-                      </button>
-                    )}
+                  <div style={{ fontSize: 12, color: "var(--text-muted)", display: "flex", gap: 14, flexWrap: "wrap" }}>
+                    <span>Signature: {comp.signature}</span>
+                    <span>{comp.compatibility}</span>
                   </div>
+                  {comp.details && <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>{comp.details}</div>}
+                  {isMic && !comp.ready && (
+                    <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                      Official download:{" "}
+                      <a href="https://vb-audio.com/Cable/" target="_blank" rel="noreferrer" style={{ color: "var(--accent)" }}>
+                        vb-audio.com/Cable/
+                      </a>{" "}
+                      — after installing, route Unify to <strong>CABLE Input</strong> and select <strong>CABLE Output</strong> in Zoom, Discord, or Teams, then click <strong>Refresh</strong>.
+                    </div>
+                  )}
+                  {isCam && (
+                    <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                      Uses a Windows administrator prompt (UAC) — no manual PowerShell or command prompt needed. Once ready, choose <strong>Unify Camera</strong> in Zoom, Discord, or Teams.
+                    </div>
+                  )}
                 </div>
-                <div style={{ fontSize: 12, color: "var(--text-muted)", display: "flex", gap: 14, flexWrap: "wrap" }}>
-                  <span>Signature: {comp.signature}</span>
-                  <span>{comp.compatibility}</span>
-                </div>
-                {comp.details && <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>{comp.details}</div>}
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
 
         {cat === "diagnostics" && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <div className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-              <h2 className="section-heading">Advanced Diagnostics</h2>
+              <h2 className="section-heading">Diagnostics</h2>
               <div style={{ display: "flex", gap: 8 }}>
                 <button
                   type="button"
@@ -456,28 +553,28 @@ export function SettingsView({
             </div>
             {diagMsg && <div className="alert ok" role="status">{diagMsg}</div>}
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: 10 }}>
-              <div className="card card-compact">
+              <div className="card card-compact" style={{ background: "var(--sidebar)" }}>
                 <div className="row-subtitle">Runtime</div>
                 <div className="row-title">{runtime?.running ? "Running" : "Starting"}</div>
               </div>
-              <div className="card card-compact">
+              <div className="card card-compact" style={{ background: "var(--sidebar)" }}>
                 <div className="row-subtitle">Listener port</div>
-                <div className="row-title">{runtime?.local_port ?? "—"}</div>
+                <div className="row-title" style={{ fontVariantNumeric: "tabular-nums" }}>{runtime?.local_port ?? "—"}</div>
               </div>
-              <div className="card card-compact">
+              <div className="card card-compact" style={{ background: "var(--sidebar)" }}>
                 <div className="row-subtitle">Local Peer ID</div>
                 <div className="row-title" style={{ fontFamily: "ui-monospace, Consolas, monospace" }}>
                   {runtime?.local_short_id ?? status?.peer_id_short ?? "—"}
                 </div>
               </div>
-              <div className="card card-compact">
+              <div className="card card-compact" style={{ background: "var(--sidebar)" }}>
                 <div className="row-subtitle">Video encoder</div>
                 <div className="row-title">{systemComponents?.video_encoder ?? "Not found"}</div>
               </div>
             </div>
 
             {localIps.length > 0 && (
-              <div className="card card-compact">
+              <div className="card card-compact" style={{ background: "var(--sidebar)" }}>
                 <div className="row-subtitle">Detected interfaces</div>
                 <div className="row-title" style={{ fontFamily: "ui-monospace, Consolas, monospace", fontSize: 13 }}>
                   {localIps.join(", ")}
@@ -501,7 +598,7 @@ export function SettingsView({
         )}
 
         {cat === "about" && (
-          <div>
+          <div className="card">
             <h2 className="section-heading" style={{ marginBottom: 10 }}>About Unify</h2>
             <div className="settings-row">
               <div>

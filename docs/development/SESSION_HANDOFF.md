@@ -1,6 +1,23 @@
 # Unify — Session Handoff
 
-## Latest checkpoint (`e7386e8` / `96e366c` — P0 Extended Display Repair & `str0m` Evaluation Verified)
+## Latest checkpoint — Full Redesign, Virtual Camera, Edge-Crossing, Inline Reply & Speaker Guard
+
+- **Verified builds:**
+  - `native/windows/virtual-camera/build/Release/unify_vcam.dll` (177 KB, 0 warnings) — staged next to `unify-desktop.exe`.
+  - `pnpm --dir apps/windows build` (`tsc --noEmit && vite build`): **PASS** (2.92 s, 0 errors).
+  - `cargo test --manifest-path apps/windows/src-tauri/Cargo.toml`: **24/24 PASS** (0 warnings).
+  - Android `assembleDebug`: **BUILD SUCCESSFUL** (20 s).
+- **Key fixes delivered:**
+  - Eliminated `mttvdd.dll` `0xc0000005` crash (`SETDISPLAYCOUNT 1` / `RELOAD_DRIVER` blocked).
+  - Added `STOP_REQUESTED` eliminating false `"GPU encoder couldn't start"` error on close; cleared stale `"Waiting viewer ready"` / offline error when frames flow in `DisplayLayoutView.tsx`.
+  - Built & wired `unify_vcam.dll` (`MFCreateVirtualCamera`, NV12-first) with 1-click UAC `"Enable Unify Camera"`, 7-level DLL lookup, and live `camera_flip` Front/Back switching.
+  - Added `audio_guard.rs` (`IPolicyConfig::SetDefaultEndpoint`) auto-restoring real speakers on startup; verified live restoration of `eCommunications` → `Speakers (Realtek(R) Audio)`.
+  - Built `edge_control.rs` (`WH_MOUSE_LL`/`WH_KEYBOARD_LL`, Per-Monitor DPI v2, `Ctrl+Alt+Home` panic escape, auto-start, live diagnostics) + Android `TYPE_ACCESSIBILITY_OVERLAY` floating cursor.
+  - Added real Win32 `set_virtual_display_position` (`ChangeDisplaySettingsExW`), all 12 permissions ON by default on pairing, Automation CRUD, `SetCurrentProcessExplicitAppUserModelID("org.unify.desktop")`, Phone Link–style inline notification reply/mark-read/dismiss, persisted unread badge count, PC → Phone notification forwarding, and **Features** sidebar group moved out of Settings.
+  - Redesigned both Windows and Android in **Obsidian Zinc + Signal Blue** with white-thumb spring switches, adaptive `unify.` Android launcher icon, spacious `Tools`, auto-popup pairing modal, and native Tauri 2 OS file drag-and-drop.
+- **Open honest follow-ups:** Physical multi-device (Windows + Phone + Tablet) test of Edge-Crossing, Android-to-Android Mirror/Camera/Audio parity, dynamic native tablet aspect ratio matching (e.g. 7:5 OnePlus Pad 2) + multi-monitor concurrent virtual displays (`MttVDD` count > 1), Play Store signing / verified developer ID (for Play Protect warnings), and Android sanctioned foreground/IME clipboard options (no OS security bypasses).
+
+## Prior checkpoint (`e7386e8` / `96e366c` — P0 Extended Display Repair & `str0m` Evaluation Verified)
 
 - **Matching artifacts in `AI/` (`e7386e84988ea3d42ff044ebc8d9c049dcebeff6`):**
   - `AI/unify-windows-x64-portable.zip`: SHA-256 `1e55cf71ed477eb3919757672dcc08208d2027bd1042032f93061379b195cf3f` (`unify-desktop.exe`: `17,705,472` B).

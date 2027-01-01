@@ -5,14 +5,13 @@ import {
   ChevronRight,
   Download,
   Film,
-  Folder,
   Image as ImageIcon,
   RefreshCw,
   Search,
   X,
 } from "lucide-react";
 import type { GalleryItem, GalleryPage, RuntimeTrustedPeer } from "../hooks/useUnifyAgent";
-import { EmptyState } from "./ui/Primitives";
+import { EmptyState, FriendlyErrorCard } from "./ui/Primitives";
 import { formatBytes } from "./ui/DeviceIcon";
 
 interface Props {
@@ -49,15 +48,33 @@ export function GalleryPanel({ peers, browse, download }: Props) {
   const currentFilter = JSON.stringify([target, search, album, mediaType]);
   const selectedPeer = peers.find(peer => peer.peer_id === target);
 
-  const dateGroups = useMemo(() => groupByDate(page?.items ?? []), [page?.items]);
+  const items = page?.items ?? [];
+  const dateGroups = useMemo(() => groupByDate(items), [items]);
+  const previewIndex = preview ? items.findIndex(entry => entry.item_id === preview.item_id) : -1;
 
-  // Automatically load gallery when an online peer is selected (Phone Link UX).
+  // Automatically load gallery when an online peer is selected.
   useEffect(() => {
     const peer = peers.find(p => p.peer_id === target);
     if (peer?.online && !page && !busy && !error) {
       void load(false);
     }
   }, [target, peers]);
+
+  // Lightbox keyboard navigation.
+  useEffect(() => {
+    if (!preview) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setPreview(undefined);
+      } else if (e.key === "ArrowLeft" && previewIndex > 0) {
+        setPreview(items[previewIndex - 1]);
+      } else if (e.key === "ArrowRight" && previewIndex >= 0 && previewIndex < items.length - 1) {
+        setPreview(items[previewIndex + 1]);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [preview, previewIndex, items]);
 
   async function load(next = false, overrides?: { album?: string; mediaType?: string; search?: string }) {
     const peer = peers.find(p => p.peer_id === target);
@@ -83,14 +100,14 @@ export function GalleryPanel({ peers, browse, download }: Props) {
     }
   }
 
-  async function downloadItems(items: GalleryItem[]) {
-    if (!selectedPeer || busy || items.length === 0) return;
+  async function downloadItems(list: GalleryItem[]) {
+    if (!selectedPeer || busy || list.length === 0) return;
     setBusy(true);
     setError("");
     setStatus("");
     let accepted = 0;
     try {
-      for (const item of items) {
+      for (const item of list) {
         await download(target, item);
         accepted++;
       }
@@ -98,25 +115,35 @@ export function GalleryPanel({ peers, browse, download }: Props) {
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally {
-      setStatus(`${accepted} original download request${accepted === 1 ? "" : "s"} queued. Track progress in Files.`);
+      setStatus(`${accepted} original download request${accepted === 1 ? "" : "s"} queued. Track progress in Send Files.`);
       setBusy(false);
     }
   }
 
   function toggleSelect(item: GalleryItem) {
-    setSelected(items =>
-      items.some(entry => entry.item_id === item.item_id)
-        ? items.filter(entry => entry.item_id !== item.item_id)
-        : [...items, item],
+    setSelected(list =>
+      list.some(entry => entry.item_id === item.item_id)
+        ? list.filter(entry => entry.item_id !== item.item_id)
+        : [...list, item],
     );
   }
 
   const albums = page?.albums ?? [];
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      {/* Toolbar */}
-      <div className="card card-compact" style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+      {/* Clean Top Toolbar */}
+      <div
+        className="card card-compact"
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 10,
+          flexWrap: "wrap",
+          background: "var(--surface, #141417)",
+          borderColor: "var(--border, #26262b)",
+        }}
+      >
         <select
           className="select"
           aria-label="Gallery device"
@@ -177,7 +204,13 @@ export function GalleryPanel({ peers, browse, download }: Props) {
           </button>
         </div>
 
-        <button type="button" className="btn btn-primary" disabled={!selectedPeer || busy} onClick={() => void load(false)}>
+        <button
+          type="button"
+          className="btn btn-primary"
+          style={{ background: "var(--accent, #3B82F6)", borderColor: "var(--accent, #3B82F6)", color: "#fff" }}
+          disabled={!selectedPeer || busy}
+          onClick={() => void load(false)}
+        >
           <RefreshCw size={14} />
           {busy ? "Loading…" : "Browse"}
         </button>
@@ -190,176 +223,250 @@ export function GalleryPanel({ peers, browse, download }: Props) {
         )}
       </div>
 
-      {error && <div className="alert danger" role="alert">{error}</div>}
+      {/* Horizontal Album Filter Pills */}
+      {page && (
+        <div
+          role="group"
+          aria-label="Album filters"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 6,
+            overflowX: "auto",
+            paddingBottom: 2,
+          }}
+        >
+          <button
+            type="button"
+            className={`preset-pill ${album === "" ? "active" : ""}`}
+            style={{
+              whiteSpace: "nowrap",
+              background: album === "" ? "rgba(59, 130, 246, 0.14)" : "var(--surface, #141417)",
+              borderColor: album === "" ? "rgba(59, 130, 246, 0.45)" : "var(--border, #26262b)",
+              color: album === "" ? "#fff" : "var(--text-secondary)",
+            }}
+            onClick={() => { setAlbum(""); if (selectedPeer) void load(false, { album: "" }); }}
+          >
+            All media ({page.total})
+          </button>
+          {albums.map(name => {
+            const active = album === name;
+            return (
+              <button
+                key={name}
+                type="button"
+                className={`preset-pill ${active ? "active" : ""}`}
+                style={{
+                  whiteSpace: "nowrap",
+                  background: active ? "rgba(59, 130, 246, 0.14)" : "var(--surface, #141417)",
+                  borderColor: active ? "rgba(59, 130, 246, 0.45)" : "var(--border, #26262b)",
+                  color: active ? "#fff" : "var(--text-secondary)",
+                }}
+                onClick={() => { setAlbum(name); if (selectedPeer) void load(false, { album: name }); }}
+              >
+                {name}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {error && <FriendlyErrorCard error={error} peerName={selectedPeer?.name} featureHint="Gallery access" />}
       {status && <div className="alert ok" role="status">{status}</div>}
 
-      {/* Main Gallery Layout */}
-      <div className="gallery-layout">
-        {/* Album Sidebar */}
-        <aside className="card card-compact" style={{ display: "flex", flexDirection: "column", gap: 4, alignSelf: "start" }}>
-          <div className="nav-section-label" style={{ paddingLeft: 6 }}>Library</div>
-          <button
-            type="button"
-            className={`nav-item ${album === "" ? "active" : ""}`}
-            onClick={() => { setAlbum(""); if (selectedPeer && page) void load(false, { album: "" }); }}
-          >
-            <ImageIcon size={15} />
-            <span>All media</span>
-            {page ? <span style={{ marginLeft: "auto", fontSize: 11.5, color: "var(--text-muted)" }}>{page.total}</span> : null}
-          </button>
-          <button
-            type="button"
-            className={`nav-item ${mediaType === "video/" ? "active" : ""}`}
-            onClick={() => { setMediaType("video/"); if (selectedPeer) void load(false, { mediaType: "video/" }); }}
-          >
-            <Film size={15} />
-            <span>Videos</span>
-            {page ? <span style={{ marginLeft: "auto", fontSize: 11.5, color: "var(--text-muted)" }}>{page.videos}</span> : null}
-          </button>
-
-          {albums.length > 0 && (
-            <>
-              <div className="nav-section-label" style={{ paddingLeft: 6, marginTop: 12 }}>Albums</div>
-              {albums.map(name => (
+      {/* Airy Edge-to-Edge Grid */}
+      <div style={{ display: "flex", flexDirection: "column", gap: 16, minWidth: 0 }}>
+        {!selectedPeer ? (
+          <EmptyState
+            icon={<ImageIcon size={32} strokeWidth={1.5} />}
+            title="Select a device to browse its gallery"
+            description="Authorize your accessible gallery or specific albums on your phone or tablet, then browse thumbnails and download originals here."
+          />
+        ) : !page && !busy ? (
+          <EmptyState
+            icon={<ImageIcon size={32} strokeWidth={1.5} />}
+            title={`Ready to browse ${selectedPeer.name}`}
+            description="Click Browse to load authorized photos and videos from this device."
+            action={
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ background: "var(--accent, #3B82F6)", borderColor: "var(--accent, #3B82F6)", color: "#fff" }}
+                disabled={!selectedPeer.online}
+                onClick={() => void load(false)}
+              >
+                Browse {selectedPeer.name}
+              </button>
+            }
+          />
+        ) : page && page.items.length === 0 ? (
+          <EmptyState
+            icon={<ImageIcon size={32} strokeWidth={1.5} />}
+            title="No matching photos or videos"
+            description="Try another album or search filter, or authorize media sharing on your device."
+          />
+        ) : page ? (
+          <>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12.5, color: "var(--text-secondary)", fontVariantNumeric: "tabular-nums" }}>
+              <span>{page.photos} photos · {page.videos} videos · {page.total} total</span>
+              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                {selected.length > 0 && (
+                  <button type="button" className="btn btn-sm btn-ghost" onClick={() => setSelected([])}>
+                    Clear selection
+                  </button>
+                )}
+                <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void load(false)}>
+                  <ChevronLeft size={14} /> First
+                </button>
                 <button
-                  key={name}
                   type="button"
-                  className={`nav-item ${album === name ? "active" : ""}`}
-                  onClick={() => { setAlbum(name); if (selectedPeer) void load(false, { album: name }); }}
+                  className="btn btn-sm"
+                  disabled={busy || !page.has_more || currentFilter !== loadedFilter}
+                  onClick={() => void load(true)}
                 >
-                  <Folder size={15} />
-                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name}</span>
+                  Next <ChevronRight size={14} />
                 </button>
-              ))}
-            </>
-          )}
-        </aside>
-
-        {/* Thumbnail Grid */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 16, minWidth: 0 }}>
-          {!selectedPeer ? (
-            <EmptyState
-              icon={<ImageIcon size={32} strokeWidth={1.5} />}
-              title="Select a device to browse its gallery"
-              description="Authorize your entire accessible gallery or specific albums on your phone or tablet, then browse thumbnails and download originals here."
-            />
-          ) : !page && !busy ? (
-            <EmptyState
-              icon={<ImageIcon size={32} strokeWidth={1.5} />}
-              title={`Ready to browse ${selectedPeer.name}`}
-              description="Click Browse to load authorized photos and videos from this device."
-              action={
-                <button type="button" className="btn btn-primary" disabled={!selectedPeer.online} onClick={() => void load(false)}>
-                  Browse {selectedPeer.name}
-                </button>
-              }
-            />
-          ) : page && page.items.length === 0 ? (
-            <EmptyState
-              icon={<ImageIcon size={32} strokeWidth={1.5} />}
-              title="No matching photos or videos"
-              description="Try another filter, or authorize media sharing on your device under Gallery."
-            />
-          ) : page ? (
-            <>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 13, color: "var(--text-secondary)" }}>
-                <span>{page.photos} photos · {page.videos} videos · {page.total} matching</span>
-                <div style={{ display: "flex", gap: 6 }}>
-                  <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void load(false)}>
-                    <ChevronLeft size={14} /> First
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    disabled={busy || !page.has_more || currentFilter !== loadedFilter}
-                    onClick={() => void load(true)}
-                  >
-                    Next <ChevronRight size={14} />
-                  </button>
-                </div>
               </div>
+            </div>
 
-              {dateGroups.map(group => (
-                <div key={group.label} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                  <div style={{ fontSize: 13, fontWeight: 600, color: "var(--text-secondary)" }}>{group.label}</div>
-                  <div className="gallery-grid">
-                    {group.items.map(item => {
-                      const isSelected = selected.some(entry => entry.item_id === item.item_id);
-                      const isVideo = item.mime_type.startsWith("video/");
-                      return (
-                        <div
-                          key={item.item_id}
-                          className="gallery-tile"
-                          style={{ borderColor: isSelected ? "var(--accent)" : undefined }}
+            {dateGroups.map(group => (
+              <div key={group.label} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <div style={{ fontSize: 12.5, fontWeight: 600, color: "var(--text-secondary)", letterSpacing: "0.01em" }}>
+                  {group.label}
+                </div>
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fill, minmax(132px, 1fr))",
+                    gap: 6,
+                  }}
+                >
+                  {group.items.map(item => {
+                    const isSelected = selected.some(entry => entry.item_id === item.item_id);
+                    const isVideo = item.mime_type.startsWith("video/");
+                    return (
+                      <div
+                        key={item.item_id}
+                        style={{
+                          aspectRatio: "1",
+                          borderRadius: 6,
+                          overflow: "hidden",
+                          border: isSelected ? "2px solid var(--accent, #3B82F6)" : "1px solid var(--border-subtle, #202024)",
+                          background: "var(--surface-elevated, #202024)",
+                          position: "relative",
+                          transition: "border-color 120ms ease, transform 120ms ease",
+                        }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setPreview(item)}
+                          style={{ width: "100%", height: "100%", padding: 0, border: "none", background: "transparent", cursor: "pointer", display: "block" }}
+                          aria-label={`Preview ${item.display_name}`}
                         >
-                          <button
-                            type="button"
-                            onClick={() => setPreview(item)}
-                            style={{ width: "100%", height: "100%", padding: 0, border: "none", background: "transparent", cursor: "pointer", display: "block" }}
-                            aria-label={`Preview ${item.display_name}`}
-                          >
-                            {item.thumbnail_jpeg_base64 ? (
-                              <img alt={item.display_name} src={`data:image/jpeg;base64,${item.thumbnail_jpeg_base64}`} />
-                            ) : (
-                              <div style={{ width: "100%", height: "100%", display: "grid", placeItems: "center", color: "var(--text-muted)" }}>
-                                {isVideo ? <Film size={28} /> : <ImageIcon size={28} />}
-                              </div>
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={isSelected ? `Deselect ${item.display_name}` : `Select ${item.display_name}`}
-                            onClick={e => { e.stopPropagation(); toggleSelect(item); }}
+                          {item.thumbnail_jpeg_base64 ? (
+                            <img
+                              alt={item.display_name}
+                              src={`data:image/jpeg;base64,${item.thumbnail_jpeg_base64}`}
+                              style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+                            />
+                          ) : (
+                            <div style={{ width: "100%", height: "100%", display: "grid", placeItems: "center", color: "var(--text-muted)" }}>
+                              {isVideo ? <Film size={24} /> : <ImageIcon size={24} />}
+                            </div>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={isSelected ? `Deselect ${item.display_name}` : `Select ${item.display_name}`}
+                          onClick={e => { e.stopPropagation(); toggleSelect(item); }}
+                          style={{
+                            position: "absolute",
+                            top: 6,
+                            left: 6,
+                            width: 22,
+                            height: 22,
+                            borderRadius: 999,
+                            border: `1.5px solid ${isSelected ? "var(--accent, #3B82F6)" : "rgba(255,255,255,0.75)"}`,
+                            background: isSelected ? "var(--accent, #3B82F6)" : "rgba(9,9,11,0.58)",
+                            color: "#fff",
+                            display: "grid",
+                            placeItems: "center",
+                            cursor: "pointer",
+                            padding: 0,
+                            boxShadow: "0 1px 4px rgba(0,0,0,0.45)",
+                          }}
+                        >
+                          {isSelected ? <Check size={12} strokeWidth={3} /> : null}
+                        </button>
+                        {isVideo && (
+                          <span
                             style={{
                               position: "absolute",
-                              top: 6,
-                              left: 6,
-                              width: 22,
-                              height: 22,
-                              borderRadius: 999,
-                              border: `1.5px solid ${isSelected ? "var(--accent)" : "rgba(255,255,255,0.7)"}`,
-                              background: isSelected ? "var(--accent)" : "rgba(16,19,24,0.55)",
-                              color: isSelected ? "var(--accent-fg)" : "#fff",
-                              display: "grid",
-                              placeItems: "center",
-                              cursor: "pointer",
-                              padding: 0,
+                              bottom: 6,
+                              right: 6,
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: 4,
+                              padding: "2px 6px",
+                              borderRadius: 4,
+                              fontSize: 10,
+                              fontWeight: 600,
+                              background: "rgba(9,9,11,0.78)",
+                              color: "#fff",
                             }}
                           >
-                            {isSelected ? <Check size={12} strokeWidth={3} /> : null}
-                          </button>
-                          {isVideo && (
-                            <span className="pill" style={{ position: "absolute", bottom: 6, right: 6, padding: "2px 6px", fontSize: 10, background: "rgba(16,19,24,0.75)", borderColor: "transparent", color: "#fff" }}>
-                              <Film size={10} /> Video
-                            </span>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
+                            <Film size={10} /> Video
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
-              ))}
-            </>
-          ) : null}
-        </div>
+              </div>
+            ))}
+          </>
+        ) : null}
       </div>
 
-      {/* Fullscreen Preview Modal */}
+      {/* Sleek Lightbox Preview */}
       {preview && selectedPeer && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label={preview.display_name} onClick={() => setPreview(undefined)}>
-          <div className="modal-card" style={{ width: "min(760px, 100%)" }} onClick={e => e.stopPropagation()}>
+        <div
+          className="modal-backdrop"
+          style={{ background: "rgba(9, 9, 11, 0.88)", backdropFilter: "blur(8px)" }}
+          role="dialog"
+          aria-modal="true"
+          aria-label={preview.display_name}
+          onClick={() => setPreview(undefined)}
+        >
+          <div
+            className="modal-card"
+            style={{
+              width: "min(860px, 100%)",
+              background: "var(--surface, #141417)",
+              borderColor: "var(--border, #26262b)",
+              padding: 18,
+            }}
+            onClick={e => e.stopPropagation()}
+          >
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
               <div style={{ minWidth: 0 }}>
                 <div style={{ fontWeight: 600, fontSize: 15, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                   {preview.display_name}
                 </div>
-                <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
+                <div style={{ fontSize: 12.5, color: "var(--text-secondary)", fontVariantNumeric: "tabular-nums" }}>
                   {preview.album} · {formatBytes(preview.size_bytes)}
                   {preview.added_at_ms > 0 ? ` · ${new Date(preview.added_at_ms).toLocaleString()}` : ""}
+                  {previewIndex >= 0 ? ` · ${previewIndex + 1} / ${items.length}` : ""}
                 </div>
               </div>
               <div style={{ display: "flex", gap: 8 }}>
-                <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void downloadItems([preview])}>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  style={{ background: "var(--accent, #3B82F6)", borderColor: "var(--accent, #3B82F6)", color: "#fff" }}
+                  disabled={busy}
+                  onClick={() => void downloadItems([preview])}
+                >
                   <Download size={14} /> Download original
                 </button>
                 <button type="button" className="btn-icon" aria-label="Close preview" onClick={() => setPreview(undefined)}>
@@ -367,17 +474,76 @@ export function GalleryPanel({ peers, browse, download }: Props) {
                 </button>
               </div>
             </div>
-            <div style={{ background: "var(--sidebar)", borderRadius: "var(--radius-sm)", display: "grid", placeItems: "center", overflow: "hidden", maxHeight: "62vh" }}>
+
+            <div
+              style={{
+                position: "relative",
+                background: "#09090B",
+                borderRadius: 8,
+                border: "1px solid var(--border-subtle, #202024)",
+                display: "grid",
+                placeItems: "center",
+                overflow: "hidden",
+                minHeight: 280,
+                maxHeight: "68vh",
+              }}
+            >
+              {previewIndex > 0 && (
+                <button
+                  type="button"
+                  aria-label="Previous item"
+                  onClick={() => setPreview(items[previewIndex - 1])}
+                  style={{
+                    position: "absolute",
+                    left: 10,
+                    width: 34,
+                    height: 34,
+                    borderRadius: 999,
+                    border: "1px solid rgba(255,255,255,0.18)",
+                    background: "rgba(9,9,11,0.7)",
+                    color: "#fff",
+                    display: "grid",
+                    placeItems: "center",
+                    cursor: "pointer",
+                  }}
+                >
+                  <ChevronLeft size={18} />
+                </button>
+              )}
+
               {preview.thumbnail_jpeg_base64 ? (
                 <img
                   alt={preview.display_name}
                   src={`data:image/jpeg;base64,${preview.thumbnail_jpeg_base64}`}
-                  style={{ maxWidth: "100%", maxHeight: "62vh", objectFit: "contain" }}
+                  style={{ maxWidth: "100%", maxHeight: "68vh", objectFit: "contain", display: "block" }}
                 />
               ) : (
-                <div style={{ padding: 48, color: "var(--text-muted)" }}>
+                <div style={{ padding: 48, color: "var(--text-muted)", fontSize: 13 }}>
                   Preview thumbnail unavailable. Download original to open full file.
                 </div>
+              )}
+
+              {previewIndex >= 0 && previewIndex < items.length - 1 && (
+                <button
+                  type="button"
+                  aria-label="Next item"
+                  onClick={() => setPreview(items[previewIndex + 1])}
+                  style={{
+                    position: "absolute",
+                    right: 10,
+                    width: 34,
+                    height: 34,
+                    borderRadius: 999,
+                    border: "1px solid rgba(255,255,255,0.18)",
+                    background: "rgba(9,9,11,0.7)",
+                    color: "#fff",
+                    display: "grid",
+                    placeItems: "center",
+                    cursor: "pointer",
+                  }}
+                >
+                  <ChevronRight size={18} />
+                </button>
               )}
             </div>
           </div>

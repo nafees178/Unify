@@ -1,43 +1,91 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Bell,
-  Blocks,
+  Camera,
   Clipboard,
-  Folder,
+  FolderSync,
   Headphones,
   Home,
   Image as ImageIcon,
-  Inbox,
   Monitor,
-  MousePointer,
+  MonitorPlay,
   Phone,
   Search,
+  Send,
   Settings,
   Smartphone,
+  Upload,
   Workflow,
 } from "lucide-react";
 import { useUnifyAgent, type AuditEvent } from "./hooks/useUnifyAgent";
-import { WINDOWS_ROUTES, type RouteId } from "./routes/routes";
+import {
+  WINDOWS_ROUTES,
+  resolveRoute,
+  type PrimaryRouteId,
+  type RouteId,
+  type SettingsTabId,
+} from "./routes/routes";
 import { UnifyLogoMark } from "./components/ui/DeviceIcon";
+import { StatusDot } from "./components/ui/Primitives";
 import { OverviewView } from "./components/views/OverviewView";
 import { DevicesView } from "./components/views/DevicesView";
-import { FilesView } from "./components/views/FilesView";
+import { SendFilesView } from "./components/views/SendFilesView";
+import { FolderSyncView } from "./components/views/FolderSyncView";
 import { GalleryPanel } from "./components/GalleryPanel";
+import { DisplayLayoutView } from "./components/views/DisplayLayoutView";
+import { ScreenMirrorView } from "./components/views/ScreenMirrorView";
+import { CameraStudioView } from "./components/views/CameraStudioView";
 import { ClipboardView, type ClipboardHistoryEntry } from "./components/views/ClipboardView";
 import { NotificationsView } from "./components/views/NotificationsView";
 import { CommunicationsPanel } from "./components/CommunicationsPanel";
 import { InboxView } from "./components/views/InboxView";
-import { DisplayLayoutView } from "./components/views/DisplayLayoutView";
 import { MediaPlayerView } from "./components/views/MediaPlayerView";
 import { ControlView } from "./components/views/ControlView";
 import { AutomationView, ExtensionsView } from "./components/views/AutomationExtensionsView";
-import { SettingsView, type SecurityStatus, type SystemComponentsStatus, type ThemeChoice } from "./components/views/SettingsView";
-import { RequestCenterDrawer } from "./components/views/RequestCenterDrawer";
+import {
+  SettingsView,
+  type SecurityStatus,
+  type SystemComponentsStatus,
+  type ThemeChoice,
+} from "./components/views/SettingsView";
+import { PairingRequestModal, RequestCenterDrawer } from "./components/views/RequestCenterDrawer";
+import { SegmentedControl } from "./components/ui/Primitives";
 
 interface NoteEntry {
   id: string;
   text: string;
   createdAt: string;
+}
+
+interface TauriInternals {
+  invoke?: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+  transformCallback?: (cb: (event: unknown) => void, once?: boolean) => number;
+}
+
+function getTauriInternals(): TauriInternals | null {
+  const win = window as unknown as { __TAURI_INTERNALS__?: TauriInternals };
+  return win.__TAURI_INTERNALS__ ?? null;
+}
+
+async function invokeTauri<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const invoke = getTauriInternals()?.invoke;
+  if (typeof invoke !== "function") {
+    throw new Error("Unify desktop runtime unavailable");
+  }
+  return invoke<T>(cmd, args);
+}
+
+function extractDroppedPaths(payload: unknown): string[] {
+  if (Array.isArray(payload)) {
+    return payload.filter((p): p is string => typeof p === "string" && p.length > 0);
+  }
+  if (payload && typeof payload === "object" && "paths" in payload) {
+    const raw = (payload as { paths?: unknown }).paths;
+    if (Array.isArray(raw)) {
+      return raw.filter((p): p is string => typeof p === "string" && p.length > 0);
+    }
+  }
+  return [];
 }
 
 const NOTES_STORAGE_KEY = "unify.local.inbox.v1";
@@ -46,35 +94,71 @@ const CLIP_AUTO_KEY = "unify.clipboard.autosync.v1";
 const CLIP_TARGET_KEY = "unify.clipboard.target.v1";
 const CLIP_HISTORY_KEY = "unify.clipboard.history.v1";
 
-const ROUTE_ICONS: Record<RouteId, typeof Home> = {
+const ROUTE_ICONS: Record<PrimaryRouteId, typeof Home> = {
   overview: Home,
-  devices: Smartphone,
-  files: Folder,
+  send: Send,
   gallery: ImageIcon,
+  displays: Monitor,
+  mirror: MonitorPlay,
+  camera: Camera,
+  sync: FolderSync,
   clipboard: Clipboard,
   notifications: Bell,
-  calls: Phone,
-  inbox: Inbox,
-  displays: Monitor,
-  media: Headphones,
-  control: MousePointer,
+  comms: Phone,
+  media_control: Headphones,
   automation: Workflow,
-  extensions: Blocks,
+  devices: Smartphone,
   settings: Settings,
 };
 
+const QUICK_JUMP_TARGETS: Array<{ keywords: string; route: RouteId; label: string }> = [
+  { keywords: "overview home dashboard", route: "overview", label: "Overview" },
+  { keywords: "send files drop transfer", route: "send", label: "Send Files" },
+  { keywords: "gallery photos videos albums", route: "gallery", label: "Gallery" },
+  { keywords: "displays extend monitor layout", route: "displays", label: "Displays" },
+  { keywords: "screen mirror phone", route: "mirror", label: "Screen Mirror" },
+  { keywords: "camera mic microphone webcam audio", route: "camera", label: "Camera & Mic" },
+  { keywords: "folder sync backup", route: "sync", label: "Folder Sync" },
+  { keywords: "devices pair qr radar", route: "devices", label: "Devices" },
+  { keywords: "clipboard copy paste", route: "clipboard", label: "Clipboard" },
+  { keywords: "notifications alerts", route: "notifications", label: "Notifications" },
+  { keywords: "calls contacts messages", route: "calls", label: "Calls & Contacts" },
+  { keywords: "inbox notes links handoff", route: "inbox", label: "Inbox & Links" },
+  { keywords: "media player volume", route: "media", label: "Media" },
+  { keywords: "control touchpad keyboard stylus", route: "control", label: "Remote Control" },
+  { keywords: "automation rules proximity lock", route: "automation", label: "Automation" },
+  { keywords: "extensions plugins", route: "extensions", label: "Extensions" },
+  { keywords: "settings drivers permissions appearance theme diagnostics", route: "settings", label: "Settings" },
+];
+
 export function App() {
   const agent = useUnifyAgent();
-  const [activeId, setActiveId] = useState<RouteId>("overview");
+  const [activeId, setActiveId] = useState<PrimaryRouteId>("overview");
+  const [settingsTab, setSettingsTab] = useState<SettingsTabId>("appearance");
+  const [commsSub, setCommsSub] = useState<"calls" | "inbox">("calls");
+  const [mediaSub, setMediaSub] = useState<"media" | "control">("media");
+  const [autoSub, setAutoSub] = useState<"automation" | "extensions">("automation");
   const [selectedPeerId, setSelectedPeerId] = useState<string | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
   const [showRequests, setShowRequests] = useState(false);
+  const [drawerError, setDrawerError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
   const [localIps, setLocalIps] = useState<string[]>([]);
   const [localBattery, setLocalBattery] = useState<{ percent: number; charging: boolean } | null>(null);
   const [systemComponents, setSystemComponents] = useState<SystemComponentsStatus | null>(null);
   const [securityStatus, setSecurityStatus] = useState<SecurityStatus | null>(null);
+  const [receiveFolder, setReceiveFolder] = useState("");
+  const [droppedPaths, setDroppedPaths] = useState<string[]>([]);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+
+  // Auto-popup Pairing & Permission Modal state
+  const [dismissedPairingIds, setDismissedPairingIds] = useState<Record<string, boolean>>({});
+  const [acceptedPairingIds, setAcceptedPairingIds] = useState<Record<string, boolean>>({});
+  const [allowRecommended, setAllowRecommended] = useState(true);
+  const [pairingModalError, setPairingModalError] = useState<string | null>(null);
+  const pendingGrantRef = useRef<Map<string, { remotePeerId: string; allowRecommended: boolean }>>(new Map());
+
   const [clipAutoSync, setClipAutoSync] = useState(() => {
     try {
       const saved = localStorage.getItem(CLIP_AUTO_KEY);
@@ -95,13 +179,26 @@ export function App() {
   const [clipAutoError, setClipAutoError] = useState("");
   const lastClipSeqRef = useRef<number | null>(null);
   const lastClipSentRef = useRef<string>("");
+  const trustedPeersRef = useRef(agent.runtimeState?.trusted_peers ?? []);
+  trustedPeersRef.current = agent.runtimeState?.trusted_peers ?? [];
+  const clipTargetRef = useRef(clipTarget);
+  clipTargetRef.current = clipTarget;
+  const clipboardFnsRef = useRef({
+    getClipboardSequence: agent.getClipboardSequence,
+    readClipboardText: agent.readClipboardText,
+    sendClipToPeer: agent.sendClipToPeer,
+  });
+  clipboardFnsRef.current = {
+    getClipboardSequence: agent.getClipboardSequence,
+    readClipboardText: agent.readClipboardText,
+    sendClipToPeer: agent.sendClipToPeer,
+  };
+
   const [theme, setTheme] = useState<ThemeChoice>(() => {
     try {
       const saved = localStorage.getItem(THEME_STORAGE_KEY);
       if (saved === "dark" || saved === "light" || saved === "system") return saved;
-    } catch {
-      // ignore
-    }
+    } catch { /* ignore */ }
     return "dark";
   });
 
@@ -109,9 +206,7 @@ export function App() {
     try {
       const saved = localStorage.getItem(NOTES_STORAGE_KEY);
       if (saved) return JSON.parse(saved) as NoteEntry[];
-    } catch {
-      // ignore
-    }
+    } catch { /* ignore */ }
     return [];
   });
 
@@ -136,19 +231,79 @@ export function App() {
     try { localStorage.setItem(CLIP_HISTORY_KEY, JSON.stringify(clipHistory)); } catch { /* ignore */ }
   }, [clipHistory]);
 
-  // App-level Win32 clipboard auto-sync: continues across all views and while minimized.
+  // Listen to native Tauri 2 drag-and-drop events ("unify://drag-enter|drop|leave")
+  useEffect(() => {
+    if (!agent.isTauri) return;
+    const internals = getTauriInternals();
+    if (typeof internals?.invoke !== "function" || typeof internals?.transformCallback !== "function") {
+      return;
+    }
+    let disposed = false;
+    const unlisteners: Array<() => void> = [];
+
+    const subscribe = async (eventName: string, handler: (payload: unknown) => void) => {
+      try {
+        const cbId = internals.transformCallback!((evt: unknown) => {
+          const payload = evt && typeof evt === "object" && "payload" in evt
+            ? (evt as { payload: unknown }).payload
+            : evt;
+          handler(payload);
+        }, false);
+        const unlistenId = await internals.invoke!<number>("plugin:event|listen", {
+          event: eventName,
+          target: { kind: "Any" },
+          handler: cbId,
+        });
+        if (disposed) {
+          void internals.invoke!("plugin:event|unlisten", { event: eventName, eventId: unlistenId }).catch(() => {});
+          return;
+        }
+        unlisteners.push(() => {
+          void internals.invoke!("plugin:event|unlisten", { event: eventName, eventId: unlistenId }).catch(() => {});
+        });
+      } catch {
+        // Event plugin not enabled or unsupported — fail silently.
+      }
+    };
+
+    void subscribe("unify://drag-enter", () => setIsDraggingFiles(true));
+    void subscribe("unify://drag-leave", () => setIsDraggingFiles(false));
+    void subscribe("unify://drag-drop", payload => {
+      setIsDraggingFiles(false);
+      const paths = extractDroppedPaths(payload);
+      if (paths.length > 0) {
+        setDroppedPaths(prev => Array.from(new Set([...prev, ...paths])));
+        setActiveId("send");
+      }
+    });
+
+    return () => {
+      disposed = true;
+      for (const fn of unlisteners) fn();
+    };
+  }, [agent.isTauri]);
+
+  // App-level Win32 clipboard auto-sync
   useEffect(() => {
     const paused = agent.runtimeState?.clipboard_paused ?? false;
-    const peers = agent.runtimeState?.trusted_peers ?? [];
-    const peer = peers.find(p => p.peer_id === clipTarget) ?? peers.find(p => p.online);
-    if (!agent.isTauri || !clipAutoSync || paused || !peer?.online) {
+    if (!agent.isTauri || !clipAutoSync || paused) {
       lastClipSeqRef.current = null;
       return;
     }
     let cancelled = false;
+    let inFlight = false;
     const poll = async () => {
+      if (cancelled || inFlight || document.hidden) return;
+      const peers = trustedPeersRef.current;
+      const targetId = clipTargetRef.current;
+      const peer = peers.find(p => p.peer_id === targetId) ?? peers.find(p => p.online);
+      if (!peer?.online) {
+        lastClipSeqRef.current = null;
+        return;
+      }
+      inFlight = true;
       try {
-        const seq = await agent.getClipboardSequence();
+        const seq = await clipboardFnsRef.current.getClipboardSequence();
         if (cancelled || seq === null) return;
         if (lastClipSeqRef.current === null) {
           lastClipSeqRef.current = seq;
@@ -156,31 +311,42 @@ export function App() {
         }
         if (seq === lastClipSeqRef.current) return;
         lastClipSeqRef.current = seq;
-        const text = (await agent.readClipboardText())?.trim();
+        const text = (await clipboardFnsRef.current.readClipboardText())?.trim();
         if (!text || text === lastClipSentRef.current) return;
         if (/^\d{6,8}$/.test(text)) {
           setClipAutoError("Auto-sync skipped a numeric verification code for privacy.");
           return;
         }
         lastClipSentRef.current = text;
-        await agent.sendClipToPeer(peer.peer_id, text);
+        await clipboardFnsRef.current.sendClipToPeer(peer.peer_id, text);
         setClipAutoError("");
         setClipAutoStatus(`Auto-synced clipboard to ${peer.name}.`);
         setClipHistory(h => [{ text, target: `${peer.name} (auto)`, at: new Date().toLocaleTimeString() }, ...h].slice(0, 40));
       } catch (e) {
         if (!cancelled) setClipAutoError(e instanceof Error ? e.message : String(e));
+      } finally {
+        inFlight = false;
       }
     };
+    const onVisibility = () => {
+      if (!document.hidden) void poll();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     void poll();
     const timer = window.setInterval(() => void poll(), 900);
-    return () => { cancelled = true; window.clearInterval(timer); };
-  }, [agent.isTauri, agent.runtimeState?.clipboard_paused, agent.runtimeState?.trusted_peers, clipAutoSync, clipTarget]);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.clearInterval(timer);
+    };
+  }, [agent.isTauri, agent.runtimeState?.clipboard_paused, clipAutoSync]);
 
-  // One-shot cached system components fetch (never polled on a tight timer!)
+  // One-shot cached system components, security status, and receive folder fetch
   useEffect(() => {
     if (!agent.isTauri) return;
     agent.checkSystemComponents().then(setSystemComponents).catch(() => {});
     agent.getSecurityStatus().then(setSecurityStatus).catch(() => {});
+    invokeTauri<string>("get_receive_folder").then(setReceiveFolder).catch(() => {});
     const t = window.setTimeout(() => {
       agent.checkSystemComponents().then(setSystemComponents).catch(() => {});
     }, 3500);
@@ -225,19 +391,128 @@ export function App() {
 
   const runtime = agent.runtimeState;
   const trusted = runtime?.trusted_peers ?? [];
+  const onlineCount = trusted.filter(p => p.online).length;
+  const pendingPairings = runtime?.pending_pairings ?? [];
+
+  const grantRecommendedForPeer = useCallback(async (peerIdHex: string) => {
+    await invokeTauri("grant_recommended_permissions", { peerIdHex });
+    await agent.refreshRuntime();
+  }, [agent]);
+
+  // Auto-apply recommended permissions as soon as a tracked pairing finishes and becomes trusted
+  useEffect(() => {
+    const activePairingIds = new Set(pendingPairings.map(p => p.request_id));
+    setDismissedPairingIds(prev => {
+      let changed = false;
+      const next: Record<string, boolean> = {};
+      for (const [id, v] of Object.entries(prev)) {
+        if (activePairingIds.has(id)) next[id] = v;
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+    setAcceptedPairingIds(prev => {
+      let changed = false;
+      const next: Record<string, boolean> = {};
+      for (const [id, v] of Object.entries(prev)) {
+        if (activePairingIds.has(id)) next[id] = v;
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+
+    if (pendingGrantRef.current.size === 0) return;
+    for (const [reqId, intent] of Array.from(pendingGrantRef.current.entries())) {
+      const stillPending = activePairingIds.has(reqId);
+      const trustedMatch = trusted.find(p => p.peer_id === intent.remotePeerId);
+      if (!stillPending && trustedMatch) {
+        pendingGrantRef.current.delete(reqId);
+        if (intent.allowRecommended) {
+          void grantRecommendedForPeer(trustedMatch.peer_id).catch(() => {});
+        }
+      } else if (!stillPending && !trustedMatch) {
+        // Pairing rejected or expired before becoming trusted.
+        pendingGrantRef.current.delete(reqId);
+      }
+    }
+  }, [pendingPairings, trusted, grantRecommendedForPeer]);
+
+  const activeAutoPairing =
+    pendingPairings.find(p => !dismissedPairingIds[p.request_id]) ?? null;
+
+  const handleAcceptPairing = async (reqId: string, grantRec = allowRecommended) => {
+    setPairingModalError(null);
+    setDrawerError(null);
+    const req = pendingPairings.find(p => p.request_id === reqId);
+    if (req) {
+      pendingGrantRef.current.set(reqId, {
+        remotePeerId: req.remote_peer_id,
+        allowRecommended: grantRec,
+      });
+    }
+    setAcceptedPairingIds(prev => ({ ...prev, [reqId]: true }));
+    try {
+      await agent.acceptPairing(reqId);
+      if (grantRec && req) {
+        // Attempt immediately in case pairing completed synchronously
+        await grantRecommendedForPeer(req.remote_peer_id).catch(() => {});
+      }
+    } catch (err) {
+      pendingGrantRef.current.delete(reqId);
+      setAcceptedPairingIds(prev => {
+        const next = { ...prev };
+        delete next[reqId];
+        return next;
+      });
+      const msg = err instanceof Error ? err.message : String(err);
+      setPairingModalError(msg);
+      setDrawerError(msg);
+    }
+  };
+
+  const handleRejectPairing = async (reqId: string) => {
+    setPairingModalError(null);
+    setDrawerError(null);
+    pendingGrantRef.current.delete(reqId);
+    try {
+      await agent.rejectPairing(reqId);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setPairingModalError(msg);
+      setDrawerError(msg);
+    }
+  };
+
   const pendingCount =
-    (runtime?.pending_pairings.length ?? 0) +
+    pendingPairings.length +
     (runtime?.pending_handoffs.length ?? 0) +
     ((runtime?.media_sessions ?? []).filter(s => s.direction === "source" && s.state === "pending").length);
 
   const current = WINDOWS_ROUTES.find(r => r.id === activeId) ?? WINDOWS_ROUTES[0];
-  const workspaceRoutes = WINDOWS_ROUTES.filter(r => r.section === "workspace");
+  const primaryRoutes = WINDOWS_ROUTES.filter(r => r.section === "primary");
   const continuityRoutes = WINDOWS_ROUTES.filter(r => r.section === "continuity");
-  const footerRoutes = WINDOWS_ROUTES.filter(r => r.section === "footer");
 
-  const handleNavigate = (route: RouteId) => {
-    setActiveId(route);
-    if (route !== "devices") setSelectedPeerId(null);
+  const handleNavigate = (route: RouteId, focusHint?: string) => {
+    const resolved = resolveRoute(route, focusHint);
+    setActiveId(resolved.route);
+    if (resolved.route !== "devices") {
+      setSelectedPeerId(null);
+    }
+    if (resolved.settingsTab) {
+      setSettingsTab(resolved.settingsTab);
+    }
+    if (resolved.route === "comms") {
+      if (resolved.focus === "inbox") setCommsSub("inbox");
+      if (resolved.focus === "calls") setCommsSub("calls");
+    }
+    if (resolved.route === "media_control") {
+      if (resolved.focus === "control") setMediaSub("control");
+      if (resolved.focus === "media" || resolved.focus === "player") setMediaSub("media");
+    }
+    if (resolved.route === "automation") {
+      if (resolved.focus === "extensions") setAutoSub("extensions");
+      if (resolved.focus === "automation") setAutoSub("automation");
+    }
   };
 
   const handleSelectDevice = (peerId: string) => {
@@ -261,6 +536,45 @@ export function App() {
     if (agent.isTauri) await agent.deleteNote(id).catch(() => {});
   };
 
+  const handleSendPaths = async (peerId: string, paths: string[]): Promise<{ sent: number; errors: string[] }> => {
+    try {
+      const res = await invokeTauri<{ sent?: number; errors?: string[] } | string>("send_files_to_peer", {
+        peerIdHex: peerId,
+        paths,
+      });
+      await agent.refreshRuntime();
+      if (typeof res === "string") return { sent: paths.length, errors: [] };
+      return {
+        sent: Number(res?.sent ?? paths.length),
+        errors: Array.isArray(res?.errors) ? res.errors : [],
+      };
+    } catch (err) {
+      return {
+        sent: 0,
+        errors: [err instanceof Error ? err.message : String(err)],
+      };
+    }
+  };
+
+  const handleChooseReceiveFolder = async () => {
+    try {
+      const next = await invokeTauri<string | null>("choose_receive_folder");
+      if (next) setReceiveFolder(next);
+    } catch { /* ignore */ }
+  };
+
+  const handleCancelTransfer = async (transferId: string) => {
+    await invokeTauri("cancel_file_transfer", { transferId });
+    await agent.refreshRuntime();
+  };
+
+  const handleRegisterVirtualCamera = async (): Promise<string> => {
+    const res = await invokeTauri<string | null>("register_virtual_camera");
+    return typeof res === "string" && res.trim()
+      ? res
+      : "Unify Virtual Camera registered.";
+  };
+
   const statusMode = runtime?.mode ?? "available";
   const statusLabel =
     statusMode === "available"
@@ -269,67 +583,117 @@ export function App() {
         ? "Ecosystem paused"
         : "Ecosystem offline";
 
-  const renderNavBtn = (route: typeof WINDOWS_ROUTES[number]) => {
-    const Icon = ROUTE_ICONS[route.id];
-    const badge = route.id === "notifications" ? (runtime?.forwarded_notifications.length ?? 0) : 0;
-    return (
-      <button
-        key={route.id}
-        type="button"
-        className={`nav-item ${activeId === route.id ? "active" : ""}`}
-        aria-current={activeId === route.id ? "page" : undefined}
-        onClick={() => handleNavigate(route.id)}
-      >
-        <Icon size={16} strokeWidth={1.85} />
-        <span>{route.label}</span>
-        {badge > 0 ? <span className="nav-badge">{badge}</span> : null}
-      </button>
-    );
-  };
-
   const showGenericHeader = activeId !== "overview" && activeId !== "devices";
 
   return (
     <div className="app-frame">
       <div className="app-body">
-        {/* Sidebar matching mockup */}
+        {/* Clean 7-Destination Sidebar */}
         <nav className="sidebar" aria-label="Primary navigation">
           <div className="sidebar-brand">
-            <span className="brand-mark"><UnifyLogoMark size={24} /></span>
+            <span className="brand-mark"><UnifyLogoMark size={22} /></span>
             <span className="brand-wordmark">unify.</span>
           </div>
 
           <div className="sidebar-scroll">
             <div className="nav-section">
-              <div className="nav-section-label">Workspace</div>
-              {workspaceRoutes.map(renderNavBtn)}
+              <div className="nav-section-label">Core</div>
+              {primaryRoutes.map(route => {
+                const Icon = ROUTE_ICONS[route.id];
+                return (
+                  <button
+                    key={route.id}
+                    type="button"
+                    className={`nav-item ${activeId === route.id ? "active" : ""}`}
+                    aria-current={activeId === route.id ? "page" : undefined}
+                    onClick={() => handleNavigate(route.id)}
+                  >
+                    <Icon size={16} strokeWidth={1.85} />
+                    <span>{route.label}</span>
+                  </button>
+                );
+              })}
             </div>
+
             <div className="nav-section">
               <div className="nav-section-label">Continuity</div>
-              {continuityRoutes.map(renderNavBtn)}
+              {continuityRoutes.map(route => {
+                const Icon = ROUTE_ICONS[route.id];
+                const badgeCount =
+                  route.id === "notifications"
+                    ? (() => {
+                        let dismissed: Record<string, boolean> = {};
+                        try {
+                          const raw = localStorage.getItem("unify.notifications.dismissed_ids.v1");
+                          if (raw) dismissed = JSON.parse(raw);
+                        } catch { /* ignore */ }
+                        return (runtime?.forwarded_notifications ?? []).filter(n => !dismissed[n.notification_id]).length;
+                      })()
+                    : route.id === "comms"
+                      ? (runtime?.pending_handoffs.length ?? 0)
+                      : 0;
+                return (
+                  <button
+                    key={route.id}
+                    type="button"
+                    className={`nav-item ${activeId === route.id ? "active" : ""}`}
+                    aria-current={activeId === route.id ? "page" : undefined}
+                    onClick={() => handleNavigate(route.id)}
+                  >
+                    <Icon size={16} strokeWidth={1.85} />
+                    <span>{route.label}</span>
+                    {badgeCount > 0 ? <span className="nav-badge">{badgeCount}</span> : null}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
           <div className="sidebar-footer">
-            {footerRoutes.map(renderNavBtn)}
+            <button
+              type="button"
+              className={`sidebar-peer-pill ${activeId === "devices" ? "active" : ""}`}
+              onClick={() => handleNavigate("devices")}
+              aria-current={activeId === "devices" ? "page" : undefined}
+            >
+              <StatusDot tone={onlineCount > 0 ? "online" : "offline"} />
+              <span style={{ flex: 1, textAlign: "left" }}>Devices</span>
+              <span style={{ fontSize: 11, color: "var(--text-muted)", fontVariantNumeric: "tabular-nums" }}>
+                {onlineCount}/{trusted.length}
+              </span>
+            </button>
+            <button
+              type="button"
+              className={`nav-item ${activeId === "settings" ? "active" : ""}`}
+              aria-current={activeId === "settings" ? "page" : undefined}
+              onClick={() => handleNavigate("settings")}
+            >
+              <Settings size={16} strokeWidth={1.85} />
+              <span>Settings</span>
+            </button>
           </div>
         </nav>
 
-        {/* Main column */}
+        {/* Main Workspace Column */}
         <div className="workspace-column">
           <header className="topbar">
             <div className="topbar-search">
               <Search size={14} />
               <input
                 aria-label="Jump to view"
-                placeholder="Search devices or features…"
+                placeholder="Jump to feature or setting…"
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
                 onKeyDown={e => {
                   if (e.key === "Enter" && searchQuery.trim()) {
                     const q = searchQuery.trim().toLowerCase();
-                    const match = WINDOWS_ROUTES.find(r => r.label.toLowerCase().includes(q));
-                    if (match) { handleNavigate(match.id); setSearchQuery(""); }
+                    const match = QUICK_JUMP_TARGETS.find(
+                      t => t.label.toLowerCase().includes(q) || t.keywords.includes(q),
+                    );
+                    if (match) {
+                      handleNavigate(match.route);
+                      setSearchQuery("");
+                    }
                   }
                 }}
               />
@@ -366,10 +730,10 @@ export function App() {
         </div>
       </div>
 
-      {/* Bottom status bar matching mockup */}
+      {/* Bottom Status Bar */}
       <footer className="statusbar">
         <div className="statusbar-group">
-          <span className={`status-dot ${statusMode === "available" ? "online" : statusMode === "paused" ? "paused" : "offline"}`} />
+          <StatusDot tone={statusMode === "available" ? "online" : statusMode === "paused" ? "warn" : "offline"} />
           <span>{statusLabel}</span>
         </div>
         <div className="statusbar-group" style={{ color: "var(--text-muted)" }}>
@@ -377,22 +741,99 @@ export function App() {
         </div>
       </footer>
 
+      {/* Global Native Drag & Drop Overlay */}
+      {isDraggingFiles && (
+        <div className="global-drop-overlay" aria-live="polite">
+          <Upload size={34} style={{ color: "var(--accent)" }} />
+          <span>Drop files to send</span>
+          <span style={{ fontSize: 13, fontWeight: 400, color: "var(--text-secondary)" }}>
+            Opens Send Files with your items queued
+          </span>
+        </div>
+      )}
+
+      {/* Auto-Popup Centered Pairing & Permission Modal */}
+      <PairingRequestModal
+        pairing={activeAutoPairing}
+        accepted={activeAutoPairing ? Boolean(acceptedPairingIds[activeAutoPairing.request_id]) : false}
+        allowRecommended={allowRecommended}
+        error={pairingModalError}
+        onAllowRecommendedChange={setAllowRecommended}
+        onAccept={(id, grantRec) => void handleAcceptPairing(id, grantRec)}
+        onReject={id => void handleRejectPairing(id)}
+        onDismiss={id => {
+          setPairingModalError(null);
+          setDismissedPairingIds(prev => ({ ...prev, [id]: true }));
+        }}
+      />
+
       <RequestCenterDrawer
         open={showRequests}
         runtime={runtime}
-        onClose={() => setShowRequests(false)}
-        onAcceptPairing={id => void agent.acceptPairing(id)}
-        onRejectPairing={id => void agent.rejectPairing(id)}
-        onResolveHandoff={(id, open) => void agent.resolveHandoff(id, open)}
-        onApproveAudio={id => void agent.approveWindowsAudio(id)}
+        error={drawerError}
+        onClearError={() => setDrawerError(null)}
+        onClose={() => { setShowRequests(false); setDrawerError(null); }}
+        onAcceptPairing={(id, grantRec) => void handleAcceptPairing(id, grantRec ?? true)}
+        onRejectPairing={id => void handleRejectPairing(id)}
+        onResolveHandoff={(id, open) => {
+          setDrawerError(null);
+          void agent.resolveHandoff(id, open).catch(err => setDrawerError(err instanceof Error ? err.message : String(err)));
+        }}
+        onApproveAudio={id => {
+          setDrawerError(null);
+          void agent.approveWindowsAudio(id).catch(err => setDrawerError(err instanceof Error ? err.message : String(err)));
+        }}
         onApproveDisplay={id => {
           const sess = runtime?.media_sessions?.find(s => s.session_id === id);
-          if (sess) void agent.approveWindowsDisplay(id, sess.width || 1920, sess.height || 1080, sess.fps || 60, sess.bitrate_kbps || 6000);
+          if (!sess) return;
+          setDrawerError(null);
+          void agent
+            .approveWindowsDisplay(id, sess.width || 1920, sess.height || 1080, sess.fps || 60, sess.bitrate_kbps || 6000)
+            .catch(err => setDrawerError(err instanceof Error ? err.message : String(err)));
         }}
-        onStopMedia={id => void agent.stopMediaSession(id)}
+        onStopMedia={id => {
+          setDrawerError(null);
+          void agent.stopMediaSession(id).catch(err => setDrawerError(err instanceof Error ? err.message : String(err)));
+        }}
       />
     </div>
   );
+
+  function renderDevicesView(embedded = false) {
+    return (
+      <DevicesView
+        runtime={runtime}
+        selectedPeerId={selectedPeerId}
+        onSelectPeer={setSelectedPeerId}
+        onNavigate={handleNavigate}
+        getQrBootstrap={agent.getQrBootstrap}
+        getConnectionDetails={agent.getConnectionDetails}
+        restartListener={agent.restartListener}
+        diagnoseEndpoint={agent.diagnoseEndpoint}
+        onRequestPairing={async (host, port) => {
+          await agent.requestPairing(host, port);
+        }}
+        onAcceptPairing={async reqId => {
+          await handleAcceptPairing(reqId, true);
+        }}
+        onRejectPairing={async reqId => {
+          await handleRejectPairing(reqId);
+        }}
+        onSetPermission={agent.setNativePermission}
+        onGrantRecommended={grantRecommendedForPeer}
+        onRefreshRuntime={agent.refreshRuntime}
+        onRing={async (peerId, start) => { await agent.sendRingToPeer(peerId, start); }}
+        onPublishHealth={async peerId => { await agent.publishHealth(peerId); }}
+        onSendNote={async (peerId, body) => { await agent.sendNoteToPeer(peerId, body); }}
+        onRequestMirror={async peerId => { await agent.requestScreenMirror(peerId, 1280, 720, 20, 2000); }}
+        onRequestMic={async peerId => { await agent.requestWirelessMicrophone(peerId); }}
+        onRevoke={async peerId => { await agent.revokePeer(peerId); }}
+        showAddModal={showAddModal}
+        onSetShowAddModal={setShowAddModal}
+        embedded={embedded}
+      />
+    );
+  }
 
   function renderContent() {
     switch (activeId) {
@@ -407,45 +848,19 @@ export function App() {
             onStopSession={id => void agent.stopMediaSession(id)}
           />
         );
-      case "devices":
+      case "send":
         return (
-          <DevicesView
-            runtime={runtime}
-            selectedPeerId={selectedPeerId}
-            onSelectPeer={setSelectedPeerId}
-            onNavigate={handleNavigate}
-            getQrBootstrap={agent.getQrBootstrap}
-            getConnectionDetails={agent.getConnectionDetails}
-            restartListener={agent.restartListener}
-            diagnoseEndpoint={agent.diagnoseEndpoint}
-            onRequestPairing={async (host, port) => {
-              const res = await agent.requestPairing(host, port);
-              if (res) setShowRequests(true);
-            }}
-            onSetPermission={agent.setNativePermission}
-            onRing={async (peerId, start) => { await agent.sendRingToPeer(peerId, start); }}
-            onPublishHealth={async peerId => { await agent.publishHealth(peerId); }}
-            onSendNote={async (peerId, body) => { await agent.sendNoteToPeer(peerId, body); }}
-            onRequestMirror={async peerId => { await agent.requestScreenMirror(peerId, 1280, 720, 20, 2000); }}
-            onRequestMic={async peerId => { await agent.requestWirelessMicrophone(peerId); }}
-            onRevoke={async peerId => { await agent.revokePeer(peerId); }}
-            showAddModal={showAddModal}
-            onSetShowAddModal={setShowAddModal}
-          />
-        );
-      case "files":
-        return (
-          <FilesView
-            runtime={runtime}
+          <SendFilesView
+            peers={trusted}
+            transfers={runtime?.transfers ?? []}
+            receiveFolder={receiveFolder}
+            droppedPaths={droppedPaths}
+            onClearDroppedPaths={() => setDroppedPaths([])}
+            onSendPaths={handleSendPaths}
             onPickAndSend={agent.pickAndSendFiles}
-            onOpenReceivedFile={agent.openReceivedFile}
-            onOpenReceivedFolder={agent.openReceivedFolder}
-            chooseSyncFolder={agent.chooseSyncFolder}
-            configureDestination={agent.choosePeerSyncDestination}
-            clearDestination={agent.clearPeerSyncDestination}
-            syncToPeer={agent.syncFolderToPeer}
-            runLocalBackup={agent.runOneWaySync}
-            onOpenDevicePermissions={handleSelectDevice}
+            onCancelTransfer={handleCancelTransfer}
+            onOpenFolder={async () => { await agent.openReceivedFolder(); }}
+            onChooseReceiveFolder={handleChooseReceiveFolder}
           />
         );
       case "gallery":
@@ -454,6 +869,59 @@ export function App() {
             peers={trusted}
             browse={agent.browseGallery}
             download={agent.downloadGalleryItem}
+          />
+        );
+      case "displays":
+        return (
+          <DisplayLayoutView
+            peers={trusted}
+            sessions={runtime?.media_sessions ?? []}
+            focusSection="extend"
+            getDisplayStatus={agent.getVirtualDisplayStatus}
+            startExtendedDisplay={agent.startExtendedDisplay}
+            stopExtendedDisplay={agent.stopExtendedDisplay}
+            requestMirror={agent.requestScreenMirror}
+            requestCamera={agent.requestContinuityCamera}
+            takePackets={agent.takeScreenPackets}
+            stopSession={agent.stopMediaSession}
+            sendInput={agent.sendInputToPeer}
+          />
+        );
+      case "mirror":
+        return (
+          <ScreenMirrorView
+            peers={trusted}
+            sessions={runtime?.media_sessions ?? []}
+            request={agent.requestScreenMirror}
+            packets={agent.takeScreenPackets}
+            stop={agent.stopMediaSession}
+            sendInput={agent.sendInputToPeer}
+          />
+        );
+      case "camera":
+        return (
+          <CameraStudioView
+            peers={trusted}
+            sessions={runtime?.media_sessions ?? []}
+            requestCamera={agent.requestContinuityCamera}
+            requestMic={agent.requestWirelessMicrophone}
+            packets={agent.takeScreenPackets}
+            stop={agent.stopMediaSession}
+          />
+        );
+      case "sync":
+        return (
+          <FolderSyncView
+            peers={trusted}
+            onChooseSyncFolder={async () => (await agent.chooseSyncFolder(false)) ?? ""}
+            onChoosePeerSyncDest={async peerId => {
+              await agent.choosePeerSyncDestination(peerId);
+              await agent.refreshRuntime();
+              return "";
+            }}
+            onClearPeerSyncDest={agent.clearPeerSyncDestination}
+            onSyncFolderToPeer={agent.syncFolderToPeer}
+            onRunOneWaySync={agent.runOneWaySync}
           />
         );
       case "clipboard":
@@ -477,88 +945,116 @@ export function App() {
         );
       case "notifications":
         return <NotificationsView runtime={runtime} />;
-      case "calls":
+      case "comms":
         return (
-          <CommunicationsPanel
-            peers={trusted}
-            browse={agent.browseContacts}
-            offer={agent.offerCommunication}
-          />
+          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            <div>
+              <SegmentedControl
+                ariaLabel="Calls and Inbox"
+                value={commsSub}
+                onChange={setCommsSub}
+                options={[
+                  { value: "calls", label: "Calls & Contacts" },
+                  { value: "inbox", label: "Inbox & Links", badge: runtime?.pending_handoffs.length ?? 0 },
+                ]}
+              />
+            </div>
+            {commsSub === "calls" ? (
+              <CommunicationsPanel
+                peers={trusted}
+                browse={agent.browseContacts}
+                offer={agent.offerCommunication}
+              />
+            ) : (
+              <InboxView
+                runtime={runtime}
+                notes={notes}
+                onAddNote={handleAddNote}
+                onDeleteNote={handleDeleteNote}
+                onSendNoteToPeer={agent.sendNoteToPeer}
+                onSendHandoff={agent.sendHandoffToPeer}
+                onResolveHandoff={agent.resolveHandoff}
+              />
+            )}
+          </div>
         );
-      case "inbox":
+      case "media_control":
         return (
-          <InboxView
-            runtime={runtime}
-            notes={notes}
-            onAddNote={handleAddNote}
-            onDeleteNote={handleDeleteNote}
-            onSendNoteToPeer={agent.sendNoteToPeer}
-            onSendHandoff={agent.sendHandoffToPeer}
-            onResolveHandoff={agent.resolveHandoff}
-          />
-        );
-      case "displays":
-        return (
-          <DisplayLayoutView
-            peers={trusted}
-            sessions={runtime?.media_sessions ?? []}
-            getDisplayStatus={agent.getVirtualDisplayStatus}
-            startExtendedDisplay={agent.startExtendedDisplay}
-            stopExtendedDisplay={agent.stopExtendedDisplay}
-            requestMirror={agent.requestScreenMirror}
-            requestCamera={agent.requestContinuityCamera}
-            takePackets={agent.takeScreenPackets}
-            stopSession={agent.stopMediaSession}
-            sendInput={agent.sendInputToPeer}
-          />
-        );
-      case "media":
-        return (
-          <MediaPlayerView
-            peers={trusted}
-            sessions={runtime?.media_sessions ?? []}
-            onLocalCommand={agent.sendMediaKey}
-            onRemoteCommand={agent.sendMediaToPeer}
-            requestMic={agent.requestWirelessMicrophone}
-            approveAudio={agent.approveWindowsAudio}
-            takePackets={agent.takeScreenPackets}
-            stopSession={agent.stopMediaSession}
-          />
-        );
-      case "control":
-        return (
-          <ControlView
-            peers={trusted}
-            getLeaseStatus={agent.getInputLeaseStatus}
-            grantLease={agent.grantInputLease}
-            revokeLease={agent.revokeInputLease}
-            setPressureCurve={agent.setStylusPressureCurve}
-            sendInput={agent.sendInputToPeer}
-            onOpenDevicePermissions={handleSelectDevice}
-          />
+          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            <div>
+              <SegmentedControl
+                ariaLabel="Media and Remote Control"
+                value={mediaSub}
+                onChange={setMediaSub}
+                options={[
+                  { value: "media", label: "Media & Audio" },
+                  { value: "control", label: "Remote Control" },
+                ]}
+              />
+            </div>
+            {mediaSub === "media" ? (
+              <MediaPlayerView
+                peers={trusted}
+                sessions={runtime?.media_sessions ?? []}
+                onLocalCommand={agent.sendMediaKey}
+                onRemoteCommand={agent.sendMediaToPeer}
+                requestMic={agent.requestWirelessMicrophone}
+                approveAudio={agent.approveWindowsAudio}
+                takePackets={agent.takeScreenPackets}
+                stopSession={agent.stopMediaSession}
+              />
+            ) : (
+              <ControlView
+                peers={trusted}
+                getLeaseStatus={agent.getInputLeaseStatus}
+                grantLease={agent.grantInputLease}
+                revokeLease={agent.revokeInputLease}
+                setPressureCurve={agent.setStylusPressureCurve}
+                sendInput={agent.sendInputToPeer}
+                onOpenDevicePermissions={handleSelectDevice}
+              />
+            )}
+          </div>
         );
       case "automation":
         return (
-          <AutomationView
-            peers={trusted}
-            getAutomationState={agent.getAutomationState}
-            toggleRule={agent.toggleAutomationRule}
-            dryRunRule={agent.dryRunAutomationRule}
-            configureProximity={agent.configureProximityLock}
-          />
+          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            <div>
+              <SegmentedControl
+                ariaLabel="Automation and Extensions"
+                value={autoSub}
+                onChange={setAutoSub}
+                options={[
+                  { value: "automation", label: "Automation" },
+                  { value: "extensions", label: "Extensions" },
+                ]}
+              />
+            </div>
+            {autoSub === "automation" ? (
+              <AutomationView
+                peers={trusted}
+                getAutomationState={agent.getAutomationState}
+                toggleRule={agent.toggleAutomationRule}
+                dryRunRule={agent.dryRunAutomationRule}
+                configureProximity={agent.configureProximityLock}
+              />
+            ) : (
+              <ExtensionsView
+                listPlugins={agent.listPlugins}
+                setPluginEnabled={agent.setPluginEnabled}
+              />
+            )}
+          </div>
         );
-      case "extensions":
-        return (
-          <ExtensionsView
-            listPlugins={agent.listPlugins}
-            setPluginEnabled={agent.setPluginEnabled}
-          />
-        );
+      case "devices":
+        return renderDevicesView(false);
       case "settings":
         return (
           <SettingsView
             theme={theme}
             onThemeChange={setTheme}
+            activeTab={settingsTab}
+            onTabChange={setSettingsTab}
             runtime={runtime}
             status={agent.status}
             securityStatus={securityStatus}
@@ -571,6 +1067,7 @@ export function App() {
             }}
             onInstallComponent={agent.installSystemComponent}
             onUninstallComponent={agent.uninstallSystemComponent}
+            onRegisterVirtualCamera={handleRegisterVirtualCamera}
             onSetAvailability={mode => void agent.setAvailability(mode)}
             onSetClipboardPaused={paused => void agent.setClipboardPaused(paused)}
           />

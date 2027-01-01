@@ -1,13 +1,16 @@
 package org.unify.app.ui.redesign
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -21,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
 /** Concept 06 / SETTINGS — clean grouped preferences matching the Windows design system. */
@@ -36,6 +40,7 @@ fun RedesignedSettingsScreen(
     onToggleAvailability: (Boolean) -> Unit,
     onOpenSection: (String) -> Unit,
 ) {
+    val context = LocalContext.current
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -49,11 +54,25 @@ fun RedesignedSettingsScreen(
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text("Settings", style = MaterialTheme.typography.headlineLarge)
-            Text("Make Unify yours.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                "Settings",
+                style = MaterialTheme.typography.headlineLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Text(
+                "Make Unify yours.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Spacer(Modifier.height(6.dp))
 
-            UnifySurfaceCard {
+            UnifySurfaceCard(
+                modifier = Modifier.clickable {
+                    val cm = context.getSystemService(ClipboardManager::class.java)
+                    cm?.setPrimaryClip(ClipData.newPlainText("Unify device name", deviceName))
+                    Toast.makeText(context, "Copied \"$deviceName\"", Toast.LENGTH_SHORT).show()
+                },
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         Modifier
@@ -66,22 +85,26 @@ fun RedesignedSettingsScreen(
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(deviceName, style = MaterialTheme.typography.titleMedium)
-                        Text("This device · Android", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(deviceName, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                        Text(
+                            "This device · Android · Tap to copy name",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
-                    UnifyGlyph(UnifyIcon.ChevronRight, MaterialTheme.colorScheme.onSurfaceVariant, 18.dp)
+                    UnifyGlyph(UnifyIcon.Clipboard, MaterialTheme.colorScheme.onSurfaceVariant, 18.dp)
                 }
             }
 
-            UnifySectionHeader("Preferences")
-            UnifySettingsGroup {
+            UnifyCategoryLabel("Preferences")
+            UnifySettingsGroupCard {
                 UnifySettingsRow(UnifyIcon.Sun, "Appearance", themeLabel, onClick = { onOpenSection("appearance") })
                 UnifySettingsRow(UnifyIcon.Wifi, "Connectivity", "Discovery & reconnection", onClick = { onOpenSection("connectivity") })
                 UnifySettingsRow(UnifyIcon.Devices, "Trusted devices", "$trustedCount paired device(s)", showDivider = false, onClick = { onOpenSection("devices") })
             }
 
-            UnifySectionHeader("Continuity")
-            UnifySettingsGroup {
+            UnifyCategoryLabel("Continuity")
+            UnifySettingsGroupCard {
                 UnifySettingsRow(UnifyIcon.Gallery, "Gallery & backup", onClick = { onOpenSection("gallery") })
                 UnifySettingsRow(UnifyIcon.Clipboard, "Clipboard", onClick = { onOpenSection("clipboard") })
                 UnifySettingsRow(UnifyIcon.Files, "Files & storage", onClick = { onOpenSection("files") })
@@ -90,8 +113,8 @@ fun RedesignedSettingsScreen(
                 UnifySettingsRow(UnifyIcon.Control, "Remote control", showDivider = false, onClick = { onOpenSection("control") })
             }
 
-            UnifySectionHeader("Privacy & security")
-            UnifySettingsGroup {
+            UnifyCategoryLabel("Privacy & security")
+            UnifySettingsGroupCard {
                 UnifySettingsRow(UnifyIcon.Lock, "Permissions & privacy", onClick = { onOpenSection("permissions") })
                 UnifySettingsRow(
                     UnifyIcon.Sync, "Background availability",
@@ -101,8 +124,8 @@ fun RedesignedSettingsScreen(
                 )
             }
 
-            UnifySectionHeader("About")
-            UnifySettingsGroup {
+            UnifyCategoryLabel("About")
+            UnifySettingsGroupCard {
                 UnifySettingsRow(UnifyIcon.Settings, "Advanced diagnostics", onClick = { onOpenSection("diagnostics") })
                 UnifySettingsRow(UnifyIcon.Logo, "About Unify", "Version 0.1.0 · AGPL-3.0", showDivider = false, onClick = { onOpenSection("about") })
             }

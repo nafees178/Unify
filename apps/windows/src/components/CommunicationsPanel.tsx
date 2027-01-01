@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ChevronLeft, ChevronRight, MessageSquare, Phone, Search, Users } from "lucide-react";
 import type { ContactPage, RuntimeTrustedPeer } from "../hooks/useUnifyAgent";
-import { EmptyState } from "./ui/Primitives";
+import { EmptyState, FriendlyErrorCard } from "./ui/Primitives";
 
 interface Props {
   peers: RuntimeTrustedPeer[];
@@ -77,7 +77,7 @@ export function CommunicationsPanel({ peers, browse, offer }: Props) {
         </select>
       </div>
 
-      {error && <div className="alert danger" role="alert">{error}</div>}
+      {error && <FriendlyErrorCard error={error} peerName={selected?.name} featureHint="Contacts & calls" />}
       {status && <div className="alert ok" role="status">{status}</div>}
 
       {tab === "contacts" && (

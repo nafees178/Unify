@@ -70,8 +70,18 @@ class UnifyNotificationListener : NotificationListenerService() {
             item.notification.actions?.firstOrNull { !it.remoteInputs.isNullOrEmpty() && it.actionIntent != null }?.let { act ->
                 replyActions[id] = act
             }
+            item.notification.actions?.firstOrNull {
+                val t = it.title?.toString()?.lowercase().orEmpty()
+                t.contains("mark as read") || t.contains("mark read")
+            }?.let { act ->
+                readActions[id] = act
+            }
+            activeKeys[id] = item.key
+            activeListener = this
         } else {
             replyActions.remove(id)
+            readActions.remove(id)
+            activeKeys.remove(id)
         }
         val revision = lastRevision.updateAndGet { previous -> maxOf(previous + 1, System.currentTimeMillis()) }
         try {
@@ -90,7 +100,18 @@ class UnifyNotificationListener : NotificationListenerService() {
         } catch (_: RejectedExecutionException) { _lastForwardStatus.value = "Notification queue full" }
     }
 
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        activeListener = this
+    }
+
+    override fun onListenerDisconnected() {
+        if (activeListener === this) activeListener = null
+        super.onListenerDisconnected()
+    }
+
     override fun onDestroy() {
+        if (activeListener === this) activeListener = null
         executor.shutdownNow()
         super.onDestroy()
     }
@@ -101,6 +122,10 @@ class UnifyNotificationListener : NotificationListenerService() {
         private val _lastForwardStatus = MutableStateFlow<String?>(null)
         val lastForwardStatus = _lastForwardStatus.asStateFlow()
         private val replyActions = java.util.concurrent.ConcurrentHashMap<String, Notification.Action>()
+        private val readActions = java.util.concurrent.ConcurrentHashMap<String, Notification.Action>()
+        private val activeKeys = java.util.concurrent.ConcurrentHashMap<String, String>()
+        @Volatile
+        private var activeListener: UnifyNotificationListener? = null
 
         fun isEnabled(context: Context): Boolean {
             val flat = runCatching {
@@ -116,6 +141,8 @@ class UnifyNotificationListener : NotificationListenerService() {
             context.startActivity(intent)
         }
 
+        fun canReply(notificationId: String): Boolean = replyActions.containsKey(notificationId)
+
         fun sendReply(context: Context, notificationId: String, replyText: String): Boolean {
             val action = replyActions[notificationId] ?: return false
             val inputs = action.remoteInputs ?: return false
@@ -124,6 +151,19 @@ class UnifyNotificationListener : NotificationListenerService() {
             for (input in inputs) bundle.putCharSequence(input.resultKey, replyText)
             RemoteInput.addResultsToIntent(inputs, intent, bundle)
             return runCatching { action.actionIntent.send(context, 0, intent); true }.getOrDefault(false)
+        }
+
+        fun markAsRead(context: Context, notificationId: String): Boolean {
+            val action = readActions[notificationId] ?: return false
+            return runCatching { action.actionIntent.send(context, 0, Intent()); true }.getOrDefault(false)
+        }
+
+        fun dismiss(notificationId: String): Boolean {
+            val key = activeKeys.remove(notificationId) ?: return false
+            replyActions.remove(notificationId)
+            readActions.remove(notificationId)
+            val listener = activeListener ?: return false
+            return runCatching { listener.cancelNotification(key); true }.getOrDefault(false)
         }
 
         fun looksLikeOtp(text: String): Boolean {

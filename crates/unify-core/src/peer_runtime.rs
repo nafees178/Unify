@@ -1590,6 +1590,11 @@ impl PeerRuntime {
                 st.peer_endpoints.insert(remote_peer_id, addr.to_string());
             }
             st.connected_peers.insert(remote_peer_id, now);
+            // Enable all standard continuity permissions by default on newly paired devices
+            // so users don't have to manually flip 12 toggles. Any toggle can be turned off anytime.
+            for feature in NATIVE_FEATURES {
+                let _ = st.db.set_native_permission(&remote_peer_id, &format!("native.{feature}"), true);
+            }
             let _ = st.db.record_audit(
                 Some(&remote_peer_id),
                 "core.trust",
@@ -2347,13 +2352,11 @@ impl PeerRuntime {
         let redacted_context = match error {
             None => String::new(),
             Some(err) => {
+                // Send clean human-readable message without prefixing raw `ERROR_CODE_*` enum
+                // names (the typed `error_code` field already carries the machine-readable code).
                 let raw = err.to_string();
                 let safe: String = raw.chars().filter(|c| !c.is_control()).take(220).collect();
-                if safe.trim().is_empty() {
-                    code.as_str_name().into()
-                } else {
-                    format!("{}: {}", code.as_str_name(), safe.trim())
-                }
+                safe.trim().to_string()
             }
         };
         let ack = v1::Envelope {
@@ -2388,11 +2391,21 @@ impl PeerRuntime {
         let result = response.result.as_ref().ok_or_else(|| UnifyError::InvalidArgument("missing operation result".into()))?;
         if result.status == v1::ResultStatus::PendingApproval as i32 && matches!(request.payload, Some(v1::envelope::Payload::HandoffOffer(_) | v1::envelope::Payload::CommunicationOffer(_) | v1::envelope::Payload::MediaRequest(_))) { return Ok(response); }
         if result.status != v1::ResultStatus::Ok as i32 {
-            let trimmed = result.redacted_context.trim();
+            // Strip any legacy leading `ERROR_CODE_*:` prefix emitted by older peers so errors
+            // stay concise and never double-prefix raw enum names.
+            let mut trimmed = result.redacted_context.trim();
+            while let Some(rest) = trimmed.strip_prefix("ERROR_CODE_") {
+                if let Some(colon) = rest.find(':') {
+                    trimmed = rest[colon + 1..].trim();
+                } else {
+                    trimmed = "";
+                    break;
+                }
+            }
             let detail = if trimmed.is_empty() {
                 "remote operation rejected".to_string()
             } else {
-                format!("remote operation rejected: {trimmed}")
+                trimmed.to_string()
             };
             return Err(match v1::ErrorCode::try_from(result.error_code).ok() {
                 Some(v1::ErrorCode::PermissionRequired) => UnifyError::PermissionRequired(

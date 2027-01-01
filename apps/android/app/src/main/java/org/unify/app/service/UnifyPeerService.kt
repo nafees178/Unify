@@ -239,9 +239,16 @@ class UnifyPeerService : Service() {
                     for (job in galleryQueue) sendGalleryOriginal(job)
                 }
                 actionJob = serviceScope.launch {
+                    var idleDelayMs = 40L
                     while (isActive) {
                         val request = UnifyCoreBridge.nativeTakeNextAction()
-                        if (request.isNotBlank()) executeNativeAction(request) else delay(100)
+                        if (request.isNotBlank()) {
+                            idleDelayMs = 40L
+                            executeNativeAction(request)
+                        } else {
+                            delay(idleDelayMs)
+                            idleDelayMs = (idleDelayMs + 40L).coerceAtMost(280L)
+                        }
                     }
                 }
                 pollJob?.cancel()
@@ -374,11 +381,82 @@ class UnifyPeerService : Service() {
                         }
                     }
                     "input" -> {
-                        val (ok, msg) = org.unify.app.input.UnifyAccessibilityService.execute(
-                            action.getString("action"),
-                            action.optInt("dx", 0),
-                            action.optInt("dy", 0),
-                        )
+                        val inputAction = action.getString("action")
+                        val dx = action.optInt("dx", 0)
+                        val dy = action.optInt("dy", 0)
+                        val a11y = org.unify.app.input.UnifyAccessibilityService
+                        val (ok, msg) = when {
+                            inputAction.startsWith("edge_enter") ||
+                                inputAction == "edge_leave" ||
+                                inputAction == "cursor_move" ||
+                                inputAction == "cursor_click" ||
+                                inputAction == "cursor_right_click" ||
+                                inputAction == "cursor_scroll" ||
+                                inputAction.startsWith("cursor_text:") ||
+                                inputAction.startsWith("cursor_key:") -> {
+                                if (!a11y.isEnabled(this@UnifyPeerService) || !a11y.enabled.value) {
+                                    false to a11y.ERROR_ACCESSIBILITY_DISABLED
+                                } else when {
+                                    inputAction.startsWith("edge_enter") ->
+                                        a11y.executeEdgeEnter(inputAction, dx, dy)
+                                    inputAction == "edge_leave" -> {
+                                        val hidden = a11y.edgeLeave()
+                                        hidden to if (hidden) "Cursor hidden" else a11y.ERROR_ACCESSIBILITY_DISABLED
+                                    }
+                                    inputAction == "camera_flip" || inputAction == "switch_camera" -> {
+                                        org.unify.app.media.UnifyCameraStreamService.switchCamera(this@UnifyPeerService)
+                                        true to "Camera flipped"
+                                    }
+                                    inputAction.startsWith("notif_reply:") -> {
+                                        val rest = inputAction.removePrefix("notif_reply:")
+                                        val sep = rest.indexOf(':')
+                                        if (sep > 0) {
+                                            val nid = rest.substring(0, sep)
+                                            val replyText = rest.substring(sep + 1)
+                                            val ok = org.unify.app.notifications.UnifyNotificationListener.sendReply(this@UnifyPeerService, nid, replyText)
+                                            ok to if (ok) "Reply sent" else "Notification no longer supports inline reply"
+                                        } else {
+                                            false to "Invalid reply format"
+                                        }
+                                    }
+                                    inputAction.startsWith("notif_read:") -> {
+                                        val nid = inputAction.removePrefix("notif_read:")
+                                        val ok = org.unify.app.notifications.UnifyNotificationListener.markAsRead(this@UnifyPeerService, nid)
+                                        ok to if (ok) "Marked as read" else "Mark as read action unavailable"
+                                    }
+                                    inputAction.startsWith("notif_dismiss:") -> {
+                                        val nid = inputAction.removePrefix("notif_dismiss:")
+                                        val ok = org.unify.app.notifications.UnifyNotificationListener.dismiss(nid)
+                                        ok to if (ok) "Dismissed" else "Notification already dismissed"
+                                    }
+                                    inputAction == "cursor_move" -> {
+                                        val moved = a11y.cursorMove(dx, dy)
+                                        moved to if (moved) "Cursor moved" else "Screen is off or locked"
+                                    }
+                                    inputAction == "cursor_click" -> {
+                                        val clicked = a11y.cursorClick()
+                                        clicked to if (clicked) "Cursor click dispatched" else "Screen is off or locked"
+                                    }
+                                    inputAction == "cursor_right_click" -> {
+                                        val rclicked = a11y.cursorRightClick()
+                                        rclicked to if (rclicked) "Cursor right-click dispatched" else "Screen is off or locked"
+                                    }
+                                    inputAction == "cursor_scroll" -> {
+                                        val scrolled = a11y.cursorScroll(dy)
+                                        scrolled to if (scrolled) "Cursor scroll dispatched" else "Screen is off or locked"
+                                    }
+                                    inputAction.startsWith("cursor_text:") -> {
+                                        val entered = a11y.cursorText(inputAction.removePrefix("cursor_text:"))
+                                        entered to if (entered) "Text entered" else "Focus a text field on Android first."
+                                    }
+                                    else -> {
+                                        val keyOk = a11y.cursorKey(inputAction.removePrefix("cursor_key:"))
+                                        keyOk to if (keyOk) "Key dispatched" else "Key action unavailable"
+                                    }
+                                }
+                            }
+                            else -> a11y.execute(inputAction, dx, dy)
+                        }
                         if (!ok) failureReason = msg
                         ok
                     }

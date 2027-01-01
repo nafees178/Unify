@@ -16,19 +16,21 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -40,19 +42,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import org.unify.app.ui.theme.UnifyColors
+import org.unify.app.input.UnifyAccessibilityService
+import org.unify.app.ui.theme.UnifyThemeTokens
 import org.unify.bridge.UnifyCoreBridge
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.hypot
@@ -66,17 +72,31 @@ fun RedesignedRemoteControlScreen(
     initialTab: Int = 0,
     onBack: () -> Unit,
     onOpenMedia: () -> Unit,
+    onOpenPermissions: () -> Unit = {},
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val sem = UnifyThemeTokens.colors
     val peerId = peer?.optString("peer_id").orEmpty()
     val peerName = peer?.optString("name")?.takeIf { it.isNotBlank() } ?: "No PC connected"
     val online = peer?.optBoolean("online") == true
     val rtt = if (peer != null && peer.has("rtt_ms") && !peer.isNull("rtt_ms")) "${peer.optInt("rtt_ms")} ms" else null
     var tab by remember { mutableIntStateOf(initialTab) }
     var sensitivity by remember { mutableFloatStateOf(0.65f) }
-    var statusText by remember { mutableStateOf("") }
+    var controlError by remember { mutableStateOf<FriendlyError?>(null) }
     var typedText by remember { mutableStateOf("") }
     val haptic = LocalHapticFeedback.current
+    var accessRefresh by remember { mutableIntStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) accessRefresh++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val accessibilityOn = remember(accessRefresh) { UnifyAccessibilityService.isEnabled(context) }
+
     // Coalesce high-frequency drag deltas into a single 60 Hz TLS sender loop (eliminates lag).
     val pendingDx = remember { AtomicInteger(0) }
     val pendingDy = remember { AtomicInteger(0) }
@@ -87,10 +107,14 @@ fun RedesignedRemoteControlScreen(
             val dx = pendingDx.getAndSet(0)
             val dy = pendingDy.getAndSet(0)
             if (dx != 0 || dy != 0) {
-                val res = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                val res = withContext(Dispatchers.IO) {
                     UnifyCoreBridge.nativeSendPeerInput(peerId, "move", dx, dy)
                 }
-                if (res.startsWith("error:")) statusText = res.removePrefix("error:")
+                if (UnifyErrorCopy.isErrorResponse(res)) {
+                    controlError = UnifyErrorCopy.format(res, context = "control")
+                } else if (controlError != null) {
+                    controlError = null
+                }
             }
             delay(16)
         }
@@ -98,23 +122,37 @@ fun RedesignedRemoteControlScreen(
 
     fun send(action: String, dx: Int = 0, dy: Int = 0) {
         if (!online || peerId.isEmpty()) {
-            statusText = "Connect a paired PC first."
+            controlError = FriendlyError(
+                title = "No PC connected",
+                message = "Connect a paired Windows PC first to use remote control.",
+                hint = "Open the Devices tab to connect or pair your PC.",
+            )
             return
         }
-        scope.launch(Dispatchers.IO) {
-            val res = UnifyCoreBridge.nativeSendPeerInput(peerId, action, dx, dy)
-            if (res.startsWith("error:")) {
-                statusText = res.removePrefix("error:")
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                UnifyCoreBridge.nativeSendPeerInput(peerId, action, dx, dy)
+            }
+            if (UnifyErrorCopy.isErrorResponse(res)) {
+                controlError = UnifyErrorCopy.format(res, context = "control")
+            } else if (controlError != null && action != "release_all") {
+                controlError = null
             }
         }
     }
+
+    val touchpadSurface = MaterialTheme.colorScheme.surface
+    val touchpadBorder = MaterialTheme.colorScheme.outline
+    val touchpadDot = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f)
+    val accent = MaterialTheme.colorScheme.primary
+    val onAccentSoft = MaterialTheme.colorScheme.onPrimaryContainer
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
     ) {
-        UnifyBackBar("Control", onBack, UnifyIcon.Settings, null)
+        UnifyBackBar("Control", onBack, UnifyIcon.Settings, onOpenPermissions)
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -122,33 +160,60 @@ fun RedesignedRemoteControlScreen(
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Remote control", style = MaterialTheme.typography.headlineLarge)
-            Text("Use your phone as a trackpad.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                "Remote control",
+                style = MaterialTheme.typography.headlineLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Text(
+                "Use your phone as a wireless trackpad, keyboard, or controller.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
 
             UnifyStatusBanner(
                 icon = UnifyIcon.Desktop,
                 title = peerName,
-                subtitle = if (online) "Connected${rtt?.let { " · $it" } ?: ""}" else "Offline — enable Allow Control on your PC",
-                positive = online,
+                subtitle = if (online) "Connected${rtt?.let { " · $it" } ?: ""}" else "Offline — open Unify on your PC",
+                tone = if (online) UnifyBannerTone.Ok else UnifyBannerTone.Neutral,
             )
 
-            UnifySegmentedTabs(listOf("Touchpad", "Keyboard", "Gamepad"), tab) { tab = it }
-
-            if (statusText.isNotEmpty()) {
-                Text(statusText, style = MaterialTheme.typography.labelMedium, color = UnifyColors.Warning)
+            if (controlError != null) {
+                UnifyFriendlyErrorCard(
+                    error = controlError!!,
+                    tone = UnifyBannerTone.Warn,
+                    actionLabel = "Permissions help",
+                    onAction = onOpenPermissions,
+                    onDismiss = { controlError = null },
+                )
             }
+
+            UnifySettingsGroupCard {
+                UnifySettingsRow(
+                    icon = UnifyIcon.Touch,
+                    title = "Mouse & keyboard edge-crossing",
+                    subtitle = if (accessibilityOn) "Enabled · Your PC mouse can cross onto this phone"
+                    else "Allow your PC mouse to cross onto this phone (Accessibility)",
+                    showDivider = false,
+                    badgeText = if (accessibilityOn) "Enabled" else "Enable",
+                    badgeTone = if (accessibilityOn) UnifyBannerTone.Ok else UnifyBannerTone.Info,
+                    onClick = { UnifyAccessibilityService.openSettings(context) },
+                )
+            }
+
+            UnifySegmentedTabs(listOf("Touchpad", "Keyboard", "Gamepad"), tab) { tab = it }
 
             when (tab) {
                 0 -> {
                     val scale = 0.6f + sensitivity * 1.8f
-                    // Dotted trackpad surface matching mockup
+                    // Semantic theme-aware dotted trackpad surface
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(250.dp)
                             .clip(RoundedCornerShape(20.dp))
-                            .background(Color(0xFF191E28))
-                            .border(1.dp, Color(0xFF343B4B), RoundedCornerShape(20.dp))
+                            .background(touchpadSurface)
+                            .border(1.dp, touchpadBorder, RoundedCornerShape(20.dp))
                             .pointerInput(peerId, online, scale) {
                                 detectTapGestures(
                                     onTap = { send("left_click") },
@@ -175,7 +240,7 @@ fun RedesignedRemoteControlScreen(
                             while (x < size.width) {
                                 var y = step
                                 while (y < size.height) {
-                                    drawCircle(Color(0xFF3B4154), 1.4.dp.toPx(), Offset(x, y))
+                                    drawCircle(touchpadDot, 1.4.dp.toPx(), Offset(x, y))
                                     y += step
                                 }
                                 x += step
@@ -184,8 +249,16 @@ fun RedesignedRemoteControlScreen(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             UnifyGlyph(UnifyIcon.Touch, MaterialTheme.colorScheme.onSurfaceVariant, 34.dp)
                             Spacer(Modifier.height(8.dp))
-                            Text("Swipe to move cursor", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("Tap to click · Hold for right click", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
+                            Text(
+                                "Swipe to move cursor",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                "Tap to click · Hold for right click",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = sem.textMuted,
+                            )
                         }
                     }
 
@@ -203,16 +276,17 @@ fun RedesignedRemoteControlScreen(
                         value = sensitivity,
                         onValueChange = { sensitivity = it },
                         colors = SliderDefaults.colors(
-                            thumbColor = MaterialTheme.colorScheme.primary,
-                            activeTrackColor = MaterialTheme.colorScheme.primary,
-                            inactiveTrackColor = Color(0xFF2B3140),
+                            thumbColor = accent,
+                            activeTrackColor = accent,
+                            inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant,
                         ),
                         thumb = {
                             Box(
                                 Modifier
                                     .size(16.dp)
                                     .clip(CircleShape)
-                                    .background(Color(0xFFC8C9FF)),
+                                    .background(accent)
+                                    .border(2.dp, onAccentSoft, CircleShape),
                             )
                         },
                         track = { sliderState ->
@@ -256,18 +330,16 @@ fun RedesignedRemoteControlScreen(
 
                 2 -> {
                     Text(
-                        "Full dual-stick controller layout sending authenticated commands over PeerRuntime. Install ViGEmBus on Windows for Xbox 360 / DS4 game emulation.",
+                        "Dual-stick controller sending authenticated commands over your local network. Install ViGEmBus on Windows for Xbox 360 / DS4 emulation.",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    // Shoulder & trigger row
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton({ haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); send("key:q") }, Modifier.weight(1f)) { Text("LT") }
                         OutlinedButton({ haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); send("key:1") }, Modifier.weight(1f)) { Text("LB") }
                         OutlinedButton({ haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); send("key:2") }, Modifier.weight(1f)) { Text("RB") }
                         OutlinedButton({ haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); send("key:e") }, Modifier.weight(1f)) { Text("RT") }
                     }
-                    // D-Pad + Face buttons
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             OutlinedButton({ haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); send("key:up") }) { Text("↑") }
@@ -286,7 +358,6 @@ fun RedesignedRemoteControlScreen(
                             Button({ haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); send("key:a") }) { Text("A") }
                         }
                     }
-                    // Dual analog sticks with drag-to-steer & return-to-center
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                         AnalogStickPad("L") { nx, ny ->
                             val dx = (nx * 14f).roundToInt()
@@ -305,7 +376,6 @@ fun RedesignedRemoteControlScreen(
                             }
                         }
                     }
-                    // Select / Home / Start
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton({ send("key:tab") }, Modifier.weight(1f)) { Text("Select") }
                         OutlinedButton({ send("key:esc") }, Modifier.weight(1f)) { Text("Home") }
@@ -314,13 +384,13 @@ fun RedesignedRemoteControlScreen(
                 }
             }
 
-            // End control session button matching mockup
+            // Semantic end control session button (works in both Light & Dark themes)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF2D1E23))
-                    .border(1.dp, Color(0xFF6B3E42), RoundedCornerShape(12.dp))
+                    .background(sem.statusErrorBg)
+                    .border(1.dp, sem.statusErrorBorder, RoundedCornerShape(12.dp))
                     .clickable {
                         send("release_all")
                         onBack()
@@ -328,7 +398,7 @@ fun RedesignedRemoteControlScreen(
                     .padding(vertical = 13.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("End control session", color = Color(0xFFF3B4B4), fontWeight = FontWeight.SemiBold)
+                Text("End control session", color = sem.statusError, fontWeight = FontWeight.SemiBold)
             }
             Spacer(Modifier.height(16.dp))
         }
@@ -342,12 +412,17 @@ private fun AnalogStickPad(
 ) {
     var knob by remember { mutableStateOf(Offset.Zero) }
     val radiusDp = 52.dp
+    val surface = MaterialTheme.colorScheme.surface
+    val border = MaterialTheme.colorScheme.outline
+    val accent = MaterialTheme.colorScheme.primary
+    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+
     Box(
         modifier = Modifier
             .size(radiusDp * 2)
             .clip(CircleShape)
-            .background(Color(0xFF1A1F28))
-            .border(1.5.dp, Color(0xFF3A4254), CircleShape)
+            .background(surface)
+            .border(1.5.dp, border, CircleShape)
             .pointerInput(label) {
                 val maxR = size.width * 0.36f
                 detectDragGestures(
@@ -370,9 +445,9 @@ private fun AnalogStickPad(
     ) {
         Canvas(Modifier.fillMaxSize()) {
             val center = Offset(size.width / 2f, size.height / 2f)
-            drawCircle(Color(0xFF818CF8).copy(alpha = 0.25f), radius = size.minDimension * 0.22f, center = center + knob)
-            drawCircle(Color(0xFFC8C9FF), radius = size.minDimension * 0.14f, center = center + knob)
+            drawCircle(accent.copy(alpha = 0.22f), radius = size.minDimension * 0.22f, center = center + knob)
+            drawCircle(accent, radius = size.minDimension * 0.14f, center = center + knob)
         }
-        Text(label, style = MaterialTheme.typography.labelSmall, color = Color(0xFF9CA3AF))
+        Text(label, style = MaterialTheme.typography.labelMedium, color = labelColor)
     }
 }

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ExternalLink, Link2, Send, StickyNote, Trash2 } from "lucide-react";
 import type { RuntimeSnapshot } from "../../hooks/useUnifyAgent";
-import { EmptyState } from "../ui/Primitives";
+import { EmptyState, FriendlyErrorCard } from "../ui/Primitives";
 
 interface NoteEntry {
   id: string;
@@ -137,7 +137,7 @@ export function InboxView({
         </button>
       </div>
 
-      {error && <div className="alert danger">{error}</div>}
+      {error && <FriendlyErrorCard error={error} />}
       {status && <div className="alert ok">{status}</div>}
 
       {/* Saved Notes */}

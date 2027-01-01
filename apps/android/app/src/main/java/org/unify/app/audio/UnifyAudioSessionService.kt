@@ -72,8 +72,8 @@ class UnifyAudioSessionService : Service() {
             val buffered = java.io.ByteArrayOutputStream()
             val initialBytes = 48_000 * 2 * 2 * latency / 1000
             while (!stopping.get() && UnifyCoreBridge.nativeMediaSessionActive(id) == 1 && buffered.size() < initialBytes) {
-                buffered.write(UnifyCoreBridge.nativeTakeAudioPackets(id))
-                delay(10)
+                val chunk = UnifyCoreBridge.nativeTakeAudioPackets(id)
+                if (chunk.isNotEmpty()) buffered.write(chunk) else delay(4)
             }
             fun play(bytes: ByteArray) {
                 if (bytes.isEmpty()) return
@@ -85,12 +85,12 @@ class UnifyAudioSessionService : Service() {
             play(buffered.toByteArray())
             while (!stopping.get() && UnifyCoreBridge.nativeMediaSessionActive(id) == 1) {
                 val pcm = UnifyCoreBridge.nativeTakeAudioPackets(id)
-                if (pcm.isEmpty()) { play(ByteArray(3840)); delay(10) } else play(pcm)
+                if (pcm.isEmpty()) delay(4) else play(pcm)
             }
         } finally { player.stop() }
     }
 
-    private fun transmitMicrophone(id: String) {
+    private suspend fun transmitMicrophone(id: String) {
         val recorder = UnifyMicCapture()
         check(recorder.start()) { "Microphone capture unavailable" }
         try {
@@ -98,19 +98,26 @@ class UnifyAudioSessionService : Service() {
             val prefs = getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
             var sequence = 0L
             val buffer = ShortArray(960)
+            val readBuffer = ShortArray(960)
+            val outBytes = ByteArray(1920)
+            val outBuf = ByteBuffer.wrap(outBytes).order(ByteOrder.LITTLE_ENDIAN)
             var position = 0
             while (!stopping.get() && UnifyCoreBridge.nativeMediaSessionActive(id) == 1) {
                 check(checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
-                val samples = ShortArray(buffer.size - position)
-                val count = recorder.readChunk(samples)
-                check(count > 0) { "AudioRecord read failed" }
-                samples.copyInto(buffer, position, 0, count)
+                val remaining = buffer.size - position
+                val count = recorder.readChunk(readBuffer, remaining)
+                if (count == 0) {
+                    delay(4)
+                    continue
+                }
+                check(count > 0) { "AudioRecord read failed ($count)" }
+                readBuffer.copyInto(buffer, position, 0, count)
                 position += count
                 if (position < buffer.size) continue
                 val gain = if (prefs.getBoolean("mic_muted", false)) 0f else prefs.getFloat("mic_gain", 1f).coerceIn(0f, 2f)
-                val data = ByteBuffer.allocate(1920).order(ByteOrder.LITTLE_ENDIAN)
-                for (sample in buffer) data.putShort((sample * gain).roundToInt().coerceIn(-32768, 32767).toShort())
-                if (UnifyCoreBridge.nativeSendAudioPacket(id, sequence, sequence * 20_000L, data.array()) != 1) break
+                outBuf.clear()
+                for (sample in buffer) outBuf.putShort((sample * gain).roundToInt().coerceIn(-32768, 32767).toShort())
+                if (UnifyCoreBridge.nativeSendAudioPacket(id, sequence, sequence * 20_000L, outBytes) != 1) break
                 sequence++
                 position = 0
             }

@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { Check, Copy, QrCode, RefreshCw } from "lucide-react";
 import QRCode from "qrcode";
 
+import { toFriendlyError } from "../lib/errorCopy";
+
 interface QrCodeCardProps {
   getQrBootstrap: () => Promise<string | null>;
 }
@@ -37,7 +39,7 @@ export function QrCodeCard({ getQrBootstrap }: QrCodeCardProps) {
       });
       setDataUrl(url);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(toFriendlyError(e).description);
     }
   };
 
@@ -75,7 +77,7 @@ export function QrCodeCard({ getQrBootstrap }: QrCodeCardProps) {
       )}
       {endpoint && (
         <div style={{ fontSize: 13, fontFamily: "ui-monospace, Consolas, monospace", color: "var(--text-secondary)" }}>
-          Endpoint: <strong style={{ color: "var(--text-primary)" }}>{endpoint}</strong>
+          Endpoint: <strong style={{ color: "var(--text)" }}>{endpoint}</strong>
         </div>
       )}
       {error && <div className="alert warn" style={{ width: "100%" }}>{error}</div>}

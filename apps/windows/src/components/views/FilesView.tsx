@@ -45,6 +45,7 @@ export function FilesView({
   const [error, setError] = useState("");
   const [tab, setTab] = useState<"share" | "sync">("share");
   const [dragActive, setDragActive] = useState(false);
+  const [droppedNames, setDroppedNames] = useState<string[]>([]);
   const [receiveFolder, setReceiveFolder] = useState("");
 
   useEffect(() => {
@@ -119,10 +120,14 @@ export function FilesView({
             onDrop={e => {
               e.preventDefault();
               setDragActive(false);
-              if (selectedPeer?.online) {
-                void sendFiles();
+              const names = Array.from(e.dataTransfer.files ?? []).map(f => f.name).filter(Boolean);
+              if (names.length > 0) {
+                setDroppedNames(names);
+                setError("");
+                setStatus("");
               } else {
-                setError("Select an online device first, then choose files to send.");
+                setDroppedNames([]);
+                setStatus("Drop files here, or click Choose files to send them securely.");
               }
             }}
           >
@@ -145,6 +150,31 @@ export function FilesView({
               </button>
             </div>
           </div>
+
+          {droppedNames.length > 0 && (
+            <div className="alert info" role="status" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+              <div>
+                <strong>Detected {droppedNames.length === 1 ? "file" : `${droppedNames.length} files`}:</strong>{" "}
+                {droppedNames.slice(0, 4).join(", ")}{droppedNames.length > 4 ? ` +${droppedNames.length - 4} more` : ""}.{" "}
+                <span style={{ color: "var(--text-secondary)" }}>
+                  WebView sandboxing hides full file paths on drop — click <strong>Choose files</strong> to select and send them securely.
+                </span>
+              </div>
+              <div style={{ display: "flex", gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  disabled={!selectedPeer?.online || busy}
+                  onClick={() => { setDroppedNames([]); void sendFiles(); }}
+                >
+                  Choose files
+                </button>
+                <button type="button" className="btn btn-sm btn-ghost" onClick={() => setDroppedNames([])}>
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
 
           {error && (
             <PermissionErrorNotice

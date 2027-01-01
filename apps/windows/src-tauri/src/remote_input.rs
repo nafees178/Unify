@@ -441,12 +441,49 @@ pub fn execute_input_command(action: &str, dx: i32, dy: i32) -> Result<(), Strin
         let ok = match action {
             "move" => win32::send_mouse(dx.clamp(-400, 400), dy.clamp(-400, 400), 0, win32::MOUSEEVENTF_MOVE),
             "left_click" => {
-                win32::send_mouse(0, 0, 0, win32::MOUSEEVENTF_LEFTDOWN)
-                    && win32::send_mouse(0, 0, 0, win32::MOUSEEVENTF_LEFTUP)
+                if dx != 0 || dy != 0 {
+                    // Normalized coordinates (0..=1000) sent by the Android extended display viewer.
+                    let nx = (dx.clamp(0, 1000) as f32) / 1000.0;
+                    let ny = (dy.clamp(0, 1000) as f32) / 1000.0;
+                    let displays = crate::virtual_display::enumerate_displays();
+                    let target = displays
+                        .iter()
+                        .find(|d| d.is_vdd && !d.primary)
+                        .or_else(|| displays.iter().find(|d| d.is_virtual && !d.primary))
+                        .or_else(|| displays.iter().find(|d| d.primary))
+                        .or_else(|| displays.first())
+                        .ok_or_else(|| "No active display found for click mapping.".to_string())?;
+                    let px = target.x + (nx * target.width.saturating_sub(1) as f32) as i32;
+                    let py = target.y + (ny * target.height.saturating_sub(1) as f32) as i32;
+                    win32::move_absolute_pixel(px, py, None)
+                        && win32::send_mouse(0, 0, 0, win32::MOUSEEVENTF_LEFTDOWN)
+                        && win32::send_mouse(0, 0, 0, win32::MOUSEEVENTF_LEFTUP)
+                } else {
+                    win32::send_mouse(0, 0, 0, win32::MOUSEEVENTF_LEFTDOWN)
+                        && win32::send_mouse(0, 0, 0, win32::MOUSEEVENTF_LEFTUP)
+                }
             }
             "right_click" => {
-                win32::send_mouse(0, 0, 0, win32::MOUSEEVENTF_RIGHTDOWN)
-                    && win32::send_mouse(0, 0, 0, win32::MOUSEEVENTF_RIGHTUP)
+                if dx != 0 || dy != 0 {
+                    let nx = (dx.clamp(0, 1000) as f32) / 1000.0;
+                    let ny = (dy.clamp(0, 1000) as f32) / 1000.0;
+                    let displays = crate::virtual_display::enumerate_displays();
+                    let target = displays
+                        .iter()
+                        .find(|d| d.is_vdd && !d.primary)
+                        .or_else(|| displays.iter().find(|d| d.is_virtual && !d.primary))
+                        .or_else(|| displays.iter().find(|d| d.primary))
+                        .or_else(|| displays.first())
+                        .ok_or_else(|| "No active display found for right-click mapping.".to_string())?;
+                    let px = target.x + (nx * target.width.saturating_sub(1) as f32) as i32;
+                    let py = target.y + (ny * target.height.saturating_sub(1) as f32) as i32;
+                    win32::move_absolute_pixel(px, py, None)
+                        && win32::send_mouse(0, 0, 0, win32::MOUSEEVENTF_RIGHTDOWN)
+                        && win32::send_mouse(0, 0, 0, win32::MOUSEEVENTF_RIGHTUP)
+                } else {
+                    win32::send_mouse(0, 0, 0, win32::MOUSEEVENTF_RIGHTDOWN)
+                        && win32::send_mouse(0, 0, 0, win32::MOUSEEVENTF_RIGHTUP)
+                }
             }
             "middle_click" => {
                 win32::send_mouse(0, 0, 0, win32::MOUSEEVENTF_MIDDLEDOWN)

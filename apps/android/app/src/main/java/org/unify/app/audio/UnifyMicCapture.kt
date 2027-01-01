@@ -12,7 +12,7 @@ import android.media.MediaRecorder
 class UnifyMicCapture(
     private val sampleRateHz: Int = 48_000,
 ) {
-    private var recorder: AudioRecord? = null
+    @Volatile private var recorder: AudioRecord? = null
 
     @SuppressLint("MissingPermission")
     fun start(): Boolean {
@@ -22,33 +22,62 @@ class UnifyMicCapture(
             AudioFormat.ENCODING_PCM_16BIT,
         )
         if (minBuf <= 0) return false
-        val rec = AudioRecord(
+        val sources = intArrayOf(
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
             MediaRecorder.AudioSource.MIC,
-            sampleRateHz,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            minBuf * 2,
         )
-        if (rec.state != AudioRecord.STATE_INITIALIZED) {
+        for (source in sources) {
+            val rec = try {
+                AudioRecord(
+                    source,
+                    sampleRateHz,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    minBuf * 2,
+                )
+            } catch (_: IllegalArgumentException) {
+                continue
+            } catch (_: UnsupportedOperationException) {
+                continue
+            }
+            if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                rec.release()
+                continue
+            }
+            try {
+                rec.startRecording()
+            } catch (_: IllegalStateException) {
+                rec.release()
+                continue
+            }
+            if (rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                recorder = rec
+                return true
+            }
+            try {
+                rec.stop()
+            } catch (_: IllegalStateException) {
+                // Ignore if never started.
+            }
             rec.release()
-            return false
         }
-        recorder = rec
-        rec.startRecording()
-        return true
+        return false
     }
 
-    fun readChunk(out: ShortArray): Int {
-        return recorder?.read(out, 0, out.size) ?: 0
+    fun readChunk(out: ShortArray, count: Int = out.size): Int {
+        val size = count.coerceIn(0, out.size)
+        if (size == 0) return 0
+        return recorder?.read(out, 0, size) ?: 0
     }
 
     fun stop() {
+        val rec = recorder
+        recorder = null
         try {
-            recorder?.stop()
+            rec?.stop()
         } catch (_: IllegalStateException) {
             // Already stopped.
         }
-        recorder?.release()
-        recorder = null
+        rec?.release()
     }
 }

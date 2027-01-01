@@ -105,6 +105,70 @@ impl AutomationState {
         self.history.truncate(50);
         Ok(entry)
     }
+
+    pub fn add_rule(
+        &mut self,
+        name: String,
+        trigger: String,
+        action: String,
+        cooldown_seconds: u64,
+    ) -> Result<AutomationRule, String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err("Rule name cannot be empty.".into());
+        }
+        let rule = AutomationRule {
+            id: format!("custom-{}", now_ms()),
+            name: trimmed.chars().take(80).collect(),
+            trigger: trigger.trim().to_string(),
+            action: action.trim().to_string(),
+            enabled: true,
+            cooldown_seconds: cooldown_seconds.clamp(5, 86_400),
+            last_run_ms: None,
+            run_count: 0,
+        };
+        self.rules.push(rule.clone());
+        self.save();
+        Ok(rule)
+    }
+
+    pub fn update_rule(
+        &mut self,
+        id: &str,
+        name: String,
+        trigger: String,
+        action: String,
+        cooldown_seconds: u64,
+        enabled: bool,
+    ) -> Result<AutomationRule, String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err("Rule name cannot be empty.".into());
+        }
+        let rule = self
+            .rules
+            .iter_mut()
+            .find(|r| r.id == id)
+            .ok_or_else(|| "Automation rule not found".to_string())?;
+        rule.name = trimmed.chars().take(80).collect();
+        rule.trigger = trigger.trim().to_string();
+        rule.action = action.trim().to_string();
+        rule.cooldown_seconds = cooldown_seconds.clamp(5, 86_400);
+        rule.enabled = enabled;
+        let out = rule.clone();
+        self.save();
+        Ok(out)
+    }
+
+    pub fn delete_rule(&mut self, id: &str) -> Result<(), String> {
+        let before = self.rules.len();
+        self.rules.retain(|r| r.id != id);
+        if self.rules.len() == before {
+            return Err("Automation rule not found".to_string());
+        }
+        self.save();
+        Ok(())
+    }
 }
 
 impl Default for AutomationState {

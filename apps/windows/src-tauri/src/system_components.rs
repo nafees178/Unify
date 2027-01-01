@@ -2,9 +2,12 @@
 //!
 //! Uses native Win32 APIs exclusively for status detection:
 //!   - Virtual Display Driver: Registry (`HKLM\SYSTEM\CurrentControlSet\Control\Class`) +
-//!     `EnumDisplayDevicesW` + bounded named-pipe health probe.
-//!   - Virtual Microphone / Audio Capture: `winmm.dll` `waveInGetNumDevs` / `waveInGetDevCapsW`.
-//!   - Virtual Camera & Virtual Gamepad: `setupapi.dll` `SetupDiGetClassDevsW` +
+//!     `EnumDisplayDevicesW` + bounded named-pipe health probe + dynamic SetupAPI instance ID lookup.
+//!   - Virtual Microphone / Audio Capture: MMDevices Registry friendly names (full untruncated
+//!     names!) + `winmm.dll` `waveInGetNumDevs` / `waveInGetDevCapsW`.
+//!   - Virtual Camera: `unify_vcam.dll` presence + HKLM CLSID registration + `setupapi.dll`
+//!     `GUID_DEVCLASS_CAMERA` enumeration.
+//!   - Virtual Gamepad: `setupapi.dll` `SetupDiGetClassDevsW` +
 //!     `SetupDiGetDeviceRegistryPropertyW(SPDRP_FRIENDLYNAME | SPDRP_DEVICEDESC)`.
 //!   - Video Encoder: pure-Rust PATH check + one-shot cached `OnceLock` probe with `CREATE_NO_WINDOW`.
 //!
@@ -17,6 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const CACHE_TTL: Duration = Duration::from_secs(300);
+const UNIFY_VCAM_CLSID: &str = "{D4A7C3E2-6B91-4F58-A2E4-9C1F3B8D7E52}";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ComponentInfo {
@@ -157,10 +161,47 @@ fn placeholder_report() -> SystemComponentsReport {
     }
 }
 
+fn find_vcam_dll() -> Option<std::path::PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("unify_vcam.dll"));
+            candidates.push(dir.join("vcam").join("unify_vcam.dll"));
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let mut base = Some(cwd.as_path());
+        for _ in 0..4 {
+            if let Some(b) = base {
+                candidates.push(
+                    b.join("native")
+                        .join("windows")
+                        .join("virtual-camera")
+                        .join("build")
+                        .join("Release")
+                        .join("unify_vcam.dll"),
+                );
+                base = b.parent();
+            }
+        }
+    }
+    candidates.into_iter().find(|p| p.exists())
+}
+
+fn is_virtual_mic_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.contains("virtual mic")
+        || lower.contains("cable output")
+        || lower.contains("voicemeeter")
+        || lower.contains("vb-audio")
+        || lower.contains("virtual audio")
+}
+
 #[cfg(target_os = "windows")]
 mod native_enum {
-    use std::ffi::{c_void, OsString};
-    use std::os::windows::ffi::OsStringExt;
+    use super::{UNIFY_VCAM_CLSID, is_virtual_mic_name};
+    use std::ffi::{c_void, OsStr, OsString};
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -171,6 +212,13 @@ mod native_enum {
         data4: [u8; 8],
     }
 
+    // GUID_DEVCLASS_DISPLAY {4d36e968-e325-11ce-bfc1-08002be10318}
+    const GUID_DEVCLASS_DISPLAY: Guid = Guid {
+        data1: 0x4d36e968,
+        data2: 0xe325,
+        data3: 0x11ce,
+        data4: [0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18],
+    };
     // GUID_DEVCLASS_CAMERA {ca3e7ab9-b4c3-4ae6-8251-579ef933890f}
     const GUID_DEVCLASS_CAMERA: Guid = Guid {
         data1: 0xca3e7ab9,
@@ -195,7 +243,14 @@ mod native_enum {
 
     const DIGCF_PRESENT: u32 = 0x0000_0002;
     const SPDRP_DEVICEDESC: u32 = 0x0000_0000;
+    const SPDRP_HARDWAREID: u32 = 0x0000_0001;
     const SPDRP_FRIENDLYNAME: u32 = 0x0000_000C;
+
+    const HKEY_LOCAL_MACHINE: isize = -2147483646; // 0x80000002
+    const KEY_READ: u32 = 0x20019;
+    const REG_SZ: u32 = 1;
+    const REG_DWORD: u32 = 4;
+    const DEVICE_STATE_ACTIVE: u32 = 1;
 
     #[repr(C)]
     struct SpDevinfoData {
@@ -227,7 +282,44 @@ mod native_enum {
             property_buffer_size: u32,
             required_size: *mut u32,
         ) -> i32;
+        fn SetupDiGetDeviceInstanceIdW(
+            device_info_set: isize,
+            device_info_data: *const SpDevinfoData,
+            device_instance_id: *mut u16,
+            device_instance_id_size: u32,
+            required_size: *mut u32,
+        ) -> i32;
         fn SetupDiDestroyDeviceInfoList(device_info_set: isize) -> i32;
+    }
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn RegOpenKeyExW(
+            h_key: isize,
+            lp_sub_key: *const u16,
+            ul_options: u32,
+            sam_desired: u32,
+            phk_result: *mut isize,
+        ) -> i32;
+        fn RegEnumKeyExW(
+            h_key: isize,
+            dw_index: u32,
+            lp_name: *mut u16,
+            lpcch_name: *mut u32,
+            lp_reserved: *mut u32,
+            lp_class: *mut u16,
+            lpcch_class: *mut u32,
+            lpft_last_write_time: *mut c_void,
+        ) -> i32;
+        fn RegQueryValueExW(
+            h_key: isize,
+            lp_value_name: *const u16,
+            lp_reserved: *mut u32,
+            lp_type: *mut u32,
+            lp_data: *mut u8,
+            lpcb_data: *mut u32,
+        ) -> i32;
+        fn RegCloseKey(h_key: isize) -> i32;
     }
 
     #[repr(C)]
@@ -247,6 +339,10 @@ mod native_enum {
         fn waveInGetDevCapsW(u_device_id: usize, pwic: *mut WaveInCapsW, cbwic: u32) -> u32;
     }
 
+    fn to_wide(s: &str) -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    }
+
     fn utf16_to_string(buf: &[u16]) -> String {
         let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
         OsString::from_wide(&buf[..len])
@@ -254,8 +350,87 @@ mod native_enum {
             .into_owned()
     }
 
+    fn reg_read_string(hkey: isize, value_name: Option<&str>) -> Option<String> {
+        let wide_name = value_name.map(to_wide);
+        let name_ptr = wide_name
+            .as_ref()
+            .map(|v| v.as_ptr())
+            .unwrap_or(std::ptr::null());
+        let mut buf = [0u16; 512];
+        let mut len = (buf.len() * 2) as u32;
+        let mut reg_type = 0u32;
+        let rc = unsafe {
+            RegQueryValueExW(
+                hkey,
+                name_ptr,
+                std::ptr::null_mut(),
+                &mut reg_type,
+                buf.as_mut_ptr() as *mut u8,
+                &mut len,
+            )
+        };
+        if rc != 0 || reg_type != REG_SZ {
+            return None;
+        }
+        let chars = (len as usize / 2).min(buf.len());
+        let s = utf16_to_string(&buf[..chars]).trim().to_string();
+        if s.is_empty() { None } else { Some(s) }
+    }
+
+    fn reg_read_dword(hkey: isize, value_name: &str) -> Option<u32> {
+        let wide_name = to_wide(value_name);
+        let mut val = 0u32;
+        let mut len = std::mem::size_of::<u32>() as u32;
+        let mut reg_type = 0u32;
+        let rc = unsafe {
+            RegQueryValueExW(
+                hkey,
+                wide_name.as_ptr(),
+                std::ptr::null_mut(),
+                &mut reg_type,
+                (&mut val as *mut u32) as *mut u8,
+                &mut len,
+            )
+        };
+        if rc == 0 && reg_type == REG_DWORD {
+            Some(val)
+        } else {
+            None
+        }
+    }
+
+    fn read_dev_prop_string(set: isize, info: &SpDevinfoData, prop: u32) -> Option<String> {
+        let mut buf = [0u16; 512];
+        let mut req = 0u32;
+        let mut reg_type = 0u32;
+        let ok = unsafe {
+            SetupDiGetDeviceRegistryPropertyW(
+                set,
+                info,
+                prop,
+                &mut reg_type,
+                buf.as_mut_ptr() as *mut u8,
+                (buf.len() * 2) as u32,
+                &mut req,
+            )
+        };
+        if ok == 0 {
+            return None;
+        }
+        let chars = ((req as usize) / 2).min(buf.len());
+        // For REG_MULTI_SZ (e.g. SPDRP_HARDWAREID), replace interior NULs with spaces.
+        let s = OsString::from_wide(&buf[..chars])
+            .to_string_lossy()
+            .replace('\0', " ")
+            .trim()
+            .to_string();
+        if s.is_empty() { None } else { Some(s) }
+    }
+
     fn enum_class_names(guid: &Guid) -> Vec<String> {
-        let set = unsafe { SetupDiGetClassDevsW(guid, std::ptr::null(), std::ptr::null_mut(), DIGCF_PRESENT) };
+        let set = unsafe {
+            SetupDiGetClassDevsW(guid, std::ptr::null(), std::ptr::null_mut(), DIGCF_PRESENT)
+        };
         if set == -1 {
             return Vec::new();
         }
@@ -272,64 +447,179 @@ mod native_enum {
                 break;
             }
             idx += 1;
-            let mut buf = [0u16; 256];
-            let mut req = 0u32;
-            let mut reg_type = 0u32;
-            let ok = unsafe {
-                SetupDiGetDeviceRegistryPropertyW(
-                    set,
-                    &info,
-                    SPDRP_FRIENDLYNAME,
-                    &mut reg_type,
-                    buf.as_mut_ptr() as *mut u8,
-                    (buf.len() * 2) as u32,
-                    &mut req,
-                )
-            };
-            let ok2 = if ok == 0 {
-                unsafe {
-                    SetupDiGetDeviceRegistryPropertyW(
-                        set,
-                        &info,
-                        SPDRP_DEVICEDESC,
-                        &mut reg_type,
-                        buf.as_mut_ptr() as *mut u8,
-                        (buf.len() * 2) as u32,
-                        &mut req,
-                    )
-                }
-            } else {
-                ok
-            };
-            if ok2 != 0 {
-                let name = utf16_to_string(&buf).trim().to_string();
-                if !name.is_empty() {
-                    out.push(name);
-                }
+            let name = read_dev_prop_string(set, &info, SPDRP_FRIENDLYNAME)
+                .or_else(|| read_dev_prop_string(set, &info, SPDRP_DEVICEDESC));
+            if let Some(n) = name {
+                out.push(n);
             }
         }
         unsafe { SetupDiDestroyDeviceInfoList(set) };
         out
     }
 
-    pub fn list_virtual_mics() -> Vec<String> {
-        let count = unsafe { waveInGetNumDevs() };
+    /// Dynamically locates the MttVDD / Virtual Display Driver PnP instance ID.
+    pub fn find_vdd_instance_id() -> Option<String> {
+        // Include non-present devices as well (flags = 0) so disabled/Code 43 instances are found.
+        let set = unsafe {
+            SetupDiGetClassDevsW(&GUID_DEVCLASS_DISPLAY, std::ptr::null(), std::ptr::null_mut(), 0)
+        };
+        if set == -1 {
+            return None;
+        }
+        let mut found = None;
+        let mut idx = 0u32;
+        loop {
+            let mut info = SpDevinfoData {
+                cb_size: std::mem::size_of::<SpDevinfoData>() as u32,
+                class_guid: GUID_DEVCLASS_DISPLAY,
+                dev_inst: 0,
+                reserved: 0,
+            };
+            if unsafe { SetupDiEnumDeviceInfo(set, idx, &mut info) } == 0 {
+                break;
+            }
+            idx += 1;
+            let desc = read_dev_prop_string(set, &info, SPDRP_DEVICEDESC).unwrap_or_default();
+            let friendly = read_dev_prop_string(set, &info, SPDRP_FRIENDLYNAME).unwrap_or_default();
+            let hwid = read_dev_prop_string(set, &info, SPDRP_HARDWAREID).unwrap_or_default();
+            let combined = format!("{desc} {friendly} {hwid}").to_lowercase();
+            if combined.contains("mttvdd")
+                || combined.contains("virtual display driver")
+                || combined.contains("iddsampledriver")
+            {
+                let mut id_buf = [0u16; 256];
+                let mut req = 0u32;
+                if unsafe {
+                    SetupDiGetDeviceInstanceIdW(
+                        set,
+                        &info,
+                        id_buf.as_mut_ptr(),
+                        id_buf.len() as u32,
+                        &mut req,
+                    )
+                } != 0
+                {
+                    let id = utf16_to_string(&id_buf).trim().to_string();
+                    if !id.is_empty() {
+                        found = Some(id);
+                        break;
+                    }
+                }
+            }
+        }
+        unsafe { SetupDiDestroyDeviceInfoList(set) };
+        found
+    }
+
+    /// Checks whether the Unify Virtual Camera COM server CLSID is registered in HKLM.
+    pub fn read_vcam_registered_server() -> Option<String> {
+        let subkey = format!(r"SOFTWARE\Classes\CLSID\{UNIFY_VCAM_CLSID}\InprocServer32");
+        let wide = to_wide(&subkey);
+        let mut hkey: isize = 0;
+        if unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, wide.as_ptr(), 0, KEY_READ, &mut hkey) } != 0
+        {
+            return None;
+        }
+        let server = reg_read_string(hkey, None);
+        unsafe { RegCloseKey(hkey) };
+        server
+    }
+
+    fn list_mmdevice_capture_names() -> Vec<String> {
+        let root_path = to_wide(r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture");
+        let mut root: isize = 0;
+        if unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, root_path.as_ptr(), 0, KEY_READ, &mut root) }
+            != 0
+        {
+            return Vec::new();
+        }
         let mut out = Vec::new();
+        let mut idx = 0u32;
+        loop {
+            let mut name_buf = [0u16; 128];
+            let mut name_len = name_buf.len() as u32;
+            let rc = unsafe {
+                RegEnumKeyExW(
+                    root,
+                    idx,
+                    name_buf.as_mut_ptr(),
+                    &mut name_len,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            };
+            if rc != 0 {
+                break;
+            }
+            idx += 1;
+            let guid = utf16_to_string(&name_buf[..name_len as usize]);
+            let wide_guid = to_wide(&guid);
+            let mut dev_key: isize = 0;
+            if unsafe { RegOpenKeyExW(root, wide_guid.as_ptr(), 0, KEY_READ, &mut dev_key) } != 0 {
+                continue;
+            }
+            let state = reg_read_dword(dev_key, "DeviceState").unwrap_or(0);
+            if state != DEVICE_STATE_ACTIVE {
+                unsafe { RegCloseKey(dev_key) };
+                continue;
+            }
+            let props_wide = to_wide("Properties");
+            let mut props_key: isize = 0;
+            if unsafe { RegOpenKeyExW(dev_key, props_wide.as_ptr(), 0, KEY_READ, &mut props_key) }
+                == 0
+            {
+                // PKEY_Device_DeviceDesc + PKEY_Device_FriendlyName (full untruncated Windows names)
+                let ep_desc = reg_read_string(props_key, Some("{a45c254e-df1c-4efd-8020-67d146a850e0},2"));
+                let adapter = reg_read_string(props_key, Some("{b3f8fa53-0004-438e-9003-51a46e139bfc},6"));
+                let full_name = match (ep_desc, adapter) {
+                    (Some(d), Some(a)) if !d.contains(&a) => format!("{d} ({a})"),
+                    (Some(d), _) => d,
+                    (None, Some(a)) => a,
+                    (None, None) => String::new(),
+                };
+                if !full_name.is_empty() {
+                    out.push(full_name);
+                }
+                unsafe { RegCloseKey(props_key) };
+            }
+            unsafe { RegCloseKey(dev_key) };
+        }
+        unsafe { RegCloseKey(root) };
+        out
+    }
+
+    pub fn list_virtual_mics() -> Vec<String> {
+        let mut out: Vec<String> = list_mmdevice_capture_names()
+            .into_iter()
+            .filter(|n| is_virtual_mic_name(n))
+            .collect();
+
+        // Fallback/supplement via winmm (note: szPname is truncated to 32 UTF-16 chars).
+        let count = unsafe { waveInGetNumDevs() };
         for i in 0..count {
             let mut caps: WaveInCapsW = unsafe { std::mem::zeroed() };
-            if unsafe { waveInGetDevCapsW(i as usize, &mut caps, std::mem::size_of::<WaveInCapsW>() as u32) } == 0 {
+            if unsafe {
+                waveInGetDevCapsW(
+                    i as usize,
+                    &mut caps,
+                    std::mem::size_of::<WaveInCapsW>() as u32,
+                )
+            } == 0
+            {
                 let name = utf16_to_string(&caps.sz_pname).trim().to_string();
-                let lower = name.to_lowercase();
-                if lower.contains("virtual mic")
-                    || lower.contains("cable output")
-                    || lower.contains("voicemeeter")
-                    || lower.contains("vb-audio")
-                    || lower.contains("virtual audio")
+                if is_virtual_mic_name(&name)
+                    && !out
+                        .iter()
+                        .any(|existing| existing.to_lowercase().starts_with(&name.to_lowercase()))
                 {
                     out.push(name);
                 }
             }
         }
+        out.sort();
+        out.dedup();
         out
     }
 
@@ -338,7 +628,10 @@ mod native_enum {
             .into_iter()
             .filter(|n| {
                 let l = n.to_lowercase();
-                l.contains("unify") || l.contains("virtual") || l.contains("obs") || l.contains("continuity")
+                l.contains("unify")
+                    || l.contains("virtual")
+                    || l.contains("obs")
+                    || l.contains("continuity")
             })
             .collect()
     }
@@ -348,7 +641,10 @@ mod native_enum {
         for guid in [&GUID_DEVCLASS_HIDCLASS, &GUID_DEVCLASS_SYSTEM] {
             for name in enum_class_names(guid) {
                 let l = name.to_lowercase();
-                if l.contains("vigem") || l.contains("virtual gamepad") || l.contains("xbox synthetic gamepad") {
+                if l.contains("vigem")
+                    || l.contains("virtual gamepad")
+                    || l.contains("xbox synthetic gamepad")
+                {
                     out.push(name);
                 }
             }
@@ -361,9 +657,21 @@ mod native_enum {
 
 #[cfg(not(target_os = "windows"))]
 mod native_enum {
-    pub fn list_virtual_mics() -> Vec<String> { Vec::new() }
-    pub fn list_virtual_cameras() -> Vec<String> { Vec::new() }
-    pub fn list_virtual_gamepads() -> Vec<String> { Vec::new() }
+    pub fn find_vdd_instance_id() -> Option<String> {
+        None
+    }
+    pub fn read_vcam_registered_server() -> Option<String> {
+        None
+    }
+    pub fn list_virtual_mics() -> Vec<String> {
+        Vec::new()
+    }
+    pub fn list_virtual_cameras() -> Vec<String> {
+        Vec::new()
+    }
+    pub fn list_virtual_gamepads() -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// Completely native detection — ZERO `cmd.exe`, ZERO `powershell.exe`, ZERO `where.exe`!
@@ -374,6 +682,13 @@ pub fn inspect_all_native() -> SystemComponentsReport {
     let mic_matches = native_enum::list_virtual_mics();
     let cam_matches = native_enum::list_virtual_cameras();
     let pad_matches = native_enum::list_virtual_gamepads();
+
+    let vcam_dll = find_vcam_dll();
+    let vcam_reg_server = native_enum::read_vcam_registered_server();
+    let vcam_clsid_registered = vcam_reg_server.is_some();
+    let vcam_device_present = cam_matches
+        .iter()
+        .any(|n| n.to_lowercase().contains("unify"));
 
     let ffmpeg = display_capture::find_ffmpeg();
     let encoder = ffmpeg
@@ -388,7 +703,56 @@ pub fn inspect_all_native() -> SystemComponentsReport {
         "not_installed"
     };
     let mic_installed = !mic_matches.is_empty();
-    let cam_installed = !cam_matches.is_empty();
+
+    let (cam_installed, cam_ready, cam_status, cam_sig, cam_details) = if vcam_device_present {
+        (
+            true,
+            true,
+            "ready",
+            format!("Registered COM source ({UNIFY_VCAM_CLSID})"),
+            format!("Active virtual camera(s): {}", cam_matches.join(", ")),
+        )
+    } else if vcam_clsid_registered {
+        let srv = vcam_reg_server.as_deref().unwrap_or("unify_vcam.dll");
+        (
+            true,
+            true,
+            "detected",
+            format!("Registered Media Foundation COM source ({UNIFY_VCAM_CLSID})"),
+            format!("COM server registered at {srv}. Start a camera session in Unify to expose 'Unify Camera'."),
+        )
+    } else if let Some(ref dll_path) = vcam_dll {
+        (
+            false,
+            false,
+            "not_installed",
+            format!("DLL built ({UNIFY_VCAM_CLSID}), awaiting one-click registration"),
+            format!(
+                "unify_vcam.dll is built at {}. Click Install to register it automatically via Windows UAC (regsvr32).",
+                dll_path.display()
+            ),
+        )
+    } else if !cam_matches.is_empty() {
+        (
+            false,
+            false,
+            "detected",
+            "Third-party virtual camera detected (Unify COM DLL not registered)".into(),
+            format!(
+                "Detected other camera(s): {}. Build & register Unify virtual camera via native/windows/virtual-camera/build-vcam.ps1.",
+                cam_matches.join(", ")
+            ),
+        )
+    } else {
+        (
+            false,
+            false,
+            "not_installed",
+            "Requires native/windows/virtual-camera/unify_vcam.dll + regsvr32".into(),
+            "Not built or registered yet. Build with native/windows/virtual-camera/build-vcam.ps1 and run register-vcam.ps1 as Administrator.".into(),
+        )
+    };
+
     let pad_installed = !pad_matches.is_empty();
 
     let components = vec![
@@ -409,12 +773,17 @@ pub fn inspect_all_native() -> SystemComponentsReport {
             details: match (&vdd.driver_settings_reply, &encoder) {
                 (Some(s), Some(enc)) => format!("Pipe online ({s}) · Video encoder: {enc}"),
                 (Some(s), None) => format!("Pipe online ({s}) · ffmpeg encoder not found"),
-                (None, Some(enc)) if vdd.driver_version.is_some() => format!("Driver installed (v{}) but Windows disabled it (UMDF2 Code 43 / Event 10112). Click Install to restart it via UAC. · Encoder: {enc}", vdd.driver_version.as_deref().unwrap_or("")),
+                (None, Some(enc)) if vdd.driver_version.is_some() => format!(
+                    "Driver installed (v{}) but Windows disabled it (UMDF2 Code 43 / Event 10112). Click Install to restart it via UAC. · Encoder: {enc}",
+                    vdd.driver_version.as_deref().unwrap_or("")
+                ),
                 (None, Some(enc)) => format!("Pipe offline · Video encoder available: {enc}"),
                 (None, None) => "Pipe offline · Optional MIT-licensed upstream driver".into(),
             },
             installable: !vdd_ready,
-            removable: vdd.driver_pipe_present || vdd.virtual_monitor_available || vdd.driver_version.is_some(),
+            removable: vdd.driver_pipe_present
+                || vdd.virtual_monitor_available
+                || vdd.driver_version.is_some(),
         },
         ComponentInfo {
             id: "virtual_microphone".into(),
@@ -427,13 +796,13 @@ pub fn inspect_all_native() -> SystemComponentsReport {
             signature: if mic_installed {
                 "Verified Windows audio endpoint".into()
             } else {
-                "Recommended: VB-CABLE Pack 46 (v3.5.2.0, Microsoft WHQL-signed)".into()
+                "Recommended: VB-CABLE (Microsoft WHQL-signed, official vb-audio.com/Cable/)".into()
             },
             compatibility: "Windows 10/11 x64 · In-app mic mode works without driver".into(),
             details: if mic_installed {
                 format!("Detected endpoint(s): {}", mic_matches.join(", "))
             } else {
-                "Click Install to run the verified staged WHQL VB-CABLE Pack 46 installer (or get it from https://vb-audio.com/Cable/) and reboot once. Then pick CABLE Input in Audio.".into()
+                "Download VB-CABLE from https://vb-audio.com/Cable/ (donationware, not bundled), run VBCABLE_Setup_x64.exe as Administrator, reboot once, then select CABLE Input in Audio.".into()
             },
             installable: !mic_installed,
             removable: false,
@@ -443,22 +812,14 @@ pub fn inspect_all_native() -> SystemComponentsReport {
             name: "Virtual Camera".into(),
             role: "System webcam source (Media Foundation MFCreateVirtualCamera)".into(),
             installed: cam_installed,
-            ready: cam_installed,
-            status: if cam_installed { "ready" } else { "not_installed" }.into(),
+            ready: cam_ready,
+            status: cam_status.into(),
             version: None,
-            signature: if cam_installed {
-                "Verified Windows camera device".into()
-            } else {
-                "Requires registered Media Foundation virtual camera COM source".into()
-            },
+            signature: cam_sig,
             compatibility: "Windows 11 Build 22000+ · Live in-app camera stream works independently".into(),
-            details: if cam_installed {
-                format!("Detected virtual camera(s): {}", cam_matches.join(", "))
-            } else {
-                "No Unify virtual camera registered yet. Android live camera preview works in-app.".into()
-            },
-            installable: false,
-            removable: false,
+            details: cam_details,
+            installable: vcam_dll.is_some(),
+            removable: vcam_clsid_registered,
         },
         ComponentInfo {
             id: "virtual_gamepad".into(),
@@ -489,12 +850,46 @@ pub fn inspect_all_native() -> SystemComponentsReport {
         virtual_display_driver: vdd_status.into(),
         virtual_display_pipe: virtual_display::VDD_NAMED_PIPE.into(),
         virtual_microphone: if mic_installed { "detected" } else { "not_installed" }.into(),
-        virtual_camera: if cam_installed { "detected" } else { "not_installed" }.into(),
+        virtual_camera: cam_status.into(),
         virtual_gamepad: if pad_installed { "detected" } else { "not_installed" }.into(),
         video_encoder: encoder,
         ffmpeg_available: ffmpeg.is_some(),
         scanned_at_ms: now_ms(),
     }
+}
+
+/// Restart the installed MttVDD / Virtual Display Driver device using a dynamically located
+/// SetupAPI instance ID (falling back to `ROOT\DISPLAY\0001` only if enumeration finds none).
+#[cfg(target_os = "windows")]
+pub fn restart_virtual_display() -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    let instance_id = native_enum::find_vdd_instance_id()
+        .unwrap_or_else(|| r"ROOT\DISPLAY\0001".to_string());
+    let escaped_id = instance_id.replace('\'', "''");
+    let status = std::process::Command::new("powershell")
+        .creation_flags(0x0800_0000)
+        .args([
+            "-NoProfile",
+            "-Command",
+            &format!(
+                "Start-Process pnputil -Verb RunAs -Wait -ArgumentList '/restart-device \"{escaped_id}\"'"
+            ),
+        ])
+        .status()
+        .map_err(|e| format!("Failed to request Windows administrator approval: {e}"))?;
+    if !status.success() {
+        return Err(format!(
+            "Restarting Virtual Display Driver ({instance_id}) was cancelled or failed."
+        ));
+    }
+    Ok(format!(
+        "Restarted Virtual Display Driver ({instance_id}). Click Refresh to confirm pipe status."
+    ))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn restart_virtual_display() -> Result<String, String> {
+    Err("Virtual Display Driver restart is only supported on Windows.".into())
 }
 
 /// Runs the verified elevated installation script only when explicitly clicked by the user.
@@ -503,7 +898,9 @@ pub fn inspect_all_native() -> SystemComponentsReport {
 pub fn install_component(component_id: &str) -> Result<String, String> {
     use std::os::windows::process::CommandExt;
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(std::path::PathBuf::from));
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(std::path::PathBuf::from));
 
     if component_id == "virtual_microphone" {
         let mut candidates = vec![
@@ -516,7 +913,7 @@ pub fn install_component(component_id: &str) -> Result<String, String> {
         let setup = candidates
             .into_iter()
             .find(|p| p.exists())
-            .ok_or_else(|| "Download WHQL VB-CABLE Pack 46 from https://vb-audio.com/Cable/ and run VBCABLE_Setup_x64.exe as administrator, then reboot.".to_string())?;
+            .ok_or_else(|| "Download WHQL VB-CABLE from https://vb-audio.com/Cable/ (official site, not bundled) and run VBCABLE_Setup_x64.exe as Administrator, then reboot.".to_string())?;
         let status = std::process::Command::new("powershell")
             .creation_flags(0x0800_0000)
             .args([
@@ -535,6 +932,10 @@ pub fn install_component(component_id: &str) -> Result<String, String> {
         return Ok("VB-CABLE installer finished. Reboot Windows once if prompted, then select CABLE Input in Audio.".into());
     }
 
+    if component_id == "virtual_camera" {
+        return crate::virtual_camera::register_vcam_elevated();
+    }
+
     if component_id != "virtual_display" {
         return Err(
             "This component requires an external signed installer package approved by the user."
@@ -542,21 +943,9 @@ pub fn install_component(component_id: &str) -> Result<String, String> {
         );
     }
 
-    // If MttVDD is already installed in Error / Code 43 state, restart ROOT\DISPLAY\0001 via UAC.
+    // If MttVDD is already installed in Error / Code 43 state, restart it dynamically via UAC.
     if virtual_display::detect_vdd_version().is_some() && !virtual_display::probe_vdd_pipe() {
-        let status = std::process::Command::new("powershell")
-            .creation_flags(0x0800_0000)
-            .args([
-                "-NoProfile",
-                "-Command",
-                "Start-Process pnputil -Verb RunAs -Wait -ArgumentList '/restart-device \"ROOT\\DISPLAY\\0001\"'",
-            ])
-            .status()
-            .map_err(|e| format!("Failed to request Windows administrator approval: {e}"))?;
-        if !status.success() {
-            return Err("Restarting Virtual Display Driver (Code 43) was cancelled or failed.".into());
-        }
-        return Ok("Restarted Virtual Display Driver (ROOT\\DISPLAY\\0001). Click Refresh to confirm pipe status.".into());
+        return restart_virtual_display();
     }
 
     let mut candidates = vec![
@@ -605,11 +994,16 @@ pub fn install_component(_component_id: &str) -> Result<String, String> {
 #[cfg(target_os = "windows")]
 pub fn uninstall_component(component_id: &str) -> Result<String, String> {
     use std::os::windows::process::CommandExt;
+    if component_id == "virtual_camera" {
+        return crate::virtual_camera::unregister_vcam_elevated();
+    }
     if component_id != "virtual_display" {
         return Err("Uninstall this component through Windows Apps or Device Manager.".into());
     }
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(std::path::PathBuf::from));
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(std::path::PathBuf::from));
     let mut candidates = vec![cwd.join("tools").join("drivers").join("uninstall-vdd.ps1")];
     if let Some(d) = exe_dir {
         candidates.insert(0, d.join("tools").join("drivers").join("uninstall-vdd.ps1"));
@@ -657,5 +1051,13 @@ mod tests {
         assert!(report.components.iter().any(|c| c.id == "virtual_microphone"));
         assert!(report.components.iter().any(|c| c.id == "virtual_camera"));
         assert!(report.components.iter().any(|c| c.id == "virtual_gamepad"));
+    }
+
+    #[test]
+    fn virtual_mic_matcher_handles_full_and_truncated_names() {
+        assert!(is_virtual_mic_name("CABLE Output (VB-Audio Virtual Cable)"));
+        assert!(is_virtual_mic_name("CABLE Output (VB-Audio Virtual "));
+        assert!(is_virtual_mic_name("Voicemeeter Out B1"));
+        assert!(!is_virtual_mic_name("Realtek High Definition Audio"));
     }
 }

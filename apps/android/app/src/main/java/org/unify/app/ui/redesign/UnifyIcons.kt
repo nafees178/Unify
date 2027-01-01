@@ -25,7 +25,7 @@ enum class UnifyIcon {
     Files, Gallery, Clipboard, Sync, Find, Handoff, Inbox, Scanner,
     Control, Display, Mirror, Stylus, Keyboard, Gamepad,
     Camera, Mic, Audio, Media, Automation, Lock, Wifi, Sun, Calls, Touch,
-    Warning, Refresh,
+    Warning, Refresh, Link, Info, ShieldCheck,
 }
 
 @Composable
@@ -318,6 +318,32 @@ private fun DrawScope.drawGlyph(icon: UnifyIcon, c: Color, s: Float, st: Stroke)
             drawPath(path, c, style = st)
             drawLine(c, p(12f, 9.5f), p(12f, 14f), st.width, StrokeCap.Round)
             drawCircle(c, 1f * s, p(12f, 16.8f))
+        }
+        UnifyIcon.Link -> {
+            drawRoundRect(c, p(3f, 8.5f), sz(9f, 7f), r(3.5f), style = st)
+            drawRoundRect(c, p(12f, 8.5f), sz(9f, 7f), r(3.5f), style = st)
+            drawLine(c, p(9f, 12f), p(15f, 12f), st.width, StrokeCap.Round)
+        }
+        UnifyIcon.Info -> {
+            drawCircle(c, 9f * s, p(12f, 12f), style = st)
+            drawLine(c, p(12f, 11f), p(12f, 16.5f), st.width, StrokeCap.Round)
+            drawCircle(c, 1f * s, p(12f, 7.6f))
+        }
+        UnifyIcon.ShieldCheck -> {
+            val path = Path().apply {
+                moveTo(12f * s, 2.5f * s)
+                lineTo(20f * s, 6f * s)
+                lineTo(20f * s, 12.2f * s)
+                cubicTo(20f * s, 16.8f * s, 16.6f * s, 20.1f * s, 12f * s, 21.8f * s)
+                cubicTo(7.4f * s, 20.1f * s, 4f * s, 16.8f * s, 4f * s, 12.2f * s)
+                lineTo(4f * s, 6f * s)
+                close()
+            }
+            drawPath(path, c, style = st)
+            val tick = Path().apply {
+                moveTo(8.5f * s, 12.3f * s); lineTo(11f * s, 14.8f * s); lineTo(15.8f * s, 9.6f * s)
+            }
+            drawPath(tick, c, style = st)
         }
     }
 }

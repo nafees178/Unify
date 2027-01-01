@@ -2,13 +2,16 @@
 
 #[cfg(windows)]
 mod audio_loopback;
+mod audio_guard;
 mod bitstream;
 mod display_capture;
 mod dpapi;
+mod edge_control;
 mod plugins;
 mod proximity_automation;
 mod remote_input;
 mod system_components;
+mod virtual_camera;
 mod virtual_display;
 mod win_toast;
 
@@ -117,6 +120,32 @@ fn set_clipboard_paused(state: State<'_, AppState>, paused: bool) -> Result<(), 
 #[tauri::command]
 fn set_native_permission(state: State<'_, AppState>, peer_id_hex: String, feature: String, enabled: bool) -> Result<(), String> {
     state.peer_rt.set_native_permission(parse_peer_id_hex(&peer_id_hex)?, &feature, enabled).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn grant_recommended_permissions(state: State<'_, AppState>, peer_id_hex: String) -> Result<usize, String> {
+    const RECOMMENDED: &[&str] = &[
+        "files",
+        "clipboard",
+        "input",
+        "gallery",
+        "notifications",
+        "media",
+        "health",
+        "health_share",
+        "handoff",
+        "ring",
+    ];
+    let peer = parse_peer_id_hex(&peer_id_hex)?;
+    let mut granted = 0usize;
+    for feature in RECOMMENDED {
+        state
+            .peer_rt
+            .set_native_permission(peer, feature, true)
+            .map_err(|e| e.to_string())?;
+        granted += 1;
+    }
+    Ok(granted)
 }
 
 #[tauri::command]
@@ -509,6 +538,49 @@ async fn pick_and_send_files(app: tauri::AppHandle, state: State<'_, AppState>, 
 }
 
 #[tauri::command]
+async fn send_files_to_peer(
+    state: State<'_, AppState>,
+    peer_id_hex: String,
+    paths: Vec<String>,
+) -> Result<serde_json::Value, String> {
+    let peer = parse_peer_id_hex(&peer_id_hex)?;
+    let runtime = state.peer_rt.clone();
+    let mut sent = 0usize;
+    let mut bytes = 0u64;
+    let mut errors = Vec::<String>::new();
+    for raw in paths {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let path = PathBuf::from(trimmed);
+        if !path.is_file() {
+            errors.push(format!("{trimmed}: not a readable file"));
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()).map(|s| s.to_string()) else {
+            errors.push(format!("{trimmed}: invalid filename"));
+            continue;
+        };
+        match runtime.send_file(peer, &path, &name).await {
+            Ok(size) => {
+                sent += 1;
+                bytes += size;
+            }
+            Err(error) => {
+                let msg = unify_core::PeerRuntime::classify_error(&error);
+                errors.push(format!("{name}: {msg}"));
+            }
+        }
+    }
+    Ok(serde_json::json!({
+        "sent": sent,
+        "bytes": bytes,
+        "errors": errors,
+    }))
+}
+
+#[tauri::command]
 fn open_received_file(state: State<'_, AppState>, transfer_id: String, show_folder: bool) -> Result<(), String> {
     let path = state.peer_rt.received_file_path(&transfer_id).map_err(|e| e.to_string())?;
     #[cfg(target_os = "windows")]
@@ -670,6 +742,14 @@ fn get_display_session_diagnostics(state: State<'_, AppState>, session_id: Optio
     })
 }
 
+fn clamp_display_dims(width: u32, height: u32) -> (u32, u32) {
+    if width >= height {
+        (width.clamp(640, 3840) & !1, height.clamp(480, 2160) & !1)
+    } else {
+        (width.clamp(480, 2160) & !1, height.clamp(640, 3840) & !1)
+    }
+}
+
 async fn coordinate_extended_display_start(
     peer_rt: PeerRuntime,
     tokio_handle: tokio::runtime::Handle,
@@ -681,6 +761,10 @@ async fn coordinate_extended_display_start(
     orientation: u32,
     wait_for_viewer_ready: bool,
 ) -> Result<(String, virtual_display::DisplayInfo), String> {
+    let (clamped_w, clamped_h) = clamp_display_dims(width, height);
+    let clamped_fps = fps.clamp(15, 60);
+    let clamped_br = bitrate_kbps.clamp(500, 20_000);
+
     if wait_for_viewer_ready {
         display_capture::set_diagnostic_phase(&session_id, "waiting_viewer_ready", None);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -693,12 +777,14 @@ async fn coordinate_extended_display_start(
                     .media_session_error(&session_id)
                     .unwrap_or_else(|| "Android viewer closed, declined, or expired before ready.".into());
                 display_capture::set_diagnostic_phase(&session_id, "failed", Some(err.clone()));
+                peer_rt.cancel_media_session(&session_id).await;
                 return Err(err);
             }
             if std::time::Instant::now() >= deadline {
                 let err = "Timed out waiting for Android extended-display viewer readiness.".to_string();
                 peer_rt.fail_media_session(&session_id, err.clone());
                 display_capture::set_diagnostic_phase(&session_id, "failed", Some(err.clone()));
+                peer_rt.cancel_media_session(&session_id).await;
                 return Err(err);
             }
             tokio::time::sleep(std::time::Duration::from_millis(120)).await;
@@ -706,33 +792,44 @@ async fn coordinate_extended_display_start(
     }
 
     display_capture::set_diagnostic_phase(&session_id, "activating_virtual_monitor", None);
-    let monitor = tokio::task::spawn_blocking(move || {
-        virtual_display::activate_extended_display(width.clamp(640, 3840), height.clamp(480, 2160), fps.clamp(15, 60), orientation)
+    let monitor_res = tokio::task::spawn_blocking(move || {
+        virtual_display::activate_extended_display(clamped_w, clamped_h, clamped_fps, orientation)
     })
     .await
-    .map_err(|e| e.to_string())?
-    .map_err(|e| {
-        peer_rt.fail_media_session(&session_id, e.clone());
-        display_capture::set_diagnostic_phase(&session_id, "failed", Some(e.clone()));
-        e
-    })?;
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
 
-    let encoder = display_capture::start_display_stream(
+    let monitor = match monitor_res {
+        Ok(m) => m,
+        Err(e) => {
+            peer_rt.fail_media_session(&session_id, e.clone());
+            display_capture::set_diagnostic_phase(&session_id, "failed", Some(e.clone()));
+            peer_rt.cancel_media_session(&session_id).await;
+            return Err(e);
+        }
+    };
+
+    match display_capture::start_display_stream(
         peer_rt.clone(),
         tokio_handle,
         session_id.clone(),
         monitor.clone(),
-        fps.clamp(15, 60),
-        bitrate_kbps.clamp(500, 20_000),
+        clamped_fps,
+        clamped_br,
         true,
-    )
-    .map_err(|e| {
-        let _ = virtual_display::deactivate_extended_display();
-        peer_rt.fail_media_session(&session_id, e.clone());
-        display_capture::set_diagnostic_phase(&session_id, "failed", Some(e.clone()));
-        e
-    })?;
-    Ok((encoder, monitor))
+    ) {
+        Ok(encoder) => {
+            remote_input::grant_input_lease(3600);
+            Ok((encoder, monitor))
+        }
+        Err(e) => {
+            let _ = virtual_display::deactivate_extended_display();
+            peer_rt.fail_media_session(&session_id, e.clone());
+            display_capture::set_diagnostic_phase(&session_id, "failed", Some(e.clone()));
+            peer_rt.cancel_media_session(&session_id).await;
+            Err(e)
+        }
+    }
 }
 
 #[tauri::command]
@@ -750,12 +847,13 @@ async fn start_extended_display(
         return Err("Virtual Display Driver is not running (named pipe unavailable). Open Settings > System Components to install or restart it.".into());
     }
     let peer = parse_peer_id_hex(&peer_id_hex)?;
+    let (clamped_w, clamped_h) = clamp_display_dims(width, height);
     let clamped_fps = fps.clamp(15, 60);
     let clamped_br = bitrate_kbps.clamp(500, 20_000);
     // 1. Send authenticated offer FIRST — do NOT mutate Windows display topology on PendingApproval!
     let session_id = state
         .peer_rt
-        .offer_extended_display(peer, width.clamp(640, 3840), height.clamp(480, 2160), clamped_fps, clamped_br)
+        .offer_extended_display(peer, clamped_w, clamped_h, clamped_fps, clamped_br)
         .await
         .map_err(|e| unify_core::PeerRuntime::classify_error(&e))?;
 
@@ -771,8 +869,8 @@ async fn start_extended_display(
             rt,
             handle,
             sid,
-            width,
-            height,
+            clamped_w,
+            clamped_h,
             clamped_fps,
             clamped_br,
             orientation,
@@ -813,6 +911,109 @@ fn configure_virtual_display_mode(
 }
 
 #[tauri::command]
+fn set_virtual_display_position(
+    device_name: String,
+    side: String,
+) -> Result<Vec<virtual_display::DisplayInfo>, String> {
+    virtual_display::set_display_position(&device_name, &side)
+}
+
+#[tauri::command]
+async fn send_pc_notification_to_peer(
+    state: State<'_, AppState>,
+    peer_id_hex: String,
+    title: String,
+    body: String,
+) -> Result<(), String> {
+    let id = parse_peer_id_hex(&peer_id_hex)?;
+    let msg = format!("[Notification] {}\n{}", title.trim(), body.trim());
+    state
+        .peer_rt
+        .send_note(id, &msg)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn reply_notification(
+    state: State<'_, AppState>,
+    peer_id_hex: String,
+    notification_id: String,
+    text: String,
+) -> Result<(), String> {
+    let id = parse_peer_id_hex(&peer_id_hex)?;
+    let clean = text.trim();
+    if clean.is_empty() {
+        return Err("Reply text cannot be empty.".into());
+    }
+    state
+        .peer_rt
+        .send_input_command(id, &format!("notif_reply:{}:{clean}", notification_id.trim()), 0, 0)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn mark_notification_read(
+    state: State<'_, AppState>,
+    peer_id_hex: String,
+    notification_id: String,
+) -> Result<(), String> {
+    let id = parse_peer_id_hex(&peer_id_hex)?;
+    state
+        .peer_rt
+        .send_input_command(id, &format!("notif_read:{}", notification_id.trim()), 0, 0)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn dismiss_notification(
+    state: State<'_, AppState>,
+    peer_id_hex: String,
+    notification_id: String,
+) -> Result<(), String> {
+    let id = parse_peer_id_hex(&peer_id_hex)?;
+    state
+        .peer_rt
+        .send_input_command(id, &format!("notif_dismiss:{}", notification_id.trim()), 0, 0)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn add_automation_rule(
+    state: State<'_, AppState>,
+    name: String,
+    trigger: String,
+    action: String,
+    cooldown_seconds: u64,
+) -> Result<proximity_automation::AutomationRule, String> {
+    let mut guard = state.automation.lock().map_err(|_| "automation lock poisoned".to_string())?;
+    guard.add_rule(name, trigger, action, cooldown_seconds)
+}
+
+#[tauri::command]
+fn update_automation_rule(
+    state: State<'_, AppState>,
+    rule_id: String,
+    name: String,
+    trigger: String,
+    action: String,
+    cooldown_seconds: u64,
+    enabled: bool,
+) -> Result<proximity_automation::AutomationRule, String> {
+    let mut guard = state.automation.lock().map_err(|_| "automation lock poisoned".to_string())?;
+    guard.update_rule(&rule_id, name, trigger, action, cooldown_seconds, enabled)
+}
+
+#[tauri::command]
+fn delete_automation_rule(state: State<'_, AppState>, rule_id: String) -> Result<(), String> {
+    let mut guard = state.automation.lock().map_err(|_| "automation lock poisoned".to_string())?;
+    guard.delete_rule(&rule_id)
+}
+
+#[tauri::command]
 async fn request_continuity_camera(
     state: State<'_, AppState>,
     peer_id_hex: String,
@@ -848,6 +1049,16 @@ fn get_security_status() -> serde_json::Value {
 }
 
 #[tauri::command]
+fn get_default_audio_status() -> audio_guard::DefaultAudioStatus {
+    audio_guard::get_default_audio_status()
+}
+
+#[tauri::command]
+fn restore_real_speakers() -> Result<audio_guard::DefaultAudioStatus, String> {
+    audio_guard::restore_real_speakers()
+}
+
+#[tauri::command]
 fn get_encoder_info() -> serde_json::Value {
     let ffmpeg = display_capture::find_ffmpeg();
     serde_json::json!({
@@ -855,6 +1066,57 @@ fn get_encoder_info() -> serde_json::Value {
         "ffmpeg_path": ffmpeg.map(|p| p.display().to_string()),
         "cached_encoder": display_capture::get_cached_encoder(),
     })
+}
+
+#[tauri::command]
+fn get_virtual_camera_status() -> virtual_camera::VirtualCameraStatus {
+    virtual_camera::status()
+}
+
+#[tauri::command]
+async fn register_virtual_camera(state: State<'_, AppState>) -> Result<virtual_camera::VirtualCameraStatus, String> {
+    tokio::task::spawn_blocking(virtual_camera::register_vcam_elevated)
+        .await
+        .map_err(|e| e.to_string())??;
+    state.components.trigger_refresh(true);
+    Ok(virtual_camera::status())
+}
+
+#[tauri::command]
+async fn unregister_virtual_camera(state: State<'_, AppState>) -> Result<virtual_camera::VirtualCameraStatus, String> {
+    tokio::task::spawn_blocking(virtual_camera::unregister_vcam_elevated)
+        .await
+        .map_err(|e| e.to_string())??;
+    state.components.trigger_refresh(true);
+    Ok(virtual_camera::status())
+}
+
+#[tauri::command]
+fn start_virtual_camera(friendly_name: Option<String>) -> Result<String, String> {
+    virtual_camera::start_session(friendly_name.as_deref())
+}
+
+#[tauri::command]
+fn stop_virtual_camera() -> Result<(), String> {
+    virtual_camera::stop_session()
+}
+
+#[tauri::command]
+fn push_virtual_camera_frame(request: tauri::ipc::Request<'_>) -> Result<u64, String> {
+    let bytes = match request.body() {
+        tauri::ipc::InvokeBody::Raw(raw) => raw.as_slice(),
+        tauri::ipc::InvokeBody::Json(_) => return Err("expected raw binary RGBA frame body".into()),
+    };
+    if bytes.len() < 16 {
+        return Err("virtual camera frame header too short".into());
+    }
+    let width = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    let height = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+    let ts_100ns = i64::from_le_bytes([
+        bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
+    ]);
+    let rgba = &bytes[16..];
+    virtual_camera::write_rgba_frame(width, height, rgba, ts_100ns)
 }
 
 #[tauri::command]
@@ -890,6 +1152,34 @@ async fn send_input_to_peer(
         .send_input_command(parse_peer_id_hex(&peer_id_hex)?, &action, dx, dy)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_edge_layout() -> Vec<edge_control::EdgeRule> {
+    edge_control::get_layout()
+}
+
+#[tauri::command]
+fn set_edge_layout(rules: Vec<edge_control::EdgeRule>) -> Result<Vec<edge_control::EdgeRule>, String> {
+    edge_control::set_layout(rules)
+}
+
+#[tauri::command]
+fn set_edge_crossing_enabled(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<edge_control::EdgeControlStatus, String> {
+    edge_control::set_enabled(state.peer_rt.clone(), state.tokio_rt.handle().clone(), enabled)
+}
+
+#[tauri::command]
+fn get_edge_control_status() -> edge_control::EdgeControlStatus {
+    edge_control::get_status()
+}
+
+#[tauri::command]
+fn release_edge_control() {
+    edge_control::release_control();
 }
 
 #[tauri::command]
@@ -1290,6 +1580,18 @@ fn take_screen_packets(state: State<'_, AppState>, session_id: String) -> tauri:
 
 #[tauri::command]
 fn stop_media_session(state: State<'_, AppState>, session_id: String) {
+    let is_display_source = state
+        .peer_rt
+        .snapshot()
+        .media_sessions
+        .iter()
+        .any(|s| s.session_id == session_id && s.kind == "windows_display" && s.direction == "source");
+    if is_display_source {
+        display_capture::kill_active_capture();
+        state.tokio_rt.spawn(async {
+            let _ = tokio::task::spawn_blocking(virtual_display::deactivate_extended_display).await;
+        });
+    }
     state.peer_rt.stop_media_session(&session_id);
     let runtime = state.peer_rt.clone();
     state.tokio_rt.spawn(async move { runtime.cancel_media_session(&session_id).await; });
@@ -1339,7 +1641,16 @@ async fn run_native_actions(peer_rt: PeerRuntime) {
                 NativeAction::Input { action, dx, dy } => {
                     match remote_input::execute_input_command(&action, dx, dy) {
                         Ok(()) => Ok(()),
-                        Err(e) => Err(unify_types::UnifyError::PermissionRequired(e)),
+                        Err(e) if e.contains("authorized") && e.contains("lease") => {
+                            Err(unify_types::UnifyError::PermissionRequired(e))
+                        }
+                        Err(e) if e.starts_with("Unsupported") || e.contains("only supported on Windows") => {
+                            Err(unify_types::UnifyError::Unsupported(e))
+                        }
+                        Err(e) if e.starts_with("Invalid ") => {
+                            Err(unify_types::UnifyError::InvalidArgument(e))
+                        }
+                        Err(e) => Err(unify_types::UnifyError::OsRestricted(e)),
                     }
                 }
                 NativeAction::Clipboard { text } => {
@@ -1408,6 +1719,31 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::DragDrop(drag_event) = event {
+                use tauri::Emitter;
+                match drag_event {
+                    tauri::DragDropEvent::Enter { paths, .. } => {
+                        let list: Vec<String> = paths
+                            .iter()
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .collect();
+                        let _ = window.emit("unify://drag-enter", serde_json::json!({ "paths": list }));
+                    }
+                    tauri::DragDropEvent::Drop { paths, .. } => {
+                        let list: Vec<String> = paths
+                            .iter()
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .collect();
+                        let _ = window.emit("unify://drag-drop", serde_json::json!({ "paths": list }));
+                    }
+                    tauri::DragDropEvent::Leave => {
+                        let _ = window.emit("unify://drag-leave", serde_json::json!({}));
+                    }
+                    _ => {}
+                }
+            }
+        })
         .manage(AppState {
             core: Mutex::new(core),
             peer_rt,
@@ -1421,6 +1757,16 @@ fn main() {
             use tauri::tray::TrayIconBuilder;
             use tauri::Manager;
             use tauri_plugin_notification::NotificationExt;
+            // Automatically protect real speakers if a virtual cable hijacked Console/Comms default playback.
+            std::thread::spawn(|| {
+                let _ = audio_guard::restore_real_speakers();
+            });
+            // Auto-start edge-crossing hooks if user already configured enabled edge rules.
+            let edge_rt = app.state::<AppState>().peer_rt.clone();
+            let edge_handle = app.state::<AppState>().tokio_rt.handle().clone();
+            if edge_control::get_layout().iter().any(|r| r.enabled) {
+                let _ = edge_control::set_enabled(edge_rt, edge_handle, true);
+            }
             let state = app.state::<AppState>();
             let mut events = state.peer_rt.subscribe();
             let auto_state = state.automation.clone();
@@ -1504,6 +1850,7 @@ fn main() {
                         }
                     }
                     "quit" => {
+                        edge_control::shutdown();
                         remote_input::release_all_inputs();
                         display_capture::kill_active_capture();
                         if let Some(state) = app.try_state::<AppState>() {
@@ -1532,6 +1879,7 @@ fn main() {
             send_clip_to_peer,
             send_ring_to_peer,
             set_native_permission,
+            grant_recommended_permissions,
             set_clipboard_paused,
             get_qr_bootstrap,
             list_local_interfaces,
@@ -1555,6 +1903,7 @@ fn main() {
             choose_receive_folder,
             cancel_file_transfer,
             pick_and_send_files,
+            send_files_to_peer,
             open_received_file,
             send_media_key,
             get_virtual_display_status,
@@ -1563,7 +1912,23 @@ fn main() {
             stop_extended_display,
             get_display_session_diagnostics,
             configure_virtual_display_mode,
+            set_virtual_display_position,
+            send_pc_notification_to_peer,
+            reply_notification,
+            mark_notification_read,
+            dismiss_notification,
+            add_automation_rule,
+            update_automation_rule,
+            delete_automation_rule,
             request_continuity_camera,
+            get_virtual_camera_status,
+            register_virtual_camera,
+            unregister_virtual_camera,
+            get_default_audio_status,
+            restore_real_speakers,
+            start_virtual_camera,
+            stop_virtual_camera,
+            push_virtual_camera_frame,
             get_encoder_info,
             list_plugins,
             set_plugin_enabled,
@@ -1577,6 +1942,11 @@ fn main() {
             get_input_lease_status,
             set_stylus_pressure_curve,
             send_input_to_peer,
+            get_edge_layout,
+            set_edge_layout,
+            set_edge_crossing_enabled,
+            get_edge_control_status,
+            release_edge_control,
             get_automation_state,
             toggle_automation_rule,
             dry_run_automation_rule,
@@ -1605,6 +1975,12 @@ fn main() {
             clear_peer_sync_destination,
             sync_folder_to_peer,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Unify desktop application");
+        .build(tauri::generate_context!())
+        .expect("error while building Unify desktop application")
+        .run(|_app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                edge_control::shutdown();
+                remote_input::release_all_inputs();
+            }
+        });
 }

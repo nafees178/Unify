@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Back orbital link ring (crisp white, subtle alpha for depth) -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="40">
+        <path
+            android:pathData="M31,54 A23,10.5 0 1,0 77,54 A23,10.5 0 1,0 31,54 Z"
+            android:strokeColor="#E8FAFAFA"
+            android:strokeWidth="4.4"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+    </group>
+
+    <!-- Thin obsidian knockout behind foreground ring for clean interlace contrast -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="-40">
+        <path
+            android:pathData="M31,54 A23,10.5 0 1,0 77,54 A23,10.5 0 1,0 31,54 Z"
+            android:strokeColor="#FF09090B"
+            android:strokeWidth="7.4"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <path
+            android:pathData="M31,54 A23,10.5 0 1,0 77,54 A23,10.5 0 1,0 31,54 Z"
+            android:strokeColor="#FF3B82F6"
+            android:strokeWidth="4.6"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+    </group>
+
+    <!-- Center unifying node with subtle obsidian halo -->
+    <path
+        android:pathData="M54,47.2 A6.8,6.8 0 1,0 54,60.8 A6.8,6.8 0 1,0 54,47.2 Z"
+        android:fillColor="#FF09090B" />
+    <path
+        android:pathData="M54,49.4 A4.6,4.6 0 1,0 54,58.6 A4.6,4.6 0 1,0 54,49.4 Z"
+        android:fillColor="#FFFAFAFA" />
+</vector>

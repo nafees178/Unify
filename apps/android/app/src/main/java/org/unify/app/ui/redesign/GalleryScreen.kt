@@ -33,9 +33,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -90,6 +90,7 @@ fun RedesignedGalleryScreen(
     val scope = rememberCoroutineScope()
     var tab by remember { mutableIntStateOf(0) }
     var search by remember { mutableStateOf("") }
+    var selectedAlbum by remember { mutableStateOf<String?>(null) }
     var photos by remember { mutableStateOf<List<LocalPhotoThumb>>(emptyList()) }
     var totalLibraryCount by remember { mutableIntStateOf(0) }
     var pageLimit by remember { mutableIntStateOf(60) }
@@ -203,10 +204,15 @@ fun RedesignedGalleryScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
             Text("Gallery", style = MaterialTheme.typography.headlineLarge)
             Text("Browse and back up your photos.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
@@ -216,7 +222,7 @@ fun RedesignedGalleryScreen(
                     .height(42.dp)
                     .clip(RoundedCornerShape(11.dp))
                     .background(MaterialTheme.colorScheme.surface)
-                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(11.dp))
+                    .border(0.5.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(11.dp))
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -237,8 +243,10 @@ fun RedesignedGalleryScreen(
             }
 
             UnifySegmentedTabs(listOf("Photos", "Albums", "Backup"), tab) { tab = it }
+            }
 
             if (!hasPermission) {
+                Box(Modifier.padding(horizontal = 16.dp)) {
                 UnifySurfaceCard {
                     Text("Photo access needed", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(4.dp))
@@ -248,33 +256,140 @@ fun RedesignedGalleryScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(10.dp))
-                    Button(onClick = onRequestPermission) { Text("Allow photo access") }
+                    Button(onClick = onRequestPermission, shape = RoundedCornerShape(999.dp)) { Text("Allow photo access") }
+                }
                 }
             } else {
-                UnifyStatusBanner(
-                    icon = UnifyIcon.Sync,
-                    title = if (backupTargetName != null) "Automatic backup ready" else "Share library with PC",
-                    subtitle = if (backupTargetName != null) "To $backupTargetName · Manage scopes" else "Choose entire library or specific albums",
-                    positive = backupTargetName != null,
-                    actionLabel = "Manage",
-                    onAction = onOpenRemoteManager,
-                )
+                // Compact Auto-Backup status card with inline UnifySwitch
+                Box(Modifier.padding(horizontal = 16.dp)) {
+                    UnifySurfaceCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            UnifyGlyph(
+                                UnifyIcon.Sync,
+                                if (backupConfig.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                19.dp,
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    if (backupConfig.enabled) "Auto-Backup on" else "Auto-Backup",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    when {
+                                        backupConfig.enabled && backupTargetName != null -> "Every ${backupConfig.intervalMinutes}m to $backupTargetName"
+                                        backupTargetName != null -> "Ready for $backupTargetName"
+                                        else -> "Connect a PC to back up photos"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            UnifySwitch(
+                                checked = backupConfig.enabled,
+                                enabled = !backupTargetPeerId.isNullOrBlank() || backupConfig.peerId.isNotBlank(),
+                                onCheckedChange = { enabled ->
+                                    val next = backupConfig.copy(
+                                        enabled = enabled,
+                                        peerId = backupTargetPeerId ?: backupConfig.peerId,
+                                        peerName = backupTargetName ?: backupConfig.peerName,
+                                    )
+                                    backupConfig = next
+                                    UnifyGalleryBackup.saveAndApply(context, next)
+                                },
+                            )
+                        }
+                    }
+                }
 
-                val filteredPhotos = remember(photos, search) {
+                val filteredPhotos = remember(photos, search, selectedAlbum) {
                     val q = search.trim().lowercase()
-                    if (q.isEmpty()) photos else photos.filter { it.name.lowercase().contains(q) || it.bucket.lowercase().contains(q) }
+                    photos.filter { item ->
+                        val matchAlbum = selectedAlbum == null || item.bucket == selectedAlbum
+                        val matchQuery = q.isEmpty() || item.name.lowercase().contains(q) || item.bucket.lowercase().contains(q)
+                        matchAlbum && matchQuery
+                    }
+                }
+                val albumNames = remember(photos) {
+                    photos.map { it.bucket }.distinct().sorted()
                 }
                 when (tab) {
                     0 -> {
+                        if (albumNames.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                val allActive = selectedAlbum == null
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(if (allActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface)
+                                        .border(
+                                            0.5.dp,
+                                            if (allActive) Color.Transparent else MaterialTheme.colorScheme.outline,
+                                            RoundedCornerShape(999.dp),
+                                        )
+                                        .clickable { selectedAlbum = null }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
+                                    Text(
+                                        "All",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (allActive) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                albumNames.forEach { album ->
+                                    val active = selectedAlbum == album
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface)
+                                            .border(
+                                                0.5.dp,
+                                                if (active) Color.Transparent else MaterialTheme.colorScheme.outline,
+                                                RoundedCornerShape(999.dp),
+                                            )
+                                            .clickable { selectedAlbum = if (active) null else album }
+                                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        Text(
+                                            album,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (active) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         if (loading) {
-                            Text("Loading photos…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                "Loading photos…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                            )
                         } else if (filteredPhotos.isEmpty()) {
-                            Text("No photos or videos match your filter.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                "No photos or videos match your filter.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                            )
                         } else {
                             if (selectMode && selectedIds.isNotEmpty()) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .padding(horizontal = 16.dp)
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(MaterialTheme.colorScheme.surfaceVariant)
                                         .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -297,30 +412,31 @@ fun RedesignedGalleryScreen(
                                 }
                             }
                             filteredPhotos.groupBy { it.dateGroup }.entries.forEachIndexed { idx, (group, items) ->
-                                UnifySectionHeader(
-                                    group,
-                                    if (idx == 0) (if (selectMode) "Done" else "Select") else "${items.size}",
-                                    if (idx == 0) {
-                                        {
-                                            selectMode = !selectMode
-                                            if (!selectMode) selectedIds = emptySet()
-                                        }
-                                    } else null,
-                                )
+                                Box(Modifier.padding(horizontal = 16.dp)) {
+                                    UnifySectionHeader(
+                                        group,
+                                        if (idx == 0) (if (selectMode) "Done" else "Select") else "${items.size}",
+                                        if (idx == 0) {
+                                            {
+                                                selectMode = !selectMode
+                                                if (!selectMode) selectedIds = emptySet()
+                                            }
+                                        } else null,
+                                    )
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 items.chunked(3).forEach { row ->
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                                         row.forEach { item ->
                                             val isSelected = item.id in selectedIds
                                             Box(
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .aspectRatio(1f)
-                                                    .clip(RoundedCornerShape(8.dp))
                                                     .background(MaterialTheme.colorScheme.surfaceVariant)
                                                     .border(
-                                                        width = if (isSelected) 2.dp else 0.dp,
+                                                        width = if (isSelected) 2.5.dp else 0.dp,
                                                         color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
-                                                        shape = RoundedCornerShape(8.dp),
                                                     )
                                                     .clickable {
                                                         if (selectMode) {
@@ -349,7 +465,7 @@ fun RedesignedGalleryScreen(
                                                             .padding(5.dp)
                                                             .size(20.dp)
                                                             .clip(CircleShape)
-                                                            .background(if (isSelected) MaterialTheme.colorScheme.primary else Color(0x88101318))
+                                                            .background(if (isSelected) MaterialTheme.colorScheme.primary else Color(0x8809090B))
                                                             .border(1.5.dp, Color.White, CircleShape),
                                                         contentAlignment = Alignment.Center,
                                                     ) {
@@ -367,7 +483,7 @@ fun RedesignedGalleryScreen(
                                                             .align(Alignment.BottomEnd)
                                                             .padding(4.dp)
                                                             .clip(RoundedCornerShape(4.dp))
-                                                            .background(Color(0xAA101318))
+                                                            .background(Color(0xB309090B))
                                                             .padding(horizontal = 4.dp, vertical = 2.dp),
                                                     )
                                                 }
@@ -376,12 +492,13 @@ fun RedesignedGalleryScreen(
                                         repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                                     }
                                 }
+                                }
                             }
                             if (photos.size < totalLibraryCount) {
                                 Spacer(Modifier.height(8.dp))
                                 OutlinedButton(
                                     onClick = { pageLimit += 60 },
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                                 ) {
                                     Text("Load more (${photos.size} of $totalLibraryCount)")
                                 }
@@ -390,14 +507,22 @@ fun RedesignedGalleryScreen(
                                     "Showing all $totalLibraryCount items",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(top = 6.dp),
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                                 )
                             }
                         }
                     }
 
                     1 -> {
-                        val albums = remember(filteredPhotos) { filteredPhotos.groupBy { it.bucket } }
+                        val albums = remember(photos, search) {
+                            val q = search.trim().lowercase()
+                            photos.filter { q.isEmpty() || it.name.lowercase().contains(q) || it.bucket.lowercase().contains(q) }
+                                .groupBy { it.bucket }
+                        }
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                         albums.entries.forEach { (album, items) ->
                             val cover = items.firstOrNull { it.thumb != null }?.thumb
                             Row(
@@ -405,8 +530,11 @@ fun RedesignedGalleryScreen(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(MaterialTheme.colorScheme.surface)
-                                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
-                                    .clickable { onOpenRemoteManager() }
+                                    .border(0.5.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        selectedAlbum = album
+                                        tab = 0
+                                    }
                                     .padding(10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -428,9 +556,14 @@ fun RedesignedGalleryScreen(
                                 UnifyGlyph(UnifyIcon.ChevronRight, MaterialTheme.colorScheme.onSurfaceVariant, 18.dp)
                             }
                         }
+                        }
                     }
 
                     2 -> {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                         UnifySurfaceCard {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -446,7 +579,7 @@ fun RedesignedGalleryScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
-                                Switch(
+                                UnifySwitch(
                                     checked = backupConfig.enabled,
                                     enabled = !backupTargetPeerId.isNullOrBlank() || backupConfig.peerId.isNotBlank(),
                                     onCheckedChange = { enabled ->
@@ -460,14 +593,14 @@ fun RedesignedGalleryScreen(
                                     },
                                 )
                             }
-                            Spacer(Modifier.height(10.dp))
+                            Spacer(Modifier.height(6.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text("Wi-Fi only (unmetered)", style = MaterialTheme.typography.bodyMedium)
-                                Switch(
+                                UnifySwitch(
                                     checked = backupConfig.wifiOnly,
                                     onCheckedChange = { wifi ->
                                         val next = backupConfig.copy(wifiOnly = wifi)
@@ -482,7 +615,7 @@ fun RedesignedGalleryScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text("While charging only", style = MaterialTheme.typography.bodyMedium)
-                                Switch(
+                                UnifySwitch(
                                     checked = backupConfig.chargingOnly,
                                     onCheckedChange = { chg ->
                                         val next = backupConfig.copy(chargingOnly = chg)
@@ -496,13 +629,16 @@ fun RedesignedGalleryScreen(
                                 listOf(15L to "15m", 60L to "1h", 360L to "6h", 1440L to "24h").forEach { (mins, label) ->
                                     val active = backupConfig.intervalMinutes == mins
                                     if (active) {
-                                        Button(onClick = {}) { Text(label) }
+                                        Button(onClick = {}, shape = RoundedCornerShape(999.dp)) { Text(label) }
                                     } else {
-                                        OutlinedButton(onClick = {
-                                            val next = backupConfig.copy(intervalMinutes = mins)
-                                            backupConfig = next
-                                            UnifyGalleryBackup.saveAndApply(context, next)
-                                        }) { Text(label) }
+                                        OutlinedButton(
+                                            shape = RoundedCornerShape(999.dp),
+                                            onClick = {
+                                                val next = backupConfig.copy(intervalMinutes = mins)
+                                                backupConfig = next
+                                                UnifyGalleryBackup.saveAndApply(context, next)
+                                            },
+                                        ) { Text(label) }
                                     }
                                 }
                             }
@@ -515,6 +651,7 @@ fun RedesignedGalleryScreen(
                             Spacer(Modifier.height(10.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
+                                    shape = RoundedCornerShape(999.dp),
                                     enabled = !backupRunning && (!backupTargetPeerId.isNullOrBlank() || backupConfig.peerId.isNotBlank()),
                                     onClick = {
                                         val next = backupConfig.copy(
@@ -531,7 +668,7 @@ fun RedesignedGalleryScreen(
                                         }
                                     },
                                 ) { Text(if (backupRunning) "Backing up…" else "Back up now") }
-                                OutlinedButton(onClick = onOpenRemoteManager) { Text("Sharing scopes") }
+                                OutlinedButton(shape = RoundedCornerShape(999.dp), onClick = onOpenRemoteManager) { Text("Sharing scopes") }
                             }
                         }
                         if (backupHistory.isNotEmpty()) {
@@ -551,6 +688,7 @@ fun RedesignedGalleryScreen(
                                 }
                             }
                         }
+                        }
                     }
                 }
             }
@@ -566,7 +704,7 @@ fun RedesignedGalleryScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0xF5101318))
+                    .background(Color(0xF509090B))
                     .padding(16.dp),
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -577,7 +715,7 @@ fun RedesignedGalleryScreen(
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text(item.name, color = Color.White, style = MaterialTheme.typography.titleMedium, maxLines = 1)
-                        Text("${item.bucket} · ${item.dateGroup}", color = Color(0xFF9CA3AF), style = MaterialTheme.typography.labelMedium)
+                        Text("${item.bucket} · ${item.dateGroup}", color = Color(0xFFA1A1AA), style = MaterialTheme.typography.labelMedium)
                     }
                     OutlinedButton(onClick = { previewItem = null }) { Text("Close", color = Color.White) }
                 }
@@ -615,7 +753,7 @@ fun RedesignedGalleryScreen(
                                 modifier = Modifier.fillMaxSize(),
                             )
                         } else {
-                            UnifyGlyph(UnifyIcon.Gallery, Color(0xFF9CA3AF), 48.dp)
+                            UnifyGlyph(UnifyIcon.Gallery, Color(0xFFA1A1AA), 48.dp)
                         }
                     }
                 }

@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use tokio_rustls::client::TlsStream;
 
 const MAX_PACKET: usize = 900_000;
-const MAX_BUFFER_PACKETS: usize = 12;
+const MAX_BUFFER_PACKETS: usize = 32;
 const MEDIA_REQUEST_TTL_MS: i64 = 120_000;
 /// Allow up to 5 minutes of ordinary wall-clock skew between physical phone & PC clocks
 /// while still bounding replay windows and enforcing local session expiry on the receiver.
@@ -73,10 +73,16 @@ impl Session {
             if self.packets.len() >= MAX_BUFFER_PACKETS { self.packets.pop_front(); self.dropped += 1; }
             if let Some(last) = self.last_sequence { self.dropped += packet.sequence.saturating_sub(last).saturating_sub(1); }
             self.waiting_key = false;
-        } else if self.last_sequence.is_some_and(|last| packet.sequence != last + 1) || self.packets.len() >= MAX_BUFFER_PACKETS {
+        } else if self.last_sequence.is_some_and(|last| packet.sequence != last + 1) {
             self.dropped += self.packets.len() as u64;
             self.packets.clear();
             self.waiting_key = true;
+        } else if self.packets.len() >= MAX_BUFFER_PACKETS {
+            // Buffer overflow: drop stale queued packets. If the incoming packet is a keyframe,
+            // retain it immediately instead of forcing a wait for the next GOP.
+            self.dropped += self.packets.len() as u64;
+            self.packets.clear();
+            self.waiting_key = !packet.key_frame;
         }
         self.last_sequence = Some(packet.sequence);
         self.frames += 1;
@@ -124,18 +130,75 @@ fn valid_request_at(request: &v1::MediaRequest, now_ms: i64) -> Result<(), &'sta
     if request.expires_at_ms > now_ms.saturating_add(MEDIA_REQUEST_TTL_MS + MAX_CLOCK_SKEW_MS) {
         return Err("media request expiry too far in future (check device clocks differ by <5 min)");
     }
-    let ok = match request.kind.as_str() {
-        "android_mirror" => request.codec == "h264_annexb" && (160..=1920).contains(&request.width) && (160..=1920).contains(&request.height)
-            && request.width % 2 == 0 && request.height % 2 == 0 && (5..=60).contains(&request.fps) && (250..=12_000).contains(&request.bitrate_kbps) && request.sample_rate_hz == 0 && request.channels == 0 && request.packet_ms == 0,
-        "windows_display" => request.codec == "h264_annexb" && (320..=3840).contains(&request.width) && (240..=2160).contains(&request.height)
-            && request.width % 2 == 0 && request.height % 2 == 0 && (15..=120).contains(&request.fps) && (500..=20_000).contains(&request.bitrate_kbps) && request.sample_rate_hz == 0 && request.channels == 0 && request.packet_ms == 0,
-        "android_camera" => request.codec == "h264_annexb" && (320..=1920).contains(&request.width) && (240..=1920).contains(&request.height)
-            && request.width % 2 == 0 && request.height % 2 == 0 && (15..=60).contains(&request.fps) && (250..=12_000).contains(&request.bitrate_kbps) && request.sample_rate_hz == 0 && request.channels == 0 && request.packet_ms == 0,
-        "windows_audio" | "wireless_mic" => request.codec == "pcm_s16le" && request.sample_rate_hz == 48_000 && request.packet_ms == 20 && request.channels == if request.kind == "windows_audio" { 2 } else { 1 }
-            && request.width == 0 && request.height == 0 && request.fps == 0 && request.bitrate_kbps == request.sample_rate_hz * request.channels * 16 / 1000,
-        _ => return Err("unsupported media session kind"),
-    };
-    if ok { Ok(()) } else { Err("unsupported media resolution, frame rate, codec, or bitrate profile") }
+    match request.kind.as_str() {
+        "android_mirror" => {
+            if request.codec != "h264_annexb" {
+                return Err("android mirror requires h264_annexb codec");
+            }
+            if !(160..=1920).contains(&request.width) || !(160..=1920).contains(&request.height) || request.width % 2 != 0 || request.height % 2 != 0 {
+                return Err("android mirror resolution must be even and between 160x160 and 1920x1920");
+            }
+            if !(5..=60).contains(&request.fps) {
+                return Err("android mirror frame rate must be between 5 and 60 fps");
+            }
+            if !(250..=12_000).contains(&request.bitrate_kbps) {
+                return Err("android mirror bitrate must be between 250 and 12000 kbps");
+            }
+            if request.sample_rate_hz != 0 || request.channels != 0 || request.packet_ms != 0 {
+                return Err("video stream must not specify audio parameters");
+            }
+            Ok(())
+        }
+        "windows_display" => {
+            if request.codec != "h264_annexb" {
+                return Err("extended display requires h264_annexb codec");
+            }
+            let min_dim = request.width.min(request.height);
+            let max_dim = request.width.max(request.height);
+            if min_dim < 480 || max_dim < 640 || max_dim > 3840 || min_dim > 2160 || request.width % 2 != 0 || request.height % 2 != 0 {
+                return Err("extended display resolution must be even and between 640x480 and 3840x2160");
+            }
+            if !(15..=60).contains(&request.fps) {
+                return Err("extended display frame rate must be between 15 and 60 fps");
+            }
+            if !(500..=20_000).contains(&request.bitrate_kbps) {
+                return Err("extended display bitrate must be between 500 and 20000 kbps");
+            }
+            if request.sample_rate_hz != 0 || request.channels != 0 || request.packet_ms != 0 {
+                return Err("video stream must not specify audio parameters");
+            }
+            Ok(())
+        }
+        "android_camera" => {
+            if request.codec != "h264_annexb" {
+                return Err("continuity camera requires h264_annexb codec");
+            }
+            if !(320..=1920).contains(&request.width) || !(240..=1920).contains(&request.height) || request.width % 2 != 0 || request.height % 2 != 0 {
+                return Err("continuity camera resolution must be even and between 320x240 and 1920x1920");
+            }
+            if !(15..=60).contains(&request.fps) {
+                return Err("continuity camera frame rate must be between 15 and 60 fps");
+            }
+            if !(250..=12_000).contains(&request.bitrate_kbps) {
+                return Err("continuity camera bitrate must be between 250 and 12000 kbps");
+            }
+            if request.sample_rate_hz != 0 || request.channels != 0 || request.packet_ms != 0 {
+                return Err("video stream must not specify audio parameters");
+            }
+            Ok(())
+        }
+        "windows_audio" | "wireless_mic" => {
+            let expected_ch = if request.kind == "windows_audio" { 2 } else { 1 };
+            if request.codec != "pcm_s16le" || request.sample_rate_hz != 48_000 || request.packet_ms != 20 || request.channels != expected_ch
+                || request.width != 0 || request.height != 0 || request.fps != 0
+                || request.bitrate_kbps != request.sample_rate_hz * request.channels * 16 / 1000
+            {
+                return Err("audio stream must be 48 kHz pcm_s16le with 20 ms packets");
+            }
+            Ok(())
+        }
+        _ => Err("unsupported media session kind"),
+    }
 }
 
 fn valid_request(request: &v1::MediaRequest) -> bool {
@@ -147,8 +210,13 @@ fn valid_open(request: &v1::MediaRequest, open: &v1::MediaStreamOpen) -> bool {
     if request.codec == "pcm_s16le" {
         return open.width == 0 && open.height == 0 && open.sample_rate_hz == request.sample_rate_hz && open.channels == request.channels && open.packet_ms == request.packet_ms;
     }
-    let limit = request.width.max(request.height);
-    open.width >= 160 && open.height >= 160 && open.width <= limit && open.height <= limit && open.width % 2 == 0 && open.height % 2 == 0
+    let min_open = if request.kind == "windows_display" { 480 } else { 160 };
+    let limit_max = request.width.max(request.height);
+    let limit_min = request.width.min(request.height).max(min_open);
+    open.width.min(open.height) >= min_open
+        && open.width.max(open.height) <= limit_max
+        && open.width.min(open.height) <= limit_min
+        && open.width % 2 == 0 && open.height % 2 == 0
         && open.sample_rate_hz == 0 && open.channels == 0 && open.packet_ms == 0
 }
 
@@ -491,5 +559,46 @@ mod tests {
         assert!(valid_request_at(&sample_display_request(receiver_now + 600_000), receiver_now).is_err());
         // Stale replay (-10 min) rejected
         assert!(valid_request_at(&sample_display_request(receiver_now - 600_000), receiver_now).is_err());
+    }
+
+    #[test]
+    fn overflow_with_keyframe_keeps_new_keyframe() {
+        let peer = PeerId([9u8; 32]);
+        let mut session = Session::new(peer, sample_display_request(Utc::now().timestamp_millis() + 60_000));
+        session.state = "active";
+        // Push initial keyframe + fill to MAX_BUFFER_PACKETS (32)
+        session.push(v1::MediaPacket { media_id: vec![1; 16], sequence: 0, timestamp_us: 0, key_frame: true, encoded: vec![0, 0, 0, 1, 0x65] }).unwrap();
+        for seq in 1..MAX_BUFFER_PACKETS as u64 {
+            session.push(v1::MediaPacket { media_id: vec![1; 16], sequence: seq, timestamp_us: seq * 16_000, key_frame: false, encoded: vec![0, 0, 0, 1, 0x41] }).unwrap();
+        }
+        assert_eq!(session.packets.len(), MAX_BUFFER_PACKETS);
+        // Overflow packet IS a keyframe: must clear stale packets and retain the new keyframe.
+        let kf_seq = MAX_BUFFER_PACKETS as u64;
+        session.push(v1::MediaPacket { media_id: vec![1; 16], sequence: kf_seq, timestamp_us: kf_seq * 16_000, key_frame: true, encoded: vec![0, 0, 0, 1, 0x65, 1] }).unwrap();
+        assert_eq!(session.packets.len(), 1);
+        assert_eq!(session.packets[0].sequence, kf_seq);
+        assert!(session.packets[0].key_frame);
+        assert!(!session.waiting_key);
+    }
+
+    #[test]
+    fn display_constraints_match_main_clamping() {
+        let now = 1_800_000_000_000i64;
+        let mut req = sample_display_request(now + 60_000);
+        req.width = 640;
+        req.height = 480;
+        req.fps = 60;
+        assert!(valid_request_at(&req, now).is_ok());
+        assert!(valid_open(&req, &v1::MediaStreamOpen { codec: "h264_annexb".into(), width: 640, height: 480, ..Default::default() }));
+        assert!(valid_open(&req, &v1::MediaStreamOpen { codec: "h264_annexb".into(), width: 480, height: 640, ..Default::default() }));
+        // Below 640x480 rejected cleanly so main never clamps upward past request limit.
+        req.width = 320;
+        req.height = 240;
+        assert!(valid_request_at(&req, now).is_err());
+        // Above 60fps rejected cleanly.
+        req.width = 1920;
+        req.height = 1080;
+        req.fps = 120;
+        assert!(valid_request_at(&req, now).is_err());
     }
 }

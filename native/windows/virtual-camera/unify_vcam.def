@@ -1,0 +1,8 @@
+LIBRARY unify_vcam
+EXPORTS
+    DllGetClassObject      PRIVATE
+    DllCanUnloadNow        PRIVATE
+    DllRegisterServer      PRIVATE
+    DllUnregisterServer    PRIVATE
+    UnifyVCamStartSession
+    UnifyVCamStopSession

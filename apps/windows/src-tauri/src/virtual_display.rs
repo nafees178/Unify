@@ -13,6 +13,73 @@ pub const VDD_SETTINGS_XML: &str = r"C:\VirtualDisplayDriver\vdd_settings.xml";
 
 static EXTENDED_SESSION_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SAVED_TOPOLOGY: Mutex<Option<SavedDisplayTopology>> = Mutex::new(None);
+static TOPOLOGY_LOCK: Mutex<()> = Mutex::new(());
+static VDD_PIPE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+struct PipeFlightGuard;
+impl Drop for PipeFlightGuard {
+    fn drop(&mut self) {
+        VDD_PIPE_IN_FLIGHT.store(false, Ordering::Release);
+    }
+}
+
+/// Commands that invoke `ReloadDriver(hPipe)` inside `MttVDD` (`mttvdd.dll`), which
+/// deterministically crashes UMDF2 with `0xc0000005` (`WUDFUnhandledException`).
+fn is_forbidden_vdd_command(cmd_upper: &str) -> bool {
+    let first = cmd_upper.split_whitespace().next().unwrap_or("");
+    matches!(first, "RELOAD_DRIVER" | "SETDISPLAYCOUNT" | "SETGPU")
+}
+
+/// Decodes a `GETSETTINGS` pipe reply, skipping any UTF-8 log lines emitted by `vddlog()`
+/// before the UTF-16LE `"SETTINGS "` payload (even if the prefix has odd byte length).
+fn decode_getsettings_reply(bytes: &[u8]) -> String {
+    const NEEDLE_UTF16LE: &[u8] = b"S\0E\0T\0T\0I\0N\0G\0S\0 \0";
+    if let Some(pos) = bytes
+        .windows(NEEDLE_UTF16LE.len())
+        .position(|w| w == NEEDLE_UTF16LE)
+    {
+        let tail = &bytes[pos..];
+        let units: Vec<u16> = tail[..tail.len() - (tail.len() % 2)]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .take_while(|&u| u != 0)
+            .collect();
+        return String::from_utf16_lossy(&units).trim().to_string();
+    }
+    if bytes.len() >= 2 {
+        let units: Vec<u16> = bytes[..bytes.len() - (bytes.len() % 2)]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .take_while(|&u| u != 0)
+            .collect();
+        let decoded = String::from_utf16_lossy(&units);
+        if let Some(idx) = decoded.find("SETTINGS ") {
+            return decoded[idx..].trim().to_string();
+        }
+        return decoded.trim().to_string();
+    }
+    String::from_utf8_lossy(bytes).trim().to_string()
+}
+
+/// Returns true iff a single `<resolution>...</resolution>` block contains both
+/// `<width>{width}</width>` and `<height>{height}</height>`.
+fn xml_has_resolution(xml: &str, width: u32, height: u32) -> bool {
+    let needle_w = format!("<width>{width}</width>");
+    let needle_h = format!("<height>{height}</height>");
+    let mut rest = xml;
+    while let Some(start) = rest.find("<resolution>") {
+        let after_start = &rest[start + "<resolution>".len()..];
+        let Some(end) = after_start.find("</resolution>") else {
+            break;
+        };
+        let block = &after_start[..end];
+        if block.contains(&needle_w) && block.contains(&needle_h) {
+            return true;
+        }
+        rest = &after_start[end + "</resolution>".len()..];
+    }
+    false
+}
 
 #[derive(Clone)]
 struct SavedDisplayTopology {
@@ -319,16 +386,8 @@ pub fn vdd_adapter_registered() -> bool {
 pub fn probe_vdd_pipe() -> bool {
     #[cfg(target_os = "windows")]
     {
-        if std::path::Path::new(VDD_NAMED_PIPE).exists() {
-            return true;
-        }
-        let pipe_w: Vec<u16> = VDD_NAMED_PIPE.encode_utf16().chain([0]).collect();
-        unsafe {
-            if win32::WaitNamedPipeW(pipe_w.as_ptr(), 150) != 0 {
-                return true;
-            }
-        }
-        // Fallback: if the pipe exists inside \\.\pipe\ listing, MttVDD is alive even if busy.
+        // Safely enumerate `\\.\pipe\` instead of calling `Path::exists()` or `WaitNamedPipeW`,
+        // which can disturb or block on a single-instance named pipe server.
         std::fs::read_dir(r"\\.\pipe\").is_ok_and(|entries| {
             entries.filter_map(Result::ok).any(|e| {
                 e.file_name()
@@ -420,14 +479,27 @@ pub fn send_vdd_command(command: &str) -> Result<String, String> {
     if trimmed.is_empty() || trimmed.len() > 120 {
         return Err("Invalid virtual display control command".into());
     }
+    if is_forbidden_vdd_command(&trimmed.to_ascii_uppercase()) {
+        return Err(
+            "Blocked unsafe VDD command that triggers ReloadDriver and can crash the display driver."
+                .into(),
+        );
+    }
+    if VDD_PIPE_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err("Virtual Display Driver pipe call already in progress.".into());
+    }
     let pipe_w: Vec<u16> = VDD_NAMED_PIPE.encode_utf16().chain([0]).collect();
     // Bounded wait so busy pipe never hangs indefinitely
     let _ = unsafe { win32::WaitNamedPipeW(pipe_w.as_ptr(), 350) };
 
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
+    let spawn_res = std::thread::Builder::new()
         .name("unify-vdd-pipe".into())
         .spawn(move || {
+            let _flight_guard = PipeFlightGuard;
             let res = (|| -> Result<String, String> {
                 let expect_utf16_reply = trimmed.eq_ignore_ascii_case("GETSETTINGS");
                 let expect_utf8_reply = trimmed.eq_ignore_ascii_case("PING")
@@ -446,26 +518,24 @@ pub fn send_vdd_command(command: &str) -> Result<String, String> {
                     .map_err(|e| format!("Failed to write command to VDD pipe: {e}"))?;
                 let _ = pipe.flush();
                 if expect_utf16_reply || expect_utf8_reply {
-                    let mut buf = [0u8; 512];
+                    let mut buf = [0u8; 4096];
                     let n = pipe.read(&mut buf).unwrap_or(0);
                     if n == 0 {
                         return Ok(String::new());
                     }
-                    if expect_utf16_reply && n >= 2 {
-                        let units: Vec<u16> = buf[..n - (n % 2)]
-                            .chunks_exact(2)
-                            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-                            .take_while(|&u| u != 0)
-                            .collect();
-                        return Ok(String::from_utf16_lossy(&units).trim().to_string());
+                    if expect_utf16_reply {
+                        return Ok(decode_getsettings_reply(&buf[..n]));
                     }
                     return Ok(String::from_utf8_lossy(&buf[..n]).trim().to_string());
                 }
                 Ok("ok".into())
             })();
             let _ = tx.send(res);
-        })
-        .map_err(|e| format!("Failed to spawn VDD pipe call: {e}"))?;
+        });
+    if let Err(e) = spawn_res {
+        VDD_PIPE_IN_FLIGHT.store(false, Ordering::Release);
+        return Err(format!("Failed to spawn VDD pipe call: {e}"));
+    }
 
     rx.recv_timeout(std::time::Duration::from_millis(900))
         .unwrap_or_else(|_| Err("Virtual Display Driver pipe timed out".into()))
@@ -557,9 +627,7 @@ pub fn ensure_custom_mode(width: u32, height: u32, refresh_hz: u32) -> Result<()
         return Ok(());
     }
     let xml = std::fs::read_to_string(path).map_err(|e| format!("Cannot read VDD settings XML: {e}"))?;
-    let needle = format!("<width>{width}</width>");
-    let needle_h = format!("<height>{height}</height>");
-    if xml.contains(&needle) && xml.contains(&needle_h) {
+    if xml_has_resolution(&xml, width, height) {
         return Ok(());
     }
     let snippet = format!(
@@ -567,9 +635,15 @@ pub fn ensure_custom_mode(width: u32, height: u32, refresh_hz: u32) -> Result<()
     );
     let updated = xml.replace("</resolutions>", &snippet);
     if updated != xml {
-        // Persist the custom mode without issuing RELOAD_DRIVER mid-session, which can
-        // trigger UMDF2 host crashes (Event 10111/10112, Code 43) on MttVDD 26.12.3.
-        let _ = std::fs::write(path, updated);
+        // Persist the custom mode atomically without issuing RELOAD_DRIVER/SETDISPLAYCOUNT/SETGPU,
+        // which invoke ReloadDriver(hPipe) and deterministically crash MttVDD 26.12.3.
+        let tmp_path = path.with_extension("xml.tmp");
+        std::fs::write(&tmp_path, updated.as_bytes())
+            .map_err(|e| format!("Cannot write temporary VDD settings XML: {e}"))?;
+        if let Err(e) = std::fs::rename(&tmp_path, path) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(format!("Cannot replace VDD settings XML atomically: {e}"));
+        }
     }
     Ok(())
 }
@@ -591,6 +665,10 @@ pub fn activate_extended_display(
         );
     }
 
+    let _topo_guard = TOPOLOGY_LOCK
+        .lock()
+        .map_err(|_| "Display topology lock poisoned".to_string())?;
+
     // Snapshot current topology BEFORE making any change
     if let Ok(mut guard) = SAVED_TOPOLOGY.lock() {
         if guard.is_none() {
@@ -601,8 +679,8 @@ pub fn activate_extended_display(
     let _ = ensure_custom_mode(width, height, refresh_hz);
 
     if !enumerate_displays().iter().any(|d| d.is_vdd && !d.primary) {
-        let _ = send_vdd_command("SETDISPLAYCOUNT 1");
-        std::thread::sleep(std::time::Duration::from_millis(600));
+        // Do NOT send SETDISPLAYCOUNT/RELOAD_DRIVER/SETGPU here: those trigger ReloadDriver(hPipe)
+        // in mttvdd.dll and cause deterministic 0xc0000005 WUDFUnhandledException crashes.
         let rc = unsafe {
             SetDisplayConfig(
                 0,
@@ -615,7 +693,14 @@ pub fn activate_extended_display(
         if rc != 0 {
             return Err(format!("Windows SetDisplayConfig(EXTEND) failed with error code {rc}"));
         }
-        std::thread::sleep(std::time::Duration::from_millis(1200));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        while std::time::Instant::now() < deadline {
+            let current = enumerate_displays();
+            if current.iter().any(|d| (d.is_vdd || d.is_virtual) && !d.primary) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
     }
 
     let displays = enumerate_displays();
@@ -629,7 +714,7 @@ pub fn activate_extended_display(
                 .to_string()
         })?;
 
-    let _ = configure_display_mode(&vdisp.device_name, width, height, refresh_hz, orientation);
+    configure_display_mode(&vdisp.device_name, width, height, refresh_hz, orientation)?;
     EXTENDED_SESSION_ACTIVE.store(true, Ordering::Release);
 
     Ok(enumerate_displays()
@@ -696,9 +781,10 @@ pub fn configure_display_mode(
         unsafe {
             EnumDisplaySettingsW(name_w.as_ptr(), ENUM_CURRENT_SETTINGS, &mut fallback);
         }
-        fallback.dm_pels_width = width;
-        fallback.dm_pels_height = height;
-        fallback.dm_fields = DM_PELSWIDTH | DM_PELSHEIGHT;
+        fallback.dm_pels_width = target_w;
+        fallback.dm_pels_height = target_h;
+        fallback.dm_display_orientation = rot;
+        fallback.dm_fields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYORIENTATION;
         let rc2 = unsafe {
             ChangeDisplaySettingsExW(
                 name_w.as_ptr(),
@@ -721,6 +807,9 @@ pub fn configure_display_mode(
 #[cfg(target_os = "windows")]
 pub fn deactivate_extended_display() -> Result<(), String> {
     use win32::*;
+    let _topo_guard = TOPOLOGY_LOCK
+        .lock()
+        .map_err(|_| "Display topology lock poisoned".to_string())?;
     EXTENDED_SESSION_ACTIVE.store(false, Ordering::Release);
     let saved = SAVED_TOPOLOGY.lock().ok().and_then(|mut g| g.take());
     if let Some(cfg) = saved {
@@ -756,4 +845,121 @@ pub fn deactivate_extended_display() -> Result<(), String> {
 #[cfg(not(target_os = "windows"))]
 pub fn deactivate_extended_display() -> Result<(), String> {
     Ok(())
+}
+
+/// Repositions a monitor flush against the primary display edge (`left`, `right`, `top`, `bottom`)
+/// using Win32 `ChangeDisplaySettingsExW(DM_POSITION)` so Windows applies drag layout changes.
+#[cfg(target_os = "windows")]
+pub fn set_display_position(device_name: &str, side: &str) -> Result<Vec<DisplayInfo>, String> {
+    use win32::*;
+    let displays = enumerate_displays();
+    let target = displays
+        .iter()
+        .find(|d| d.device_name.eq_ignore_ascii_case(device_name))
+        .or_else(|| displays.iter().find(|d| (d.is_vdd || d.is_virtual) && !d.primary))
+        .cloned()
+        .ok_or_else(|| format!("Monitor '{device_name}' is not currently active in Windows."))?;
+    if target.primary {
+        return Err("Cannot reposition the primary monitor relative to itself.".into());
+    }
+    let primary = displays
+        .iter()
+        .find(|d| d.primary)
+        .cloned()
+        .ok_or_else(|| "No primary monitor found.".to_string())?;
+
+    let (pos_x, pos_y) = match side.trim().to_ascii_lowercase().as_str() {
+        "left" => (primary.x - target.width as i32, primary.y),
+        "right" => (primary.x + primary.width as i32, primary.y),
+        "top" | "above" => (primary.x, primary.y - target.height as i32),
+        "bottom" | "below" => (primary.x, primary.y + primary.height as i32),
+        other => return Err(format!("Unsupported side '{other}'. Use left, right, top, or bottom.")),
+    };
+
+    let name_w: Vec<u16> = target.device_name.encode_utf16().chain([0]).collect();
+    let mut mode: DevModeW = unsafe { std::mem::zeroed() };
+    mode.dm_size = std::mem::size_of::<DevModeW>() as u16;
+    if unsafe { EnumDisplaySettingsW(name_w.as_ptr(), ENUM_CURRENT_SETTINGS, &mut mode) } == 0 {
+        return Err(format!("Cannot read current display settings for {}", target.device_name));
+    }
+    mode.dm_position_x = pos_x;
+    mode.dm_position_y = pos_y;
+    mode.dm_fields = DM_POSITION;
+
+    const CDS_NORESET: u32 = 0x1000_0000;
+    let rc1 = unsafe {
+        ChangeDisplaySettingsExW(
+            name_w.as_ptr(),
+            &mut mode,
+            std::ptr::null_mut(),
+            CDS_UPDATEREGISTRY | CDS_NORESET,
+            std::ptr::null_mut(),
+        )
+    };
+    if rc1 != DISP_CHANGE_SUCCESSFUL {
+        return Err(format!("Windows rejected monitor position (code {rc1})."));
+    }
+    let rc2 = unsafe {
+        ChangeDisplaySettingsExW(
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+    if rc2 != DISP_CHANGE_SUCCESSFUL {
+        return Err(format!("Windows failed to apply monitor layout (code {rc2})."));
+    }
+    Ok(enumerate_displays())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn set_display_position(_device_name: &str, _side: &str) -> Result<Vec<DisplayInfo>, String> {
+    Err("Monitor repositioning is only supported on Windows.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocks_reload_driver_commands() {
+        assert!(is_forbidden_vdd_command("RELOAD_DRIVER"));
+        assert!(is_forbidden_vdd_command("SETDISPLAYCOUNT 1"));
+        assert!(is_forbidden_vdd_command("SETGPU auto"));
+        assert!(!is_forbidden_vdd_command("GETSETTINGS"));
+        assert!(!is_forbidden_vdd_command("PING"));
+    }
+
+    #[test]
+    fn decodes_getsettings_after_odd_utf8_log_prefix() {
+        let mut raw = b"vddlog: ok\n".to_vec(); // 11 bytes (odd!)
+        let reply = "SETTINGS width=1920 height=1080";
+        for unit in reply.encode_utf16() {
+            raw.extend_from_slice(&unit.to_le_bytes());
+        }
+        raw.extend_from_slice(&[0, 0]);
+        assert_eq!(decode_getsettings_reply(&raw), reply);
+    }
+
+    #[test]
+    fn xml_has_resolution_checks_same_block() {
+        let xml = r#"
+        <resolutions>
+            <resolution>
+                <width>1920</width>
+                <height>1080</height>
+                <refresh_rate>60</refresh_rate>
+            </resolution>
+            <resolution>
+                <width>1280</width>
+                <height>720</height>
+                <refresh_rate>60</refresh_rate>
+            </resolution>
+        </resolutions>"#;
+        assert!(xml_has_resolution(xml, 1920, 1080));
+        assert!(xml_has_resolution(xml, 1280, 720));
+        assert!(!xml_has_resolution(xml, 1920, 720));
+    }
 }

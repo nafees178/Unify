@@ -188,9 +188,17 @@ export function useUnifyAgent() {
         inFlight = false;
       }
     };
+    const onVisibility = () => {
+      if (!document.hidden) void tick();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     void tick();
     const timer = window.setInterval(() => void tick(), 2000);
-    return () => { cancelled = true; window.clearInterval(timer); };
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.clearInterval(timer);
+    };
   }, []);
 
   const saveNote = async (body: string): Promise<string | null> => {

@@ -80,7 +80,7 @@ export function ControlView({ peers, getLeaseStatus, grantLease, revokeLease, se
       <div className="card" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
         <div>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <ShieldCheck size={16} style={{ color: lease?.active ? "var(--ok)" : "var(--text-muted)" }} />
+            <ShieldCheck size={16} style={{ color: lease?.active ? "var(--connected)" : "var(--text-muted)" }} />
             <strong>Incoming remote input &amp; stylus lease</strong>
             <span className={`pill ${lease?.active ? "ok" : ""}`}>
               {lease?.active ? `Active (${remainingSec}s left)` : "Locked"}
