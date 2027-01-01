@@ -94,6 +94,7 @@ export interface MediaSession {
   peer_id: string;
   direction: "viewer" | "source";
   state: "pending" | "active" | "stopped" | "failed";
+  initiated_locally?: boolean;
   kind: string;
   codec: string;
   width: number;

@@ -253,7 +253,7 @@ export function RequestCenterDrawer({
 
   const handoffs = runtime?.pending_handoffs ?? [];
   const mediaRequests = (runtime?.media_sessions ?? []).filter(
-    s => s.direction === "source" && s.state === "pending",
+    s => s.direction === "source" && s.state === "pending" && !s.initiated_locally,
   );
   const activeSessions = (runtime?.media_sessions ?? []).filter(
     s => s.state === "active" || (s.direction === "viewer" && s.state === "pending"),

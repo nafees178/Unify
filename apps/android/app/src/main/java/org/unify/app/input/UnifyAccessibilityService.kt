@@ -409,13 +409,13 @@ class UnifyAccessibilityService : AccessibilityService() {
         return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
-    private fun performNormalizedTap(nx: Int, ny: Int): Boolean {
+    private fun performNormalizedTap(nx: Int, ny: Int, longPress: Boolean = false): Boolean {
         val (w, h) = screenSize()
         val x = (nx.coerceIn(0, 1000) / 1000f) * w
         val y = (ny.coerceIn(0, 1000) / 1000f) * h
         val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 45L)
-        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, if (longPress) 540L else 40L)
+        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, mainHandler)
     }
 
     private fun performScroll(dx: Int, dy: Int): Boolean {
@@ -831,6 +831,14 @@ class UnifyAccessibilityService : AccessibilityService() {
                 }
                 action == "middle_click" ->
                     true to "Acknowledged"
+                action.startsWith("long_press:") -> {
+                    val parts = action.removePrefix("long_press:").split(",").mapNotNull { it.toIntOrNull() }
+                    if (parts.size == 2) {
+                        svc.performNormalizedTap(parts[0], parts[1], longPress = true) to "Long-press dispatched"
+                    } else {
+                        false to "Invalid long_press coordinates"
+                    }
+                }
                 action.startsWith("swipe:") -> {
                     val parts = action.removePrefix("swipe:").split(",").mapNotNull { it.toIntOrNull() }
                     if (parts.size == 4) {

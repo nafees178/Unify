@@ -328,6 +328,7 @@ export function DisplayLayoutView({
   const [diagBackend, setDiagBackend] = useState("");
   const [diagEncoded, setDiagEncoded] = useState(0);
   const [diagTx, setDiagTx] = useState(0);
+  const [diagMonitorRes, setDiagMonitorRes] = useState("");
   const [showAdvancedExt, setShowAdvancedExt] = useState(false);
 
   // Seamless Edge-Crossing state
@@ -560,7 +561,7 @@ export function DisplayLayoutView({
     if (!fn) return null;
     try {
       const d = await fn<{
-        capture?: { phase?: string; capture_backend?: string; encoder?: string; frames_encoded?: number; frames_transmitted?: number; last_error?: string | null; ffmpeg_stderr?: string };
+        capture?: { phase?: string; capture_backend?: string; encoder?: string; monitor_width?: number; monitor_height?: number; frames_encoded?: number; frames_transmitted?: number; last_error?: string | null; ffmpeg_stderr?: string };
         session?: { state?: string; viewer_ready?: boolean; error?: string | null };
       }>("get_display_session_diagnostics", { sessionId: sid || null });
       if (d?.capture) {
@@ -568,6 +569,9 @@ export function DisplayLayoutView({
         const tx = d.capture.frames_transmitted ?? 0;
         setDiagBackend(d.capture.capture_backend || "");
         if (d.capture.encoder) setExtEncoder(d.capture.encoder);
+        if (d.capture.monitor_width && d.capture.monitor_height) {
+          setDiagMonitorRes(`${d.capture.monitor_width}×${d.capture.monitor_height}`);
+        }
         setDiagEncoded(enc);
         setDiagTx(tx);
         if (tx > 0 || enc > 0) {
@@ -1546,6 +1550,15 @@ export function DisplayLayoutView({
                   <option value={10000}>10 Mbps</option>
                   <option value={12000}>12 Mbps</option>
                 </select>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={extBusy}
+                  title="Restart the Virtual Display Driver (UAC) so newly selected custom resolutions like 1920×1356 load into Windows"
+                  onClick={() => void handleRestartVirtualDisplay()}
+                >
+                  <RotateCcw size={13} /> Apply &amp; restart driver
+                </button>
               </div>
             )}
 
@@ -1557,7 +1570,12 @@ export function DisplayLayoutView({
                   </span>
                 )}
                 <span className="telemetry-pill">
-                  Mode <strong>{extRes.replace("x", "×")} · {extFps} FPS</strong>
+                  Mode{" "}
+                  <strong>
+                    {diagMonitorRes && diagMonitorRes !== extRes.replace("x", "×")
+                      ? `${diagMonitorRes} (fallback for ${extRes.replace("x", "×")})`
+                      : `${extRes.replace("x", "×")} · ${extFps} FPS`}
+                  </strong>
                 </span>
                 <span className="telemetry-pill">
                   Frames <strong>{diagEncoded} enc / {diagTx} tx</strong>

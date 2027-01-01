@@ -80,8 +80,10 @@ fun RedesignedRemoteControlScreen(
     val peerId = peer?.optString("peer_id").orEmpty()
     val peerName = peer?.optString("name")?.takeIf { it.isNotBlank() } ?: "No PC connected"
     val online = peer?.optBoolean("online") == true
+    val isAndroidPeer = peer?.optString("device_type").orEmpty().lowercase() in setOf("phone", "tablet", "android")
     val rtt = if (peer != null && peer.has("rtt_ms") && !peer.isNull("rtt_ms")) "${peer.optInt("rtt_ms")} ms" else null
     var tab by remember { mutableIntStateOf(initialTab) }
+    var directTouch by remember(peerId) { mutableStateOf(isAndroidPeer) }
     var sensitivity by remember { mutableFloatStateOf(0.65f) }
     var controlError by remember { mutableStateOf<FriendlyError?>(null) }
     var typedText by remember { mutableStateOf("") }
@@ -205,32 +207,90 @@ fun RedesignedRemoteControlScreen(
 
             when (tab) {
                 0 -> {
+                    if (isAndroidPeer) {
+                        UnifySegmentedTabs(
+                            listOf("Direct Touch", "Pointer"),
+                            if (directTouch) 0 else 1,
+                        ) { directTouch = (it == 0) }
+                    }
                     val scale = 0.6f + sensitivity * 1.8f
-                    // Semantic theme-aware dotted trackpad surface
+                    var dragStartNx by remember { mutableIntStateOf(500) }
+                    var dragStartNy by remember { mutableIntStateOf(500) }
+                    var dragEndNx by remember { mutableIntStateOf(500) }
+                    var dragEndNy by remember { mutableIntStateOf(500) }
+                    // Semantic theme-aware dotted glass / trackpad surface
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(250.dp)
+                            .height(if (directTouch) 300.dp else 250.dp)
                             .clip(RoundedCornerShape(20.dp))
                             .background(touchpadSurface)
                             .border(1.dp, touchpadBorder, RoundedCornerShape(20.dp))
-                            .pointerInput(peerId, online, scale) {
+                            .pointerInput(peerId, online, directTouch) {
                                 detectTapGestures(
-                                    onTap = { send("left_click") },
-                                    onDoubleTap = { send("left_click"); send("left_click") },
-                                    onLongPress = { send("right_click") },
+                                    onTap = { offset ->
+                                        if (directTouch) {
+                                            val nx = ((offset.x / size.width.coerceAtLeast(1)) * 1000f).roundToInt().coerceIn(0, 1000)
+                                            val ny = ((offset.y / size.height.coerceAtLeast(1)) * 1000f).roundToInt().coerceIn(0, 1000)
+                                            send("tap", nx, ny)
+                                        } else {
+                                            send("left_click")
+                                        }
+                                    },
+                                    onDoubleTap = { offset ->
+                                        if (directTouch) {
+                                            val nx = ((offset.x / size.width.coerceAtLeast(1)) * 1000f).roundToInt().coerceIn(0, 1000)
+                                            val ny = ((offset.y / size.height.coerceAtLeast(1)) * 1000f).roundToInt().coerceIn(0, 1000)
+                                            send("tap", nx, ny)
+                                            send("tap", nx, ny)
+                                        } else {
+                                            send("left_click"); send("left_click")
+                                        }
+                                    },
+                                    onLongPress = { offset ->
+                                        if (directTouch) {
+                                            val nx = ((offset.x / size.width.coerceAtLeast(1)) * 1000f).roundToInt().coerceIn(0, 1000)
+                                            val ny = ((offset.y / size.height.coerceAtLeast(1)) * 1000f).roundToInt().coerceIn(0, 1000)
+                                            send("long_press:$nx,$ny")
+                                        } else {
+                                            send("right_click")
+                                        }
+                                    },
                                 )
                             }
-                            .pointerInput(peerId, online, scale) {
-                                detectDragGestures { change, dragAmount ->
-                                    change.consume()
-                                    val dx = (dragAmount.x * scale).roundToInt()
-                                    val dy = (dragAmount.y * scale).roundToInt()
-                                    if (dx != 0 || dy != 0) {
-                                        pendingDx.addAndGet(dx)
-                                        pendingDy.addAndGet(dy)
-                                    }
-                                }
+                            .pointerInput(peerId, online, scale, directTouch) {
+                                detectDragGestures(
+                                    onDragStart = { offset ->
+                                        if (directTouch) {
+                                            val nx = ((offset.x / size.width.coerceAtLeast(1)) * 1000f).roundToInt().coerceIn(0, 1000)
+                                            val ny = ((offset.y / size.height.coerceAtLeast(1)) * 1000f).roundToInt().coerceIn(0, 1000)
+                                            dragStartNx = nx; dragStartNy = ny
+                                            dragEndNx = nx; dragEndNy = ny
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        if (directTouch) {
+                                            val dist = hypot((dragEndNx - dragStartNx).toFloat(), (dragEndNy - dragStartNy).toFloat())
+                                            if (dist >= 25f) {
+                                                send("swipe:$dragStartNx,$dragStartNy,$dragEndNx,$dragEndNy")
+                                            }
+                                        }
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        if (directTouch) {
+                                            dragEndNx = ((change.position.x / size.width.coerceAtLeast(1)) * 1000f).roundToInt().coerceIn(0, 1000)
+                                            dragEndNy = ((change.position.y / size.height.coerceAtLeast(1)) * 1000f).roundToInt().coerceIn(0, 1000)
+                                        } else {
+                                            val dx = (dragAmount.x * scale).roundToInt()
+                                            val dy = (dragAmount.y * scale).roundToInt()
+                                            if (dx != 0 || dy != 0) {
+                                                pendingDx.addAndGet(dx)
+                                                pendingDy.addAndGet(dy)
+                                            }
+                                        }
+                                    },
+                                )
                             },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -250,33 +310,30 @@ fun RedesignedRemoteControlScreen(
                             UnifyGlyph(UnifyIcon.Touch, MaterialTheme.colorScheme.onSurfaceVariant, 34.dp)
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                "Swipe to move cursor",
+                                if (directTouch) "Touch & swipe like the real screen" else "Swipe to move cursor",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Text(
-                                "Tap to click · Hold for right click",
+                                if (directTouch) "Tap · Hold for long-press · Swipe for gestures"
+                                else "Tap to click · Hold for right click",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = sem.textMuted,
                             )
                         }
                     }
 
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { send("left_click") }, modifier = Modifier.weight(1f)) { Text("Left click") }
-                        OutlinedButton(onClick = { send("right_click") }, modifier = Modifier.weight(1f)) { Text("Right click") }
+                    if (!isAndroidPeer) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { send("left_click") }, modifier = Modifier.weight(1f)) { Text("Left click") }
+                            OutlinedButton(onClick = { send("right_click") }, modifier = Modifier.weight(1f)) { Text("Right click") }
+                        }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedButton(onClick = { send("back") }, modifier = Modifier.weight(1f)) { Text("Back") }
                         OutlinedButton(onClick = { send("home") }, modifier = Modifier.weight(1f)) { Text("Home") }
                         OutlinedButton(onClick = { send("recents") }, modifier = Modifier.weight(1f)) { Text("Recents") }
                         OutlinedButton(onClick = { send("notifications") }, modifier = Modifier.weight(1f)) { Text("Notifs") }
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(onClick = { send("swipe:500,850,500,250") }, modifier = Modifier.weight(1f)) { Text("Swipe ↑") }
-                        OutlinedButton(onClick = { send("swipe:500,250,500,850") }, modifier = Modifier.weight(1f)) { Text("Swipe ↓") }
-                        OutlinedButton(onClick = { send("swipe:820,500,180,500") }, modifier = Modifier.weight(1f)) { Text("Swipe ←") }
-                        OutlinedButton(onClick = { send("swipe:180,500,820,500") }, modifier = Modifier.weight(1f)) { Text("Swipe →") }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         UnifyQuickTile(UnifyIcon.Keyboard, "Type", Modifier.weight(1f)) { tab = 1 }

@@ -488,7 +488,7 @@ export function App() {
   const pendingCount =
     pendingPairings.length +
     (runtime?.pending_handoffs.length ?? 0) +
-    ((runtime?.media_sessions ?? []).filter(s => s.direction === "source" && s.state === "pending").length);
+    ((runtime?.media_sessions ?? []).filter(s => s.direction === "source" && s.state === "pending" && !s.initiated_locally).length);
 
   const current = WINDOWS_ROUTES.find(r => r.id === activeId) ?? WINDOWS_ROUTES[0];
   const primaryRoutes = WINDOWS_ROUTES.filter(r => r.section === "primary");
@@ -838,6 +838,7 @@ export function App() {
               s =>
                 s.direction === "source" &&
                 s.state === "pending" &&
+                !s.initiated_locally &&
                 (s.kind === "windows_display" || s.kind === "windows_audio") &&
                 !dismissedMediaIds[s.session_id],
             ) ?? null;

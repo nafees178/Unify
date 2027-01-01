@@ -17,6 +17,8 @@ pub struct MediaSessionView {
     pub state: String,
     #[serde(default)]
     pub viewer_ready: bool,
+    #[serde(default)]
+    pub initiated_locally: bool,
     pub kind: String,
     pub codec: String,
     pub width: u32,
@@ -45,6 +47,7 @@ struct Session {
     request: v1::MediaRequest,
     state: &'static str,
     viewer_ready: bool,
+    initiated_locally: bool,
     packets: VecDeque<MediaPacketView>,
     last_sequence: Option<u64>,
     waiting_key: bool,
@@ -55,13 +58,13 @@ struct Session {
 }
 
 impl Session {
-    fn new(peer: PeerId, request: v1::MediaRequest) -> Self {
-        Self { peer, request, state: "pending", viewer_ready: false, packets: VecDeque::new(), last_sequence: None, waiting_key: true, frames: 0, dropped: 0, bytes: 0, error: None }
+    fn new(peer: PeerId, request: v1::MediaRequest, initiated_locally: bool) -> Self {
+        Self { peer, request, state: "pending", viewer_ready: false, initiated_locally, packets: VecDeque::new(), last_sequence: None, waiting_key: true, frames: 0, dropped: 0, bytes: 0, error: None }
     }
     fn id(&self) -> String { hex::encode(&self.request.media_id) }
     fn alive(&self) -> bool { self.state == "active" || self.state == "pending" && self.request.expires_at_ms > Utc::now().timestamp_millis() }
     fn view(&self, direction: &str) -> MediaSessionView {
-        MediaSessionView { session_id: self.id(), peer_id: self.peer.to_hex(), direction: direction.into(), state: if self.alive() || self.state == "failed" { self.state } else { "stopped" }.into(), viewer_ready: self.viewer_ready, kind: self.request.kind.clone(), codec: self.request.codec.clone(), width: self.request.width, height: self.request.height, fps: self.request.fps, bitrate_kbps: self.request.bitrate_kbps, sample_rate_hz: self.request.sample_rate_hz, channels: self.request.channels, packet_ms: self.request.packet_ms, frames: self.frames, dropped_frames: self.dropped, bytes_received: self.bytes, error: self.error.clone() }
+        MediaSessionView { session_id: self.id(), peer_id: self.peer.to_hex(), direction: direction.into(), state: if self.alive() || self.state == "failed" { self.state } else { "stopped" }.into(), viewer_ready: self.viewer_ready, initiated_locally: self.initiated_locally, kind: self.request.kind.clone(), codec: self.request.codec.clone(), width: self.request.width, height: self.request.height, fps: self.request.fps, bitrate_kbps: self.request.bitrate_kbps, sample_rate_hz: self.request.sample_rate_hz, channels: self.request.channels, packet_ms: self.request.packet_ms, frames: self.frames, dropped_frames: self.dropped, bytes_received: self.bytes, error: self.error.clone() }
     }
     fn stop(&mut self) { if self.error.is_none() { self.state = "stopped"; } self.packets.clear(); }
     fn push(&mut self, packet: v1::MediaPacket) -> Result<(), UnifyError> {
@@ -279,7 +282,7 @@ impl PeerRuntime {
             {
                 return Err(UnifyError::Busy("an extended display session is already active for this device".into()));
             }
-            st.media.sources.insert(id.clone(), Session::new(peer, request.clone()));
+            st.media.sources.insert(id.clone(), Session::new(peer, request.clone(), true));
         }
         let result = async {
             let mut tls = self.connect_trusted_peer(peer).await?;
@@ -317,7 +320,7 @@ impl PeerRuntime {
             {
                 return Err(UnifyError::Busy("another session of this type is already active for this device".into()));
             }
-            st.media.viewers.insert(id.clone(), Session::new(peer, request.clone()));
+            st.media.viewers.insert(id.clone(), Session::new(peer, request.clone(), true));
         }
         let result = async {
             let mut tls = self.connect_trusted_peer(peer).await?;
@@ -353,7 +356,7 @@ impl PeerRuntime {
             if st.media.viewers.values().any(|s| s.alive() && s.request.kind == "windows_display") {
                 return Err(UnifyError::Busy("another display viewer session is already active".into()));
             }
-            st.media.viewers.insert(req_id, Session::new(sender, request));
+            st.media.viewers.insert(req_id, Session::new(sender, request, false));
             return Ok(());
         }
         let supported = match request.kind.as_str() {
@@ -365,7 +368,7 @@ impl PeerRuntime {
         if st.media.sources.values().any(|s| s.alive() && s.peer == sender && s.request.kind == request.kind) {
             return Err(UnifyError::Busy("a matching capture request is already active for this device".into()));
         }
-        st.media.sources.insert(req_id, Session::new(sender, request));
+        st.media.sources.insert(req_id, Session::new(sender, request, false));
         Ok(())
     }
 
@@ -614,7 +617,7 @@ mod tests {
     #[test]
     fn overflow_with_keyframe_keeps_new_keyframe() {
         let peer = PeerId([9u8; 32]);
-        let mut session = Session::new(peer, sample_display_request(Utc::now().timestamp_millis() + 60_000));
+        let mut session = Session::new(peer, sample_display_request(Utc::now().timestamp_millis() + 60_000), false);
         session.state = "active";
         // Push initial keyframe + fill to MAX_BUFFER_PACKETS (32)
         session.push(v1::MediaPacket { media_id: vec![1; 16], sequence: 0, timestamp_us: 0, key_frame: true, encoded: vec![0, 0, 0, 1, 0x65] }).unwrap();
