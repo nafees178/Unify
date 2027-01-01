@@ -107,6 +107,7 @@ class UnifyDisplayViewerActivity : Activity(), SurfaceHolder.Callback {
     private var trackpadMode = false
     private var fillScreen = false
     private var hudPinned = false
+    private var audioSessionId: String? = null
     private var orientationMode = OrientationMode.AUTO
     private var techExpanded = false
 
@@ -130,6 +131,7 @@ class UnifyDisplayViewerActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var modeToggleBtn: TextView
     private lateinit var rotateBtn: TextView
     private lateinit var fitToggleBtn: TextView
+    private lateinit var audioBtn: TextView
     private lateinit var pinBtn: TextView
 
     // Plain-English failure card
@@ -386,6 +388,12 @@ class UnifyDisplayViewerActivity : Activity(), SurfaceHolder.Callback {
         }
         pill.addView(fitToggleBtn, hudBtnParams())
 
+        audioBtn = buildPillButton("Audio", COLOR_PILL_BG, 0, COLOR_MUTED) {
+            toggleStreamAudio()
+            showHudPill(autoHide = true)
+        }
+        pill.addView(audioBtn, hudBtnParams())
+
         pinBtn = buildPillButton("Pin", COLOR_PILL_BG, 0, COLOR_MUTED) {
             hudPinned = !hudPinned
             pinBtn.background = roundedBg(if (hudPinned) COLOR_ACCENT_SOFT else COLOR_PILL_BG, if (hudPinned) COLOR_ACCENT else 0, if (hudPinned) 1 else 0, 999f)
@@ -574,6 +582,44 @@ class UnifyDisplayViewerActivity : Activity(), SurfaceHolder.Callback {
             params.height = fitH
             params.gravity = Gravity.CENTER
             surfaceView.layoutParams = params
+        }
+    }
+
+    private fun toggleStreamAudio() {
+        val current = audioSessionId
+        if (current != null) {
+            audioSessionId = null
+            audioBtn.text = "Audio"
+            audioBtn.setTextColor(COLOR_MUTED)
+            runCatching { UnifyCoreBridge.nativeStopMediaSession(current) }
+            runCatching { org.unify.app.audio.UnifyAudioSessionService.stop(this) }
+            return
+        }
+        if (peerId.isEmpty()) return
+        audioBtn.text = "Audio…"
+        audioBtn.setTextColor(Color.WHITE)
+        scope.launch {
+            val res = runCatching { UnifyCoreBridge.nativeRequestAudio(peerId) }
+                .getOrElse { e -> "error:${e.message}" }
+            runOnUiThread {
+                if (stopped || isFinishing) return@runOnUiThread
+                if (res.startsWith("error:")) {
+                    audioBtn.text = "Audio"
+                    audioBtn.setTextColor(COLOR_MUTED)
+                    showInputErrorBanner("Audio unavailable for this device")
+                } else {
+                    audioSessionId = res
+                    audioBtn.text = "Audio On"
+                    audioBtn.setTextColor(COLOR_LIVE)
+                    runCatching { org.unify.app.audio.UnifyAudioSessionService.start(this@UnifyDisplayViewerActivity, res, false) }
+                        .onFailure {
+                            audioSessionId = null
+                            audioBtn.text = "Audio"
+                            audioBtn.setTextColor(COLOR_MUTED)
+                            runCatching { UnifyCoreBridge.nativeStopMediaSession(res) }
+                        }
+                }
+            }
         }
     }
 
@@ -1122,24 +1168,16 @@ class UnifyDisplayViewerActivity : Activity(), SurfaceHolder.Callback {
                     decoder = codec
                 }
 
-                // Notify Windows that our Surface & MediaCodec decoder are ready before capture starts.
+                // Notify Windows (best-effort) that our Surface & MediaCodec decoder are ready.
+                // Do NOT abort with "Could not reach your PC" on pending Android-initiated display
+                // offers or Android-to-Android mirrors where display_ready is not required.
                 val startAtMs = SystemClock.elapsedRealtime()
                 updateLoadingUi(ViewerPhase.BUFFERING, 0L, null)
-                if (peerId.isNotEmpty()) {
-                    val readyRes = runCatching {
-                        UnifyCoreBridge.nativeSendPeerInput(peerId, "display_ready:$sessionId", 0, 0)
-                    }.getOrElse { e -> "error:${e.message ?: e.javaClass.simpleName}" }
-                    if (readyRes.startsWith("error:")) {
-                        showFailure(
-                            "Could not reach your PC",
-                            "Make sure your PC is online and approve Extend Display if prompted.",
-                            "display_ready failed: ${readyRes.removePrefix("error:").trim().take(160)}",
-                        )
-                        return@launch
-                    }
-                }
+                var readyAcked = false
+                var readyUnsupported = false
+                var lastReadyAttemptMs = 0L
 
-                val firstFrameDeadlineMs = 25_000L
+                val firstFrameDeadlineMs = 45_000L
                 var lastStateCheckMs = 0L
                 var lastLoadingTickMs = 0L
                 var awaitingKeyframe = true
@@ -1153,15 +1191,27 @@ class UnifyDisplayViewerActivity : Activity(), SurfaceHolder.Callback {
                     val nowMs = SystemClock.elapsedRealtime()
                     val elapsedMs = nowMs - startAtMs
 
+                    if (!readyAcked && !readyUnsupported && peerId.isNotEmpty() && framesRendered == 0L && nowMs - lastReadyAttemptMs >= 1_500L) {
+                        lastReadyAttemptMs = nowMs
+                        val readyRes = runCatching {
+                            UnifyCoreBridge.nativeSendPeerInput(peerId, "display_ready:$sessionId", 0, 0)
+                        }.getOrElse { e -> "error:${e.message ?: e.javaClass.simpleName}" }
+                        when {
+                            !readyRes.startsWith("error:") -> readyAcked = true
+                            readyRes.contains("Unsupported", ignoreCase = true) ||
+                                readyRes.contains("ERROR_CODE_UNSUPPORTED", ignoreCase = true) -> readyUnsupported = true
+                        }
+                    }
+
                     if (nowMs - lastStateCheckMs >= 400L) {
                         lastStateCheckMs = nowMs
                         val state = runCatching { UnifyCoreBridge.nativeMediaSessionState(sessionId) }.getOrDefault("")
                         if (state == "failed" || state == "stopped" || state.isEmpty()) {
                             val err = runCatching { UnifyCoreBridge.nativeMediaSessionError(sessionId) }.getOrDefault("")
                             val (title, hint) = when {
-                                state == "failed" -> "PC display capture failed" to "Check Virtual Display Driver & Requests on your PC, then reconnect."
-                                framesRendered > 0L -> "Extended display ended" to "The PC closed this extended display session."
-                                else -> "Session ended early" to "Your PC ended the session before the first frame arrived."
+                                state == "failed" -> "Display capture failed" to "Check Virtual Display Driver & approve Extend Display on your PC, then reconnect."
+                                framesRendered > 0L -> "Display session ended" to "The other device closed this session."
+                                else -> "Session ended early" to "The other device declined or ended the session before the first frame arrived."
                             }
                             val details = buildString {
                                 append("state=$state rx=$framesReceived dec=$framesDecoded ren=$framesRendered dropBig=$framesDroppedOversize")
@@ -1172,9 +1222,9 @@ class UnifyDisplayViewerActivity : Activity(), SurfaceHolder.Callback {
                         }
                         if (framesRendered == 0L && elapsedMs > firstFrameDeadlineMs) {
                             showFailure(
-                                "Connection timed out",
-                                "No video frame arrived from your PC after 25 seconds. Confirm Extend Display is approved and Virtual Display Driver is running.",
-                                "timeout=25s rx=$framesReceived dec=$framesDecoded ren=$framesRendered dropBig=$framesDroppedOversize",
+                                "Waiting timed out",
+                                "No video frame arrived after 45 seconds. Approve the prompt on the other device and confirm both are on the same Wi-Fi.",
+                                "timeout=45s rx=$framesReceived dec=$framesDecoded ren=$framesRendered dropBig=$framesDroppedOversize",
                             )
                             break
                         }
@@ -1305,6 +1355,11 @@ class UnifyDisplayViewerActivity : Activity(), SurfaceHolder.Callback {
         inputWorkerJob?.cancel()
         if (sessionId.isNotEmpty()) {
             runCatching { UnifyCoreBridge.nativeStopMediaSession(sessionId) }
+        }
+        audioSessionId?.let { aid ->
+            audioSessionId = null
+            runCatching { UnifyCoreBridge.nativeStopMediaSession(aid) }
+            runCatching { org.unify.app.audio.UnifyAudioSessionService.stop(this) }
         }
         releaseDecoder()
         finish()

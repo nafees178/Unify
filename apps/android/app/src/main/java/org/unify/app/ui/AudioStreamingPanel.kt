@@ -46,9 +46,13 @@ fun AudioStreamingPanel(peer: JSONObject?, sessions: List<JSONObject>, onStatus:
     val windows = peer?.optString("device_type") in setOf("desktop", "laptop", "windows")
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Audio streaming", style = MaterialTheme.typography.titleMedium)
+            Text("Audio sharing", style = MaterialTheme.typography.titleMedium)
             Text(peer?.optString("name") ?: "Select a paired Windows computer")
-            Text("Listen to Windows playback after the computer accepts your request.")
+            Text(
+                if (windows) "Play this PC's audio (games, videos, calls, or a second monitor) straight on this device, or use this device as a wireless mic for your PC."
+                else "Direct audio playback currently streams from a Windows PC. Select your PC to listen to PC audio, or start Wireless Mic from your PC's Camera & Mic page.",
+                style = MaterialTheme.typography.bodySmall,
+            )
             Button(enabled = windows && peer?.optBoolean("online") == true && session == null && !busy, onClick = {
                 val id = peerId ?: return@Button
                 busy = true
@@ -61,6 +65,10 @@ fun AudioStreamingPanel(peer: JSONObject?, sessions: List<JSONObject>, onStatus:
                     busy = false
                 }
             }) { Text("Listen to PC audio") }
+            Text(
+                "To send this device's microphone to your PC, open Unify on Windows → Camera & Mic → Start mic (or approve the prompt here when Windows requests it).",
+                style = MaterialTheme.typography.bodySmall,
+            )
             if (session != null) {
                 Text("Audio session: ${session.optString("state")}")
                 OutlinedButton(onClick = { UnifyCoreBridge.nativeStopMediaSession(session.optString("session_id")); UnifyAudioSessionService.stop(context) }) { Text("Stop audio") }
