@@ -21,6 +21,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.DisplayMetrics
+import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -190,7 +191,11 @@ class UnifyAccessibilityService : AccessibilityService() {
             gravity = Gravity.TOP or Gravity.START
             x = (cursorX - view.hotspotX).roundToInt()
             y = (cursorY - view.hotspotY).roundToInt()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                fitInsetsTypes = 0
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
@@ -201,8 +206,10 @@ class UnifyAccessibilityService : AccessibilityService() {
             cursorParams = lp
             overlayAttached = true
             view.visibility = View.VISIBLE
+            Log.i("UnifyEdge", "Floating cursor overlay attached (${lp.x},${lp.y})")
             true
-        }.getOrElse {
+        }.getOrElse { err ->
+            Log.e("UnifyEdge", "Failed to attach floating cursor overlay", err)
             overlayAttached = false
             false
         }
@@ -264,15 +271,19 @@ class UnifyAccessibilityService : AccessibilityService() {
         ).coerceAtLeast(4f)
 
         val (startX, startY) = when (normalizedEdge) {
-            "right" -> (w - edgeInset) to (ratio * (h - 1))
-            "top" -> (ratio * (w - 1)) to edgeInset
-            "bottom" -> (ratio * (w - 1)) to (h - edgeInset)
+            // Mirror the PC edge onto the facing edge of this device (Universal Control physics):
+            // leaving PC's top enters this device's bottom, leaving PC's right enters this device's left, etc.
+            "right" -> edgeInset to (ratio * (h - 1))
+            "left" -> (w - edgeInset) to (ratio * (h - 1))
+            "top" -> (ratio * (w - 1)) to (h - edgeInset)
+            "bottom" -> (ratio * (w - 1)) to edgeInset
             else -> edgeInset to (ratio * (h - 1))
         }
         enteredEdge = normalizedEdge
         cursorX = startX.coerceIn(0f, (w - 1).toFloat())
         cursorY = startY.coerceIn(0f, (h - 1).toFloat())
         activeDragCancelled = false
+        Log.i("UnifyEdge", "edge_enter=$normalizedEdge norm=$normY -> (${cursorX.toInt()},${cursorY.toInt()}) in ${w}x${h}")
 
         var shown = true
         runOnMain {
@@ -323,7 +334,10 @@ class UnifyAccessibilityService : AccessibilityService() {
                 rescheduleIdleHide()
             }
         }
-        val path = Path().apply { moveTo(x, y) }
+        val path = Path().apply {
+            moveTo(x, y)
+            lineTo(x + 0.5f, y + 0.5f)
+        }
         val durationMs = if (longPress) 520L else 45L
         val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
         return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
@@ -631,10 +645,7 @@ class UnifyAccessibilityService : AccessibilityService() {
                 it in setOf("left", "right", "top", "bottom")
             } ?: "left"
             val explicitNorm = parts.getOrNull(1)?.toIntOrNull()
-            val normPos = explicitNorm ?: when (edge) {
-                "top", "bottom" -> if (dx != 0 || dy == 0) dx else dy
-                else -> if (dy != 0 || dx == 0) dy else dx
-            }
+            val normPos = explicitNorm ?: if (dy in 0..1000) dy else dx.coerceIn(0, 1000)
             val ok = svc.showEdgeEnter(edge, normPos)
             return ok to if (ok) "Cursor entered ($edge)" else "Screen is off or locked"
         }

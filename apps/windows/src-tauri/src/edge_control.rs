@@ -21,9 +21,13 @@ use unify_core::PeerRuntime;
 use unify_types::PeerId;
 
 pub const SWITCH_CORNER_DEADZONE_PX: i32 = 36;
-pub const SWITCH_DWELL_MS: u64 = 200;
+pub const SWITCH_DWELL_MS: u64 = 150;
+pub const EDGE_BAND_PX: i32 = 4;
 const MOVE_COALESCE_INTERVAL: Duration = Duration::from_millis(16); // ~60 Hz
-const SEND_TIMEOUT: Duration = Duration::from_millis(800);
+const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(30); // tick dwell even when mouse is still!
+const REENTRY_COOLDOWN: Duration = Duration::from_millis(450);
+const SEND_TIMEOUT: Duration = Duration::from_millis(1200);
+const ENTER_SEND_TIMEOUT: Duration = Duration::from_millis(3000); // allow cold mTLS 1.3 handshake + Android round-trip
 const VK_HOME: u32 = 0x24;
 const VK_ESCAPE: u32 = 0x1B;
 const VK_L: u32 = 0x4C;
@@ -108,22 +112,22 @@ pub fn detect_edge_hit(x: i32, y: i32, rect: ScreenRect) -> Option<EdgeHit> {
     let norm_y = (((y - rect.top) as i64 * 1000) / (height.max(1) as i64)).clamp(0, 1000) as i32;
     let norm_x = (((x - rect.left) as i64 * 1000) / (width.max(1) as i64)).clamp(0, 1000) as i32;
 
-    if x <= rect.left + 1 && y >= y_min && y <= y_max {
+    if x <= rect.left + EDGE_BAND_PX && y >= y_min && y <= y_max {
         Some(EdgeHit {
             edge: "left",
             norm_pos_1000: norm_y,
         })
-    } else if x >= rect.right - 2 && y >= y_min && y <= y_max {
+    } else if x >= rect.right - 1 - EDGE_BAND_PX && y >= y_min && y <= y_max {
         Some(EdgeHit {
             edge: "right",
             norm_pos_1000: norm_y,
         })
-    } else if y <= rect.top + 1 && x >= x_min && x <= x_max {
+    } else if y <= rect.top + EDGE_BAND_PX && x >= x_min && x <= x_max {
         Some(EdgeHit {
             edge: "top",
             norm_pos_1000: norm_x,
         })
-    } else if y >= rect.bottom - 2 && x >= x_min && x <= x_max {
+    } else if y >= rect.bottom - 1 - EDGE_BAND_PX && x >= x_min && x <= x_max {
         Some(EdgeHit {
             edge: "bottom",
             norm_pos_1000: norm_x,
@@ -514,6 +518,27 @@ fn parse_peer_hex(hex_str: &str) -> Option<PeerId> {
     PeerId::from_bytes(&bytes).ok()
 }
 
+fn dispatch_input_with_timeout(
+    tokio_handle: &tokio::runtime::Handle,
+    peer_rt: &PeerRuntime,
+    peer_id: PeerId,
+    action: &str,
+    dx: i32,
+    dy: i32,
+    timeout: Duration,
+) -> Result<(), String> {
+    tokio_handle
+        .block_on(async {
+            tokio::time::timeout(
+                timeout,
+                peer_rt.send_input_command(peer_id, action, dx, dy),
+            )
+            .await
+        })
+        .map_err(|_| "Timed out sending edge-control event to peer.".to_string())?
+        .map_err(|e| e.to_string())
+}
+
 fn dispatch_input(
     tokio_handle: &tokio::runtime::Handle,
     peer_rt: &PeerRuntime,
@@ -522,13 +547,24 @@ fn dispatch_input(
     dx: i32,
     dy: i32,
 ) -> Result<(), String> {
-    tokio_handle
-        .block_on(tokio::time::timeout(
-            SEND_TIMEOUT,
-            peer_rt.send_input_command(peer_id, action, dx, dy),
-        ))
-        .map_err(|_| "Timed out sending edge-control event to peer.".to_string())?
-        .map_err(|e| e.to_string())
+    dispatch_input_with_timeout(tokio_handle, peer_rt, peer_id, action, dx, dy, SEND_TIMEOUT)
+}
+
+fn append_edge_log(line: &str) {
+    let path = layout_path().with_file_name("edge_debug.log");
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if let Ok(meta) = std::fs::metadata(&path) {
+        if meta.len() > 64 * 1024 {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        use std::io::Write;
+        let _ = writeln!(f, "[{ts}] {line}");
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -537,21 +573,38 @@ fn run_worker(
     peer_rt: PeerRuntime,
     tokio_handle: tokio::runtime::Handle,
 ) {
+    // CRITICAL: Match Per-Monitor DPI v2 coordinate space with WH_MOUSE_LL hook thread!
+    // Without this, 125%/150% laptops read logical GetSystemMetrics (e.g. 1536x864) while
+    // mouse hooks report physical pixels (1920x1080), breaking anchors & edge detection.
+    win32::enable_per_monitor_dpi();
+
     let mut dwell = DwellTracker::default();
     let mut active_peer: Option<(PeerId, String, String, String)> = None; // (id, hex, name, edge)
     let mut accum_dx = 0i32;
     let mut accum_dy = 0i32;
+    let mut return_accum_x = 0i32;
+    let mut return_accum_y = 0i32;
     let mut last_move_sent = Instant::now();
+    let mut last_leave_at = Instant::now() - REENTRY_COOLDOWN;
+    let mut last_leave_edge: Option<String> = None;
     let mut last_pos: Option<(i32, i32)> = None;
+    let mut last_seen_cursor: Option<(i32, i32)> = None;
 
     let leave_remote = |active: &mut Option<(PeerId, String, String, String)>,
                         dwell_t: &mut DwellTracker,
+                        leave_at: &mut Instant,
+                        leave_edge: &mut Option<String>,
                         err: Option<String>| {
         REMOTE_ACTIVE.store(false, Ordering::Release);
         win32::unclip_cursor();
         dwell_t.reset();
-        if let Some((pid, _, _, _)) = active.take() {
+        if let Some((pid, _, name, edge)) = active.take() {
+            append_edge_log(&format!("LEAVE {edge} <- {name}{}", err.as_deref().map(|e| format!(" err={e}")).unwrap_or_default()));
+            *leave_at = Instant::now();
+            *leave_edge = Some(edge);
             let _ = dispatch_input(&tokio_handle, &peer_rt, pid, "edge_leave", 0, 0);
+        } else if let Some(ref e) = err {
+            append_edge_log(&format!("ERR {e}"));
         }
         if let Ok(mut g) = SHARED.lock() {
             g.active_peer_id = None;
@@ -563,24 +616,151 @@ fn run_worker(
         }
     };
 
-    while let Ok(evt) = rx.recv() {
+    let try_dwell_check = |x: i32,
+                           y: i32,
+                           ts_ms: u64,
+                           dwell_t: &mut DwellTracker,
+                           active: &mut Option<(PeerId, String, String, String)>,
+                           last_p: &mut Option<(i32, i32)>,
+                           adx: &mut i32,
+                           ady: &mut i32,
+                           rax: &mut i32,
+                           ray: &mut i32,
+                           leave_at: &mut Instant,
+                           leave_edge: &mut Option<String>| {
+        if active.is_some() || EDGE_LOCKED.load(Ordering::Acquire) || !ENABLED.load(Ordering::Acquire) {
+            dwell_t.reset();
+            return;
+        }
+        let rect = win32::virtual_screen_rect();
+        let hit = detect_edge_hit(x, y, rect);
+        if let Some(ref h) = hit {
+            if leave_edge.as_deref() == Some(h.edge) && leave_at.elapsed() < REENTRY_COOLDOWN {
+                dwell_t.reset();
+                return;
+            }
+        } else if leave_at.elapsed() >= REENTRY_COOLDOWN {
+            *leave_edge = None;
+        }
+        if let Some(triggered) = dwell_t.update(hit, ts_ms) {
+            if let Ok(mut g) = SHARED.lock() {
+                g.last_edge_triggered = Some(format!("{} (pos={})", triggered.edge, triggered.norm_pos_1000));
+            }
+            let rule_opt = SHARED.lock().ok().and_then(|mut g| {
+                ensure_loaded(&mut g);
+                g.rules
+                    .iter()
+                    .find(|r| r.enabled && r.edge == triggered.edge)
+                    .cloned()
+            });
+            let Some(rule) = rule_opt else {
+                append_edge_log(&format!("HIT {} (no enabled rule) rect={}..{}x{}..{} at ({x},{y})", triggered.edge, rect.left, rect.right, rect.top, rect.bottom));
+                return;
+            };
+            let Some(pid) = parse_peer_hex(&rule.peer_id) else {
+                let msg = format!("Invalid peer_id in edge rule: {}", rule.peer_id);
+                append_edge_log(&msg);
+                if let Ok(mut g) = SHARED.lock() {
+                    g.last_error = Some(msg);
+                }
+                return;
+            };
+            let action = format!("edge_enter:{}", triggered.edge);
+            append_edge_log(&format!("ENTER_TRY {} -> {} ({x},{y}) rect={}..{}x{}..{}", triggered.edge, rule.peer_name, rect.left, rect.right, rect.top, rect.bottom));
+            match dispatch_input_with_timeout(
+                &tokio_handle,
+                &peer_rt,
+                pid,
+                &action,
+                edge_code(triggered.edge),
+                triggered.norm_pos_1000,
+                ENTER_SEND_TIMEOUT,
+            ) {
+                Ok(()) => {
+                    append_edge_log(&format!("ENTER_OK {} -> {}", triggered.edge, rule.peer_name));
+                    let ax = (rect.left + rect.right) / 2;
+                    let ay = (rect.top + rect.bottom) / 2;
+                    ANCHOR_X.store(ax, Ordering::Release);
+                    ANCHOR_Y.store(ay, Ordering::Release);
+                    win32::set_cursor_pos(ax, ay);
+                    *last_p = Some((ax, ay));
+                    *adx = 0;
+                    *ady = 0;
+                    *rax = 0;
+                    *ray = 0;
+                    *active = Some((
+                        pid,
+                        rule.peer_id.clone(),
+                        rule.peer_name.clone(),
+                        triggered.edge.to_string(),
+                    ));
+                    REMOTE_ACTIVE.store(true, Ordering::Release);
+                    if let Ok(mut g) = SHARED.lock() {
+                        g.active_peer_id = Some(rule.peer_id);
+                        g.active_peer_name = Some(rule.peer_name);
+                        g.active_edge = Some(triggered.edge.to_string());
+                        g.last_error = None;
+                    }
+                }
+                Err(e) => {
+                    leave_remote(active, dwell_t, leave_at, leave_edge, Some(e));
+                }
+            }
+        }
+    };
+
+    append_edge_log(&format!("WORKER_START rect={:?}", win32::virtual_screen_rect()));
+    loop {
+        let evt = match rx.recv_timeout(WORKER_POLL_INTERVAL) {
+            Ok(e) => e,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                // CRITICAL: Keep ticking dwell timer even when cursor sits motionless at the edge!
+                if active_peer.is_none() && ENABLED.load(Ordering::Acquire) && !EDGE_LOCKED.load(Ordering::Acquire) {
+                    if let Some((lx, ly)) = win32::get_cursor_pos().or(last_seen_cursor) {
+                        LAST_CURSOR_X.store(lx, Ordering::Relaxed);
+                        LAST_CURSOR_Y.store(ly, Ordering::Relaxed);
+                        let ts_ms = win32::tick_count_ms();
+                        try_dwell_check(
+                            lx,
+                            ly,
+                            ts_ms,
+                            &mut dwell,
+                            &mut active_peer,
+                            &mut last_pos,
+                            &mut accum_dx,
+                            &mut accum_dy,
+                            &mut return_accum_x,
+                            &mut return_accum_y,
+                            &mut last_leave_at,
+                            &mut last_leave_edge,
+                        );
+                    }
+                }
+                continue;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        };
         match evt {
             HookEvent::Shutdown => {
-                leave_remote(&mut active_peer, &mut dwell, None);
+                leave_remote(&mut active_peer, &mut dwell, &mut last_leave_at, &mut last_leave_edge, None);
                 break;
             }
             HookEvent::PanicReset => {
                 accum_dx = 0;
                 accum_dy = 0;
+                return_accum_x = 0;
+                return_accum_y = 0;
                 last_pos = None;
-                leave_remote(&mut active_peer, &mut dwell, None);
+                leave_remote(&mut active_peer, &mut dwell, &mut last_leave_at, &mut last_leave_edge, None);
             }
             HookEvent::ToggleEdgeLock => {
                 let next = !EDGE_LOCKED.load(Ordering::Acquire);
                 EDGE_LOCKED.store(next, Ordering::Release);
+                append_edge_log(&format!("EDGE_LOCK={next}"));
             }
             HookEvent::MouseMove { x, y, ts_ms } => {
-                if active_peer.is_some() {
+                last_seen_cursor = Some((x, y));
+                if let Some((pid, _, _, edge)) = active_peer.clone() {
                     let ax = ANCHOR_X.load(Ordering::Acquire);
                     let ay = ANCHOR_Y.load(Ordering::Acquire);
                     let (prev_x, prev_y) = last_pos.unwrap_or((ax, ay));
@@ -588,7 +768,39 @@ fn run_worker(
                     let dy = y - prev_y;
                     accum_dx = accum_dx.saturating_add(dx);
                     accum_dy = accum_dy.saturating_add(dy);
+                    // Track reverse push toward entry edge so moving back returns cleanly to PC!
+                    return_accum_x = return_accum_x.saturating_add(dx);
+                    return_accum_y = return_accum_y.saturating_add(dy);
                     last_pos = Some((x, y));
+
+                    let returned_to_pc = match edge.as_str() {
+                        "top" => return_accum_y > 180,
+                        "bottom" => return_accum_y < -180,
+                        "left" => return_accum_x > 180,
+                        "right" => return_accum_x < -180,
+                        _ => false,
+                    };
+                    if returned_to_pc {
+                        let rect = win32::virtual_screen_rect();
+                        let park_x = match edge.as_str() {
+                            "left" => rect.left + 24,
+                            "right" => rect.right - 24,
+                            _ => ax,
+                        };
+                        let park_y = match edge.as_str() {
+                            "top" => rect.top + 24,
+                            "bottom" => rect.bottom - 24,
+                            _ => ay,
+                        };
+                        accum_dx = 0;
+                        accum_dy = 0;
+                        return_accum_x = 0;
+                        return_accum_y = 0;
+                        last_pos = None;
+                        leave_remote(&mut active_peer, &mut dwell, &mut last_leave_at, &mut last_leave_edge, None);
+                        win32::set_cursor_pos(park_x, park_y);
+                        continue;
+                    }
 
                     // Re-center cursor when straying far from anchor so local edges never clamp.
                     if (x - ax).abs() > 240 || (y - ay).abs() > 240 {
@@ -604,93 +816,41 @@ fn run_worker(
                         accum_dx = 0;
                         accum_dy = 0;
                         last_move_sent = Instant::now();
-                        if let Some((pid, _, _, _)) = active_peer.as_ref() {
-                            if let Err(e) = dispatch_input(
-                                &tokio_handle,
-                                &peer_rt,
-                                *pid,
-                                "cursor_move",
-                                send_dx,
-                                send_dy,
-                            ) {
-                                leave_remote(&mut active_peer, &mut dwell, Some(e));
-                            }
+                        if let Err(e) = dispatch_input(
+                            &tokio_handle,
+                            &peer_rt,
+                            pid,
+                            "cursor_move",
+                            send_dx,
+                            send_dy,
+                        ) {
+                            leave_remote(&mut active_peer, &mut dwell, &mut last_leave_at, &mut last_leave_edge, Some(e));
                         }
                     }
                     continue;
                 }
 
-                if EDGE_LOCKED.load(Ordering::Acquire) || !ENABLED.load(Ordering::Acquire) {
-                    dwell.reset();
-                    continue;
-                }
-
-                let rect = win32::virtual_screen_rect();
-                let hit = detect_edge_hit(x, y, rect);
-                if let Some(triggered) = dwell.update(hit, ts_ms) {
-                    if let Ok(mut g) = SHARED.lock() {
-                        g.last_edge_triggered = Some(format!("{} (y={})", triggered.edge, triggered.norm_pos_1000));
-                    }
-                    let rule_opt = SHARED.lock().ok().and_then(|mut g| {
-                        ensure_loaded(&mut g);
-                        g.rules
-                            .iter()
-                            .find(|r| r.enabled && r.edge == triggered.edge)
-                            .cloned()
-                    });
-                    let Some(rule) = rule_opt else {
-                        continue;
-                    };
-                    let Some(pid) = parse_peer_hex(&rule.peer_id) else {
-                        if let Ok(mut g) = SHARED.lock() {
-                            g.last_error = Some(format!("Invalid peer_id in edge rule: {}", rule.peer_id));
-                        }
-                        continue;
-                    };
-                    let action = format!("edge_enter:{}", triggered.edge);
-                    match dispatch_input(
-                        &tokio_handle,
-                        &peer_rt,
-                        pid,
-                        &action,
-                        edge_code(triggered.edge),
-                        triggered.norm_pos_1000,
-                    ) {
-                        Ok(()) => {
-                            let ax = (rect.left + rect.right) / 2;
-                            let ay = (rect.top + rect.bottom) / 2;
-                            ANCHOR_X.store(ax, Ordering::Release);
-                            ANCHOR_Y.store(ay, Ordering::Release);
-                            win32::set_cursor_pos(ax, ay);
-                            last_pos = Some((ax, ay));
-                            accum_dx = 0;
-                            accum_dy = 0;
-                            active_peer = Some((
-                                pid,
-                                rule.peer_id.clone(),
-                                rule.peer_name.clone(),
-                                triggered.edge.to_string(),
-                            ));
-                            REMOTE_ACTIVE.store(true, Ordering::Release);
-                            if let Ok(mut g) = SHARED.lock() {
-                                g.active_peer_id = Some(rule.peer_id);
-                                g.active_peer_name = Some(rule.peer_name);
-                                g.active_edge = Some(triggered.edge.to_string());
-                                g.last_error = None;
-                            }
-                        }
-                        Err(e) => {
-                            leave_remote(&mut active_peer, &mut dwell, Some(e));
-                        }
-                    }
-                }
+                try_dwell_check(
+                    x,
+                    y,
+                    ts_ms,
+                    &mut dwell,
+                    &mut active_peer,
+                    &mut last_pos,
+                    &mut accum_dx,
+                    &mut accum_dy,
+                    &mut return_accum_x,
+                    &mut return_accum_y,
+                    &mut last_leave_at,
+                    &mut last_leave_edge,
+                );
             }
             HookEvent::LeftClick => {
                 if let Some((pid, _, _, _)) = active_peer.as_ref() {
                     if let Err(e) =
                         dispatch_input(&tokio_handle, &peer_rt, *pid, "cursor_click", 0, 0)
                     {
-                        leave_remote(&mut active_peer, &mut dwell, Some(e));
+                        leave_remote(&mut active_peer, &mut dwell, &mut last_leave_at, &mut last_leave_edge, Some(e));
                     }
                 }
             }
@@ -699,7 +859,7 @@ fn run_worker(
                     if let Err(e) =
                         dispatch_input(&tokio_handle, &peer_rt, *pid, "cursor_right_click", 0, 0)
                     {
-                        leave_remote(&mut active_peer, &mut dwell, Some(e));
+                        leave_remote(&mut active_peer, &mut dwell, &mut last_leave_at, &mut last_leave_edge, Some(e));
                     }
                 }
             }
@@ -708,7 +868,7 @@ fn run_worker(
                     if let Err(e) =
                         dispatch_input(&tokio_handle, &peer_rt, *pid, "cursor_scroll", 0, dy)
                     {
-                        leave_remote(&mut active_peer, &mut dwell, Some(e));
+                        leave_remote(&mut active_peer, &mut dwell, &mut last_leave_at, &mut last_leave_edge, Some(e));
                     }
                 }
             }
@@ -718,14 +878,14 @@ fn run_worker(
                         if let Err(e) =
                             dispatch_input(&tokio_handle, &peer_rt, *pid, &action, 0, 0)
                         {
-                            leave_remote(&mut active_peer, &mut dwell, Some(e));
+                            leave_remote(&mut active_peer, &mut dwell, &mut last_leave_at, &mut last_leave_edge, Some(e));
                         }
                     }
                 }
             }
         }
     }
-    leave_remote(&mut active_peer, &mut dwell, None);
+    leave_remote(&mut active_peer, &mut dwell, &mut last_leave_at, &mut last_leave_edge, None);
 }
 
 #[cfg(target_os = "windows")]
@@ -804,8 +964,22 @@ mod win32 {
         fn GetAsyncKeyState(v_key: i32) -> i16;
         fn GetSystemMetrics(n_index: i32) -> i32;
         fn SetCursorPos(x: i32, y: i32) -> i32;
+        fn GetCursorPos(lp_point: *mut Point) -> i32;
         fn ClipCursor(lp_rect: *const c_void) -> i32;
         fn SetThreadDpiAwarenessContext(value: isize) -> isize;
+    }
+
+    pub fn get_cursor_pos() -> Option<(i32, i32)> {
+        let mut pt = Point { x: 0, y: 0 };
+        if unsafe { GetCursorPos(&mut pt) } != 0 {
+            Some((pt.x, pt.y))
+        } else {
+            None
+        }
+    }
+
+    pub fn tick_count_ms() -> u64 {
+        unsafe { GetTickCount64() }
     }
 
     const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
@@ -1076,14 +1250,14 @@ mod tests {
             norm_pos_1000: 500,
         });
         assert_eq!(tracker.update(right, 1000), None);
-        assert_eq!(tracker.update(right, 1199), None);
-        assert_eq!(tracker.update(right, 1200), right);
+        assert_eq!(tracker.update(right, 1000 + SWITCH_DWELL_MS - 1), None);
+        assert_eq!(tracker.update(right, 1000 + SWITCH_DWELL_MS), right);
         // Should not re-fire continuously on the same dwell.
         assert_eq!(tracker.update(right, 1500), None);
         // Leaving resets dwell.
         assert_eq!(tracker.update(None, 1600), None);
         assert_eq!(tracker.update(right, 1700), None);
-        assert_eq!(tracker.update(right, 1900), right);
+        assert_eq!(tracker.update(right, 1700 + SWITCH_DWELL_MS), right);
     }
 
     #[test]
