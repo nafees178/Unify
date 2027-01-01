@@ -797,7 +797,64 @@ pub fn configure_display_mode(
         if rc2 == DISP_CHANGE_SUCCESSFUL {
             Ok(())
         } else {
-            Err(format!("Display mode change returned {rc} (fallback {rc2})"))
+            // MttVDD only reloads newly written vdd_settings.xml resolutions after a driver restart.
+            // Pick the closest already-loaded display mode instead of aborting the session with -2 (DISP_CHANGE_BADMODE).
+            let want_ratio = target_w as f64 / target_h.max(1) as f64;
+            let want_area = (target_w as f64) * (target_h as f64);
+            let mut best: Option<(f64, DevModeW)> = None;
+            let mut idx = 0u32;
+            loop {
+                let mut cand: DevModeW = unsafe { std::mem::zeroed() };
+                cand.dm_size = std::mem::size_of::<DevModeW>() as u16;
+                if unsafe { EnumDisplaySettingsW(name_w.as_ptr(), idx, &mut cand) } == 0 {
+                    break;
+                }
+                idx += 1;
+                if cand.dm_pels_width < 640 || cand.dm_pels_height < 480 {
+                    continue;
+                }
+                if (rot == 1 || rot == 3) && cand.dm_pels_width > cand.dm_pels_height {
+                    continue;
+                }
+                if (rot == 0 || rot == 2) && cand.dm_pels_width < cand.dm_pels_height {
+                    continue;
+                }
+                let ratio = cand.dm_pels_width as f64 / cand.dm_pels_height.max(1) as f64;
+                let area = (cand.dm_pels_width as f64) * (cand.dm_pels_height as f64);
+                let ratio_err = (ratio - want_ratio).abs();
+                let area_err = (area - want_area).abs() / want_area.max(1.0);
+                let score = ratio_err * 3.0 + area_err;
+                if best.as_ref().is_none_or(|(b, _)| score < *b) {
+                    best = Some((score, cand));
+                }
+            }
+            if let Some((_, mut cand)) = best {
+                cand.dm_display_orientation = rot;
+                cand.dm_fields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYORIENTATION;
+                let rc3 = unsafe {
+                    ChangeDisplaySettingsExW(
+                        name_w.as_ptr(),
+                        &mut cand,
+                        std::ptr::null_mut(),
+                        CDS_UPDATEREGISTRY,
+                        std::ptr::null_mut(),
+                    )
+                };
+                if rc3 == DISP_CHANGE_SUCCESSFUL {
+                    return Ok(());
+                }
+            }
+            // Last resort: keep whatever valid mode Windows already activated on the virtual monitor.
+            let mut active: DevModeW = unsafe { std::mem::zeroed() };
+            active.dm_size = std::mem::size_of::<DevModeW>() as u16;
+            if unsafe { EnumDisplaySettingsW(name_w.as_ptr(), ENUM_CURRENT_SETTINGS, &mut active) } != 0
+                && active.dm_pels_width >= 640
+                && active.dm_pels_height >= 480
+            {
+                Ok(())
+            } else {
+                Err(format!("Display mode change returned {rc} (fallback {rc2})"))
+            }
         }
     }
 }

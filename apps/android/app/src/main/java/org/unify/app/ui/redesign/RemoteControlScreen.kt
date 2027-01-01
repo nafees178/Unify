@@ -266,6 +266,18 @@ fun RedesignedRemoteControlScreen(
                         OutlinedButton(onClick = { send("left_click") }, modifier = Modifier.weight(1f)) { Text("Left click") }
                         OutlinedButton(onClick = { send("right_click") }, modifier = Modifier.weight(1f)) { Text("Right click") }
                     }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(onClick = { send("back") }, modifier = Modifier.weight(1f)) { Text("Back") }
+                        OutlinedButton(onClick = { send("home") }, modifier = Modifier.weight(1f)) { Text("Home") }
+                        OutlinedButton(onClick = { send("recents") }, modifier = Modifier.weight(1f)) { Text("Recents") }
+                        OutlinedButton(onClick = { send("notifications") }, modifier = Modifier.weight(1f)) { Text("Notifs") }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(onClick = { send("swipe:500,850,500,250") }, modifier = Modifier.weight(1f)) { Text("Swipe ↑") }
+                        OutlinedButton(onClick = { send("swipe:500,250,500,850") }, modifier = Modifier.weight(1f)) { Text("Swipe ↓") }
+                        OutlinedButton(onClick = { send("swipe:820,500,180,500") }, modifier = Modifier.weight(1f)) { Text("Swipe ←") }
+                        OutlinedButton(onClick = { send("swipe:180,500,820,500") }, modifier = Modifier.weight(1f)) { Text("Swipe →") }
+                    }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         UnifyQuickTile(UnifyIcon.Keyboard, "Type", Modifier.weight(1f)) { tab = 1 }
                         UnifyQuickTile(UnifyIcon.Media, "Media", Modifier.weight(1f), onClick = onOpenMedia)

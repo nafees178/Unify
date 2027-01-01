@@ -52,6 +52,8 @@ class UnifyAccessibilityService : AccessibilityService() {
 
     @Volatile private var cursorX = 0f
     @Volatile private var cursorY = 0f
+    @Volatile private var dragStartX = 0f
+    @Volatile private var dragStartY = 0f
     @Volatile private var enteredEdge = "left"
     @Volatile private var activeDragCancelled = false
     @Volatile private var isDragging = false
@@ -675,7 +677,45 @@ class UnifyAccessibilityService : AccessibilityService() {
                         svc.performNormalizedTap(dx, dy) to "Tap dispatched"
                     }
                 }
-                action == "left_down" || action == "left_up" || action == "middle_click" ->
+                action == "left_down" -> {
+                    val (w, h) = svc.screenSize()
+                    if (dx in 1..1000 && dy in 1..1000) {
+                        svc.dragStartX = (dx / 1000f) * w
+                        svc.dragStartY = (dy / 1000f) * h
+                    } else {
+                        svc.dragStartX = svc.cursorX.coerceIn(1f, (w - 2).coerceAtLeast(1).toFloat())
+                        svc.dragStartY = svc.cursorY.coerceIn(1f, (h - 2).coerceAtLeast(1).toFloat())
+                    }
+                    svc.isDragging = true
+                    true to "Drag started"
+                }
+                action == "left_up" -> {
+                    val (w, h) = svc.screenSize()
+                    val endX: Float
+                    val endY: Float
+                    if (dx in 1..1000 && dy in 1..1000) {
+                        endX = (dx / 1000f) * w
+                        endY = (dy / 1000f) * h
+                    } else {
+                        endX = svc.cursorX.coerceIn(1f, (w - 2).coerceAtLeast(1).toFloat())
+                        endY = svc.cursorY.coerceIn(1f, (h - 2).coerceAtLeast(1).toFloat())
+                    }
+                    val startX = svc.dragStartX
+                    val startY = svc.dragStartY
+                    val wasDragging = svc.isDragging
+                    svc.isDragging = false
+                    if (wasDragging && kotlin.math.hypot(endX - startX, endY - startY) > 16f) {
+                        val path = Path().apply {
+                            moveTo(startX, startY)
+                            lineTo(endX, endY)
+                        }
+                        val stroke = GestureDescription.StrokeDescription(path, 0L, 220L)
+                        svc.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null) to "Drag gesture dispatched"
+                    } else {
+                        svc.performCursorTap(longPress = false) to "Tap dispatched"
+                    }
+                }
+                action == "middle_click" ->
                     true to "Acknowledged"
                 action.startsWith("swipe:") -> {
                     val parts = action.removePrefix("swipe:").split(",").mapNotNull { it.toIntOrNull() }
@@ -693,6 +733,10 @@ class UnifyAccessibilityService : AccessibilityService() {
                     svc.performGlobalAction(GLOBAL_ACTION_HOME) to "Home dispatched"
                 action == "recents" ->
                     svc.performGlobalAction(GLOBAL_ACTION_RECENTS) to "Recents dispatched"
+                action == "notifications" ->
+                    svc.performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS) to "Notifications opened"
+                action == "quick_settings" ->
+                    svc.performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS) to "Quick Settings opened"
                 action.startsWith("key:") ->
                     svc.performCursorKey(action.removePrefix("key:"))
                 action.startsWith("text:") -> {

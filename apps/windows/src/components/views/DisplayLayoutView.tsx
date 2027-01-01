@@ -692,8 +692,36 @@ export function DisplayLayoutView({
     }
   };
 
+  const nativeResForPeer = (peer?: RuntimeTrustedPeer): { res: string; fps: number; bitrate: number } => {
+    if (!peer) return { res: "1920x1080", fps: 60, bitrate: 6000 };
+    const isTab =
+      peer.device_type === "tablet" ||
+      /pad|opd|tab/i.test(peer.name);
+    if (isTab) return { res: "1920x1356", fps: 60, bitrate: 7000 };
+    return { res: "1920x1080", fps: 60, bitrate: 6000 };
+  };
+
+  // Auto-select device-matched resolution whenever the selected target device changes.
+  useEffect(() => {
+    if (hasExtSession || !extPeer) return;
+    const p = androidPeers.find(x => x.peer_id === extPeer);
+    if (!p) return;
+    const matched = nativeResForPeer(p);
+    setExtRes(matched.res);
+    setExtFps(matched.fps);
+    setExtBitrate(matched.bitrate);
+    setPreset(matched.res === "1920x1356" ? "sharp" : "crisp");
+  }, [extPeer]);
+
   const applyPreset = (id: DisplayPresetId) => {
     setPreset(id);
+    if (id === "custom") {
+      const matched = nativeResForPeer(androidPeers.find(p => p.peer_id === extPeer));
+      setExtRes(matched.res);
+      setExtFps(matched.fps);
+      setExtBitrate(matched.bitrate);
+      return;
+    }
     const found = DISPLAY_PRESETS.find(p => p.id === id);
     if (found) {
       setExtRes(found.res);
@@ -1431,7 +1459,7 @@ export function DisplayLayoutView({
                 type="button"
                 className={`preset-pill ${preset === "custom" ? "active" : ""}`}
                 disabled={hasExtSession || extBusy}
-                onClick={() => setPreset("custom")}
+                onClick={() => applyPreset("custom")}
               >
                 Custom
               </button>
