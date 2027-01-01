@@ -470,9 +470,19 @@ export function DisplayLayoutView({
     }
   };
 
-  // Spatial canvas drag handlers
+  // Spatial canvas drag handlers — use window listeners so dragging from sibling dock pills
+  // into the canvas never drops pointermove/pointerup events.
+  const draggingPeerIdRef = useRef<string | null>(null);
+  const hoverEdgeRef = useRef<EdgeSide | null>(null);
+
+  useEffect(() => {
+    draggingPeerIdRef.current = draggingPeerId;
+    hoverEdgeRef.current = hoverEdge;
+  }, [draggingPeerId, hoverEdge]);
+
   const handleSpatialPointerDown = (e: React.PointerEvent, peerId: string) => {
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    e.preventDefault();
+    draggingPeerIdRef.current = peerId;
     setDraggingPeerId(peerId);
     const rect = spatialRef.current?.getBoundingClientRect();
     if (rect) {
@@ -482,35 +492,49 @@ export function DisplayLayoutView({
       });
       const cx = rect.width / 2;
       const cy = rect.height / 2;
-      setHoverEdge(detectSnapEdge(e.clientX - rect.left - cx, e.clientY - rect.top - cy));
+      const snapped = detectSnapEdge(e.clientX - rect.left - cx, e.clientY - rect.top - cy);
+      hoverEdgeRef.current = snapped;
+      setHoverEdge(snapped);
     }
+    const onMove = (ev: PointerEvent) => {
+      if (!draggingPeerIdRef.current || !spatialRef.current) return;
+      const r = spatialRef.current.getBoundingClientRect();
+      const lx = ev.clientX - r.left;
+      const ly = ev.clientY - r.top;
+      setDragOffset({ x: lx, y: ly });
+      const dx = lx - r.width / 2;
+      const dy = ly - r.height / 2;
+      const nextEdge = Math.hypot(dx, dy) < 42 ? null : detectSnapEdge(dx, dy);
+      hoverEdgeRef.current = nextEdge;
+      setHoverEdge(nextEdge);
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      const pid = draggingPeerIdRef.current;
+      const targetEdge = hoverEdgeRef.current;
+      draggingPeerIdRef.current = null;
+      hoverEdgeRef.current = null;
+      setDraggingPeerId(null);
+      setHoverEdge(null);
+      setDragOffset(null);
+      if (pid && targetEdge) {
+        const peer = peers.find(p => p.peer_id === pid);
+        if (peer) void assignPeerToEdge(peer, targetEdge);
+      }
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
   };
 
-  const handleSpatialPointerMove = (e: React.PointerEvent) => {
-    if (!draggingPeerId || !spatialRef.current) return;
-    const rect = spatialRef.current.getBoundingClientRect();
-    const lx = e.clientX - rect.left;
-    const ly = e.clientY - rect.top;
-    setDragOffset({ x: lx, y: ly });
-    const dx = lx - rect.width / 2;
-    const dy = ly - rect.height / 2;
-    if (Math.hypot(dx, dy) < 42) {
-      setHoverEdge(null);
-    } else {
-      setHoverEdge(detectSnapEdge(dx, dy));
-    }
+  const handleSpatialPointerMove = (_e: React.PointerEvent) => {
+    // Handled via window pointermove while dragging.
   };
 
   const handleSpatialPointerUp = () => {
-    if (!draggingPeerId) return;
-    const peer = peers.find(p => p.peer_id === draggingPeerId);
-    const targetEdge = hoverEdge;
-    setDraggingPeerId(null);
-    setHoverEdge(null);
-    setDragOffset(null);
-    if (peer && targetEdge) {
-      void assignPeerToEdge(peer, targetEdge);
-    }
+    // Handled via window pointerup while dragging.
   };
 
   // Extended Display status logic
@@ -1168,6 +1192,65 @@ export function DisplayLayoutView({
                     />
                   </div>
                 ))}
+              </div>
+
+              {/* Direct 1-click edge editor for every paired device */}
+              <div style={{ display: "flex", flexDirection: "column", gap: 6, width: "100%", marginTop: 4 }}>
+                {androidPeers.map(peer => {
+                  const currentRule = edgeRules.find(r => r.peer_id === peer.peer_id && r.enabled);
+                  const currentEdge = currentRule?.edge ?? null;
+                  return (
+                    <div
+                      key={`edge-row-${peer.peer_id}`}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 10,
+                        flexWrap: "wrap",
+                        padding: "8px 12px",
+                        borderRadius: 10,
+                        background: "rgba(9, 9, 11, 0.45)",
+                        border: "1px solid var(--border, #26262b)",
+                      }}
+                    >
+                      <div style={{ display: "inline-flex", alignItems: "center", gap: 7, fontSize: 12.5, fontWeight: 500, color: "var(--text)" }}>
+                        <DeviceIcon type={peer.device_type} size={14} />
+                        <span>{peer.name}</span>
+                        <span
+                          className="status-dot"
+                          style={{ background: peer.online ? "var(--connected, #22c55e)" : "var(--text-muted)" }}
+                        />
+                      </div>
+                      <div style={{ display: "inline-flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
+                        {EDGE_SIDES.map(side => {
+                          const active = currentEdge === side;
+                          return (
+                            <button
+                              key={side}
+                              type="button"
+                              disabled={edgeBusy}
+                              className={`preset-pill ${active ? "active" : ""}`}
+                              style={{ padding: "3px 10px", fontSize: 11.5, textTransform: "capitalize" }}
+                              onClick={() => void assignPeerToEdge(peer, side)}
+                            >
+                              {side}
+                            </button>
+                          );
+                        })}
+                        <button
+                          type="button"
+                          disabled={edgeBusy || !currentEdge}
+                          className="preset-pill"
+                          style={{ padding: "3px 10px", fontSize: 11.5, opacity: currentEdge ? 1 : 0.45 }}
+                          onClick={() => void assignPeerToEdge(peer, null)}
+                        >
+                          Off
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
