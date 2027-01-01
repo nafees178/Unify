@@ -484,7 +484,11 @@ class UnifyAccessibilityService : AccessibilityService() {
     }
 
     private fun performSetText(text: String): Boolean {
-        val target = focusedEditable() ?: return false
+        val target = focusedEditable() ?: run {
+            Log.w("UnifyEdge", "cursor_text='$text' no focused editable")
+            return false
+        }
+        runCatching { target.refresh() }
         val current = editableText(target)
         val selStart = target.textSelectionStart
         val selEnd = target.textSelectionEnd
@@ -494,7 +498,9 @@ class UnifyAccessibilityService : AccessibilityService() {
         } else {
             (current + text) to (current.length + text.length)
         }
-        return setTextAndMoveCursorToEnd(target, updated, cursorPos)
+        val ok = setTextAndMoveCursorToEnd(target, updated, cursorPos)
+        Log.i("UnifyEdge", "cursor_text='$text' len ${current.length}->${updated.length} sel=$selStart..$selEnd ok=$ok")
+        return ok
     }
 
     private fun performCursorKey(name: String): Pair<Boolean, String> {

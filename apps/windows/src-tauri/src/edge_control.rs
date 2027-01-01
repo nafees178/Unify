@@ -768,7 +768,8 @@ fn run_worker(
                     ));
                     REMOTE_ACTIVE.store(true, Ordering::Release);
                     if !CURSOR_HIDDEN.swap(true, Ordering::AcqRel) {
-                        win32::hide_global_cursor();
+                        let hidden = win32::hide_global_cursor();
+                        append_edge_log(&format!("CURSOR_HIDE={hidden}/14"));
                     }
                     if let Ok(mut g) = SHARED.lock() {
                         g.active_peer_id = Some(rule.peer_id);
@@ -1118,18 +1119,28 @@ mod win32 {
     }
 
     const SPI_SETCURSORS: u32 = 0x0057;
-    const SYSTEM_CURSOR_IDS: [u32; 5] = [
+    const SYSTEM_CURSOR_IDS: [u32; 14] = [
         32512, // OCR_NORMAL
         32513, // OCR_IBEAM
-        32515, // OCR_CROSS
-        32649, // OCR_HAND
         32514, // OCR_WAIT
+        32515, // OCR_CROSS
+        32516, // OCR_UP
+        32642, // OCR_SIZENWSE
+        32643, // OCR_SIZENESW
+        32644, // OCR_SIZEWE
+        32645, // OCR_SIZENS
+        32646, // OCR_SIZEALL
+        32648, // OCR_NO
+        32649, // OCR_HAND
+        32650, // OCR_APPSTARTING
+        32651, // OCR_HELP
     ];
 
-    pub fn hide_global_cursor() {
+    pub fn hide_global_cursor() -> usize {
         // 32x32 1bpp transparent cursor (AND = 0xFF, XOR = 0x00)
         let and_mask = [0xFFu8; 128];
         let xor_mask = [0x00u8; 128];
+        let mut count = 0usize;
         unsafe {
             for id in SYSTEM_CURSOR_IDS {
                 let blank = CreateCursor(
@@ -1141,11 +1152,12 @@ mod win32 {
                     and_mask.as_ptr(),
                     xor_mask.as_ptr(),
                 );
-                if !blank.is_null() {
-                    let _ = SetSystemCursor(blank, id);
+                if !blank.is_null() && SetSystemCursor(blank, id) != 0 {
+                    count += 1;
                 }
             }
         }
+        count
     }
 
     pub fn restore_global_cursor() {
@@ -1336,6 +1348,9 @@ mod win32 {
                         return 1;
                     }
                     if REMOTE_ACTIVE.load(Ordering::Acquire) {
+                        if let Some(a) = vk_to_action(info.vk_code, shift) {
+                            append_edge_log(&format!("KEY_DOWN vk=0x{:X} -> {a}", info.vk_code));
+                        }
                         try_emit(HookEvent::KeyDown {
                             vk: info.vk_code,
                             shift,
