@@ -235,6 +235,18 @@ fun UnifyRedesignApp(
             it.optBoolean("online") && it.optString("device_type").lowercase() in setOf("desktop", "laptop", "windows")
         } ?: trustedPeers.firstOrNull { it.optBoolean("online") }
 
+        // Auto-clear stale "Device is offline" banners once any paired device is online.
+        LaunchedEffect(trustedPeers) {
+            if (pairingIsError &&
+                pairingError?.title.equals("Device is offline", ignoreCase = true) &&
+                trustedPeers.any { it.optBoolean("online") }
+            ) {
+                pairingIsError = false
+                pairingError = null
+                pairingStatus = null
+            }
+        }
+
         // Prune locally-confirmed and dismissed pairing IDs once pairings finish or expire.
         LaunchedEffect(pendingPairings) {
             val currentIds = pendingPairings.map { it.optString("request_id") }.toSet()
@@ -729,6 +741,7 @@ fun UnifyRedesignApp(
                 "camera" -> subRoute = SubRoute.Camera(pid)
                 "mic", "audio", "media" -> subRoute = SubRoute.Audio(pid)
                 "scanner" -> subRoute = SubRoute.Scanner
+                "notifications" -> subRoute = SubRoute.NotificationSettings
                 "inbox", "handoff" -> subRoute = SubRoute.Inbox(pid)
                 "calls" -> subRoute = SubRoute.Calls(pid)
                 "find" -> {
@@ -1882,8 +1895,8 @@ fun UnifyRedesignApp(
                                 )
                                 UnifySettingsRow(
                                     UnifyIcon.Touch,
-                                    "Accessibility (PC → phone)",
-                                    if (accessOn) "Interactive remote control enabled" else "Optional — lets your PC tap & scroll on this phone",
+                                    "Accessibility (PC → device)",
+                                    if (accessOn) "Interactive remote control enabled" else "Optional — lets your PC tap & scroll on this device",
                                     showDivider = false,
                                     badgeText = if (accessOn) "Granted" else "Needs setup",
                                     badgeTone = if (accessOn) UnifyBannerTone.Ok else UnifyBannerTone.Warn,

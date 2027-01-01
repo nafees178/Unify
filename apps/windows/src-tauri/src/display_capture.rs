@@ -10,11 +10,12 @@
 use crate::bitstream;
 use crate::virtual_display;
 use serde::Serialize;
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use unify_core::PeerRuntime;
 
 const MAX_VIDEO_PACKET: usize = 900_000;
@@ -66,12 +67,38 @@ use std::os::windows::process::CommandExt;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-static CAPTURE_RUNNING: AtomicBool = AtomicBool::new(false);
-static CAPTURE_STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+struct ActiveCapture {
+    pid: Option<u32>,
+    stop_requested: Arc<AtomicBool>,
+    monitor_name: String,
+}
+
+static ACTIVE_CAPTURES: Mutex<Option<HashMap<String, ActiveCapture>>> = Mutex::new(None);
 static CACHED_ENCODER: OnceLock<String> = OnceLock::new();
 static CACHED_DDAGRAB: OnceLock<bool> = OnceLock::new();
-static ACTIVE_CAPTURE_PID: Mutex<Option<u32>> = Mutex::new(None);
 static TEARDOWN_LOCK: Mutex<()> = Mutex::new(());
+
+fn with_captures<R>(f: impl FnOnce(&mut HashMap<String, ActiveCapture>) -> R) -> R {
+    let mut guard = ACTIVE_CAPTURES.lock().unwrap_or_else(|e| e.into_inner());
+    let map = guard.get_or_insert_with(HashMap::new);
+    f(map)
+}
+
+pub fn active_capture_count() -> usize {
+    with_captures(|m| m.len())
+}
+
+pub fn active_monitor_names() -> Vec<String> {
+    with_captures(|m| m.values().map(|c| c.monitor_name.clone()).collect())
+}
+
+fn set_session_pid(session_id: &str, pid: Option<u32>) {
+    with_captures(|m| {
+        if let Some(entry) = m.get_mut(session_id) {
+            entry.pid = pid;
+        }
+    });
+}
 
 #[cfg(target_os = "windows")]
 fn terminate_process_by_pid(pid: u32) {
@@ -158,17 +185,42 @@ pub fn probe_best_encoder_cached(ffmpeg: &Path) -> &'static str {
         .as_str()
 }
 
-pub fn kill_active_capture() {
-    CAPTURE_STOP_REQUESTED.store(true, Ordering::Release);
-    if let Ok(mut guard) = ACTIVE_CAPTURE_PID.lock() {
-        if let Some(pid) = guard.take() {
-            #[cfg(target_os = "windows")]
-            terminate_process_by_pid(pid);
-            #[cfg(not(target_os = "windows"))]
-            let _ = pid;
+pub fn kill_capture_session(session_id: &str) -> bool {
+    let pid = with_captures(|m| {
+        if let Some(entry) = m.get_mut(session_id) {
+            entry.stop_requested.store(true, Ordering::Release);
+            entry.pid.take()
+        } else {
+            None
         }
+    });
+    if let Some(p) = pid {
+        #[cfg(target_os = "windows")]
+        terminate_process_by_pid(p);
+        #[cfg(not(target_os = "windows"))]
+        let _ = p;
+        return true;
     }
-    CAPTURE_RUNNING.store(false, Ordering::Release);
+    false
+}
+
+pub fn kill_active_capture() {
+    let pids: Vec<u32> = with_captures(|m| {
+        let mut out = Vec::new();
+        for entry in m.values_mut() {
+            entry.stop_requested.store(true, Ordering::Release);
+            if let Some(pid) = entry.pid.take() {
+                out.push(pid);
+            }
+        }
+        out
+    });
+    for pid in pids {
+        #[cfg(target_os = "windows")]
+        terminate_process_by_pid(pid);
+        #[cfg(not(target_os = "windows"))]
+        let _ = pid;
+    }
 }
 
 fn encoder_args(encoder: &str, bitrate_kbps: u32, fps: u32) -> Vec<String> {
@@ -239,12 +291,29 @@ pub fn start_display_stream(
     bitrate_kbps: u32,
     restore_topology_on_stop: bool,
 ) -> Result<String, String> {
-    if CAPTURE_RUNNING.swap(true, Ordering::AcqRel) {
-        return Err("Another display capture session is already running.".into());
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let reserve = with_captures(|m| {
+        if m.contains_key(&session_id) {
+            return Err("This display session is already running.".to_string());
+        }
+        if m.values().any(|c| c.monitor_name.eq_ignore_ascii_case(&monitor.device_name)) {
+            return Err(format!("Monitor {} is already streaming to another device.", monitor.device_name));
+        }
+        m.insert(
+            session_id.clone(),
+            ActiveCapture {
+                pid: None,
+                stop_requested: stop_flag.clone(),
+                monitor_name: monitor.device_name.clone(),
+            },
+        );
+        Ok(())
+    });
+    if let Err(err) = reserve {
+        return Err(err);
     }
-    CAPTURE_STOP_REQUESTED.store(false, Ordering::Release);
     let Some(ffmpeg) = find_ffmpeg() else {
-        CAPTURE_RUNNING.store(false, Ordering::Release);
+        with_captures(|m| { m.remove(&session_id); });
         return Err(
             "Video encoder (ffmpeg.exe) was not found. Bundle ffmpeg.exe next to unify-desktop.exe or add it to PATH."
                 .into(),
@@ -255,7 +324,7 @@ pub fn start_display_stream(
     let enc_label = encoder.to_string();
 
     let spawn_res = std::thread::Builder::new()
-        .name("unify-display-capture".into())
+        .name(format!("unify-disp-{}", &session_id[..session_id.len().min(8)]))
         .spawn(move || {
             let result = run_capture_loop(
                 &ffmpeg,
@@ -268,24 +337,26 @@ pub fn start_display_stream(
                 bitrate_kbps,
             );
             if let Err(err) = result {
-                if !CAPTURE_STOP_REQUESTED.load(Ordering::Acquire) {
+                if !stop_flag.load(Ordering::Acquire) {
                     runtime.fail_media_session(&session_clone, format!("Display stream error: {err}"));
                 }
             }
             handle.block_on(runtime.cancel_media_session(&session_clone));
-            if restore_topology_on_stop {
+            let remaining = with_captures(|m| {
+                m.remove(&session_clone);
+                m.len()
+            });
+            if restore_topology_on_stop && remaining == 0 {
                 if let Ok(_teardown_guard) = TEARDOWN_LOCK.lock() {
-                    let _ = virtual_display::deactivate_extended_display();
+                    if active_capture_count() == 0 {
+                        let _ = virtual_display::deactivate_extended_display();
+                    }
                 }
             }
-            if let Ok(mut g) = ACTIVE_CAPTURE_PID.lock() {
-                *g = None;
-            }
-            CAPTURE_RUNNING.store(false, Ordering::Release);
         });
 
     if let Err(err) = spawn_res {
-        CAPTURE_RUNNING.store(false, Ordering::Release);
+        with_captures(|m| { m.remove(&session_id); });
         return Err(format!("Failed to launch capture thread: {err}"));
     }
     Ok(enc_label)
@@ -404,18 +475,14 @@ fn run_capture_loop(
             }
         };
 
-        if let Ok(mut g) = ACTIVE_CAPTURE_PID.lock() {
-            *g = Some(child.id());
-        }
+        set_session_pid(session_id, Some(child.id()));
 
         // Only open the media stream to Android AFTER ffmpeg has spawned cleanly.
         if !source_started {
             if let Err(e) = handle.block_on(runtime.start_screen_source(session_id, monitor.width, monitor.height)) {
                 let _ = child.kill();
                 let _ = child.wait();
-                if let Ok(mut g) = ACTIVE_CAPTURE_PID.lock() {
-                    *g = None;
-                }
+                set_session_pid(session_id, None);
                 let msg = e.to_string();
                 set_diagnostic_phase(session_id, "failed", Some(msg.clone()));
                 return Err(msg);
@@ -445,9 +512,7 @@ fn run_capture_loop(
         let Some(mut stdout) = child.stdout.take() else {
             let _ = child.kill();
             let _ = child.wait();
-            if let Ok(mut g) = ACTIVE_CAPTURE_PID.lock() {
-                *g = None;
-            }
+            set_session_pid(session_id, None);
             return Err("Encoder stdout pipe unavailable".to_string());
         };
 
@@ -535,9 +600,7 @@ fn run_capture_loop(
 
         let _ = child.kill();
         let exit_code = child.wait().ok().and_then(|s| s.code());
-        if let Ok(mut g) = ACTIVE_CAPTURE_PID.lock() {
-            *g = None;
-        }
+        set_session_pid(session_id, None);
         let stderr_text = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
 
         let final_error = if let Some(err) = stream_err {

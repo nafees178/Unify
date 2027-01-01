@@ -647,13 +647,18 @@ class UnifyAccessibilityService : AccessibilityService() {
                     svc.hideEdgeLeave()
                     true to "Cursor hidden"
                 }
-                action == "cursor_move" -> {
+                action == "cursor_move" || action == "move" -> {
                     val ok = svc.moveVirtualCursor(dx, dy)
                     ok to if (ok) "Cursor moved" else "Screen is off or locked"
                 }
                 action == "cursor_click" ->
                     svc.performCursorTap(longPress = false) to "Cursor click dispatched"
-                action == "cursor_right_click" ->
+                action == "double_click" -> {
+                    val first = svc.performCursorTap(longPress = false)
+                    val second = svc.performCursorTap(longPress = false)
+                    (first || second) to "Double-click dispatched"
+                }
+                action == "cursor_right_click" || action == "right_click" ->
                     svc.performCursorTap(longPress = true) to "Cursor right-click dispatched"
                 action == "cursor_scroll" ->
                     svc.performCursorScroll(dy) to "Cursor scroll dispatched"
@@ -663,8 +668,15 @@ class UnifyAccessibilityService : AccessibilityService() {
                 }
                 action.startsWith("cursor_key:") ->
                     svc.performCursorKey(action.removePrefix("cursor_key:"))
-                action == "tap" || action == "left_click" ->
-                    svc.performNormalizedTap(dx, dy) to "Tap dispatched"
+                action == "tap" || action == "left_click" -> {
+                    if (action == "left_click" && dx == 0 && dy == 0) {
+                        svc.performCursorTap(longPress = false) to "Cursor click dispatched"
+                    } else {
+                        svc.performNormalizedTap(dx, dy) to "Tap dispatched"
+                    }
+                }
+                action == "left_down" || action == "left_up" || action == "middle_click" ->
+                    true to "Acknowledged"
                 action.startsWith("swipe:") -> {
                     val parts = action.removePrefix("swipe:").split(",").mapNotNull { it.toIntOrNull() }
                     if (parts.size == 4) {
@@ -675,12 +687,14 @@ class UnifyAccessibilityService : AccessibilityService() {
                 }
                 action == "scroll" ->
                     svc.performScroll(dx, dy) to "Scroll dispatched"
-                action == "back" || action == "key:esc" ->
+                action == "back" || action == "key:esc" || action == "key:escape" ->
                     svc.performGlobalAction(GLOBAL_ACTION_BACK) to "Back dispatched"
                 action == "home" ->
                     svc.performGlobalAction(GLOBAL_ACTION_HOME) to "Home dispatched"
                 action == "recents" ->
                     svc.performGlobalAction(GLOBAL_ACTION_RECENTS) to "Recents dispatched"
+                action.startsWith("key:") ->
+                    svc.performCursorKey(action.removePrefix("key:"))
                 action.startsWith("text:") -> {
                     val ok = svc.performSetText(action.removePrefix("text:"))
                     ok to if (ok) "Text entered" else "Focus a text field on Android first."

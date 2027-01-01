@@ -792,8 +792,32 @@ async fn coordinate_extended_display_start(
     }
 
     display_capture::set_diagnostic_phase(&session_id, "activating_virtual_monitor", None);
+    let already_used = display_capture::active_monitor_names();
     let monitor_res = tokio::task::spawn_blocking(move || {
-        virtual_display::activate_extended_display(clamped_w, clamped_h, clamped_fps, orientation)
+        if already_used.is_empty() {
+            virtual_display::activate_extended_display(clamped_w, clamped_h, clamped_fps, orientation)
+        } else {
+            let free = virtual_display::enumerate_displays()
+                .into_iter()
+                .find(|d| {
+                    (d.is_virtual || d.is_vdd)
+                        && !d.primary
+                        && !already_used.iter().any(|u| u.eq_ignore_ascii_case(&d.device_name))
+                });
+            match free {
+                Some(m) => {
+                    let _ = virtual_display::configure_display_mode(&m.device_name, clamped_w, clamped_h, clamped_fps, orientation);
+                    Ok(virtual_display::enumerate_displays()
+                        .into_iter()
+                        .find(|d| d.device_name.eq_ignore_ascii_case(&m.device_name))
+                        .unwrap_or(m))
+                }
+                None => Err(
+                    "Only 1 virtual monitor is currently available in Windows. To extend both your phone and tablet simultaneously, set <count>2</count> in C:\\VirtualDisplayDriver\\vdd_settings.xml and restart the Virtual Display Driver in Device Manager (or via Settings)."
+                        .to_string(),
+                ),
+            }
+        }
     })
     .await
     .map_err(|e| e.to_string())
@@ -823,7 +847,9 @@ async fn coordinate_extended_display_start(
             Ok((encoder, monitor))
         }
         Err(e) => {
-            let _ = virtual_display::deactivate_extended_display();
+            if display_capture::active_capture_count() == 0 {
+                let _ = virtual_display::deactivate_extended_display();
+            }
             peer_rt.fail_media_session(&session_id, e.clone());
             display_capture::set_diagnostic_phase(&session_id, "failed", Some(e.clone()));
             peer_rt.cancel_media_session(&session_id).await;
@@ -888,15 +914,20 @@ async fn start_extended_display(
 
 #[tauri::command]
 async fn stop_extended_display(state: State<'_, AppState>, session_id: Option<String>) -> Result<(), String> {
-    display_capture::kill_active_capture();
     if let Some(id) = session_id {
+        display_capture::kill_capture_session(&id);
         state.peer_rt.stop_media_session(&id);
         let rt = state.peer_rt.clone();
         state.tokio_rt.spawn(async move { rt.cancel_media_session(&id).await; });
+    } else {
+        display_capture::kill_active_capture();
     }
-    tokio::task::spawn_blocking(virtual_display::deactivate_extended_display)
-        .await
-        .map_err(|e| e.to_string())?
+    if display_capture::active_capture_count() == 0 {
+        tokio::task::spawn_blocking(virtual_display::deactivate_extended_display)
+            .await
+            .map_err(|e| e.to_string())??;
+    }
+    Ok(())
 }
 
 #[tauri::command]

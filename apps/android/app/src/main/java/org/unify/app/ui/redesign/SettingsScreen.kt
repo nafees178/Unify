@@ -11,10 +11,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -47,11 +49,17 @@ fun RedesignedSettingsScreen(
             .background(MaterialTheme.colorScheme.background),
     ) {
         UnifyTopBar(requestCount, onQrClick, onRequestsClick)
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
+                .verticalScroll(rememberScrollState()),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 780.dp)
+                .padding(horizontal = 20.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
@@ -87,7 +95,7 @@ fun RedesignedSettingsScreen(
                     Column(Modifier.weight(1f)) {
                         Text(deviceName, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
                         Text(
-                            "This device · Android · Tap to copy name",
+                            "Android · Tap to copy",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -101,16 +109,6 @@ fun RedesignedSettingsScreen(
                 UnifySettingsRow(UnifyIcon.Sun, "Appearance", themeLabel, onClick = { onOpenSection("appearance") })
                 UnifySettingsRow(UnifyIcon.Wifi, "Connectivity", "Discovery & reconnection", onClick = { onOpenSection("connectivity") })
                 UnifySettingsRow(UnifyIcon.Devices, "Trusted devices", "$trustedCount paired device(s)", showDivider = false, onClick = { onOpenSection("devices") })
-            }
-
-            UnifyCategoryLabel("Continuity")
-            UnifySettingsGroupCard {
-                UnifySettingsRow(UnifyIcon.Gallery, "Gallery & backup", onClick = { onOpenSection("gallery") })
-                UnifySettingsRow(UnifyIcon.Clipboard, "Clipboard", onClick = { onOpenSection("clipboard") })
-                UnifySettingsRow(UnifyIcon.Files, "Files & storage", onClick = { onOpenSection("files") })
-                UnifySettingsRow(UnifyIcon.Bell, "Notifications", onClick = { onOpenSection("notifications") })
-                UnifySettingsRow(UnifyIcon.Display, "Display & media", onClick = { onOpenSection("media") })
-                UnifySettingsRow(UnifyIcon.Control, "Remote control", showDivider = false, onClick = { onOpenSection("control") })
             }
 
             UnifyCategoryLabel("Privacy & security")
@@ -130,6 +128,7 @@ fun RedesignedSettingsScreen(
                 UnifySettingsRow(UnifyIcon.Logo, "About Unify", "Version 0.1.0 · AGPL-3.0", showDivider = false, onClick = { onOpenSection("about") })
             }
             Spacer(Modifier.height(16.dp))
+        }
         }
     }
 }

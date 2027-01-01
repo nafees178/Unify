@@ -328,6 +328,7 @@ export function DisplayLayoutView({
   const [diagBackend, setDiagBackend] = useState("");
   const [diagEncoded, setDiagEncoded] = useState(0);
   const [diagTx, setDiagTx] = useState(0);
+  const [showAdvancedExt, setShowAdvancedExt] = useState(false);
 
   // Seamless Edge-Crossing state
   const [edgeRules, setEdgeRules] = useState<EdgeRule[]>([]);
@@ -1190,9 +1191,13 @@ export function DisplayLayoutView({
               <span>Panic escape:</span>
               <span style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
                 <KeyCap>Ctrl</KeyCap>+<KeyCap>Alt</KeyCap>+<KeyCap>Home</KeyCap>
+                <span style={{ color: "var(--text-muted)", margin: "0 2px" }}>/</span>
+                <KeyCap>Esc</KeyCap>
               </span>
               <span style={{ color: "var(--text-muted)" }}>·</span>
-              <span>Toggle edge-lock with <KeyCap>ScrollLock</KeyCap></span>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
+                Toggle edge-lock: <KeyCap>Ctrl</KeyCap>+<KeyCap>Alt</KeyCap>+<KeyCap>L</KeyCap>
+              </span>
             </div>
 
             <button
@@ -1256,7 +1261,20 @@ export function DisplayLayoutView({
                   Last edge triggered:{" "}
                   <strong>{formatEdgeName(edgeStatus.last_edge_triggered ?? edgeStatus.last_edge ?? edgeStatus.active_edge)}</strong>
                 </span>
+
+                <span className="telemetry-pill">
+                  Linked edges:{" "}
+                  <strong style={{ color: (edgeStatus.rules_count ?? 0) > 0 ? "var(--connected, #22c55e)" : "#f59e0b" }}>
+                    {edgeStatus.rules_count ?? 0}
+                  </strong>
+                </span>
               </div>
+
+              {(edgeStatus.rules_count ?? 0) === 0 && (
+                <div style={{ fontSize: 12, color: "#f59e0b", marginTop: 2 }}>
+                  No edges are linked yet — assign a phone or tablet to Left, Right, Top, or Bottom above so your cursor can cross over.
+                </div>
+              )}
 
               <div style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12, color: "var(--text-secondary)" }}>
                 <Info size={13} style={{ color: "var(--accent, #3B82F6)", flexShrink: 0 }} />
@@ -1344,34 +1362,13 @@ export function DisplayLayoutView({
                 ))}
               </select>
 
-              <select className="select" aria-label="Orientation" value={extOrientation} disabled={hasExtSession || extBusy} onChange={e => setExtOrientation(Number(e.target.value))}>
-                <option value={0}>Landscape</option>
-                <option value={90}>Portrait</option>
-              </select>
-
-              {preset === "custom" && (
-                <>
-                  <select className="select" aria-label="Resolution" value={extRes} disabled={hasExtSession || extBusy} onChange={e => setExtRes(e.target.value)}>
-                    <option value="1280x720">1280 × 720 (16:9 Phone/PC)</option>
-                    <option value="1920x1080">1920 × 1080 (16:9 Full HD)</option>
-                    <option value="1920x1356">1920 × 1356 (7:5 OnePlus Pad / Tablet)</option>
-                    <option value="1920x1200">1920 × 1200 (16:10 Tablet)</option>
-                    <option value="1600x1200">1600 × 1200 (4:3 iPad/Tablet)</option>
-                    <option value="1920x864">1920 × 864 (20:9 Tall Phone)</option>
-                    <option value="2560x1440">2560 × 1440 (16:9 QHD)</option>
-                  </select>
-                  <select className="select" aria-label="Refresh rate" value={extFps} disabled={hasExtSession || extBusy} onChange={e => setExtFps(Number(e.target.value))}>
-                    <option value={30}>30 FPS</option>
-                    <option value={60}>60 FPS</option>
-                  </select>
-                  <select className="select" aria-label="Stream bitrate" value={extBitrate} disabled={hasExtSession || extBusy} onChange={e => setExtBitrate(Number(e.target.value))}>
-                    <option value={2500}>2.5 Mbps</option>
-                    <option value={6000}>6 Mbps</option>
-                    <option value={10000}>10 Mbps</option>
-                    <option value={12000}>12 Mbps</option>
-                  </select>
-                </>
-              )}
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={() => setShowAdvancedExt(v => !v)}
+              >
+                {showAdvancedExt || preset === "custom" ? "Hide advanced" : "Advanced"}
+              </button>
 
               {!hasExtSession ? (
                 <button
@@ -1394,6 +1391,52 @@ export function DisplayLayoutView({
                 </button>
               )}
             </div>
+
+            <div style={{ fontSize: 12.5, color: "var(--text-muted)", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <span>
+                Audio playback on your second monitor: open <strong style={{ color: "var(--text-secondary)" }}>Tools → Audio → Listen to PC</strong> on your tablet or phone (auto-popup approval appears here).
+              </span>
+            </div>
+
+            {(showAdvancedExt || preset === "custom") && (
+              <div
+                style={{
+                  display: "flex",
+                  gap: 8,
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  padding: "10px 12px",
+                  borderRadius: 10,
+                  background: "rgba(9, 9, 11, 0.55)",
+                  border: "1px solid var(--border, #26262b)",
+                }}
+              >
+                <span style={{ fontSize: 12, color: "var(--text-muted)", marginRight: 4 }}>Advanced:</span>
+                <select className="select" aria-label="Orientation" value={extOrientation} disabled={hasExtSession || extBusy} onChange={e => setExtOrientation(Number(e.target.value))}>
+                  <option value={0}>Landscape</option>
+                  <option value={90}>Portrait</option>
+                </select>
+                <select className="select" aria-label="Resolution" value={extRes} disabled={hasExtSession || extBusy} onChange={e => setExtRes(e.target.value)}>
+                  <option value="1280x720">1280 × 720 (16:9 Phone/PC)</option>
+                  <option value="1920x1080">1920 × 1080 (16:9 Full HD)</option>
+                  <option value="1920x1356">1920 × 1356 (7:5 OnePlus Pad / Tablet)</option>
+                  <option value="1920x1200">1920 × 1200 (16:10 Tablet)</option>
+                  <option value="1600x1200">1600 × 1200 (4:3 iPad/Tablet)</option>
+                  <option value="1920x864">1920 × 864 (20:9 Tall Phone)</option>
+                  <option value="2560x1440">2560 × 1440 (16:9 QHD)</option>
+                </select>
+                <select className="select" aria-label="Refresh rate" value={extFps} disabled={hasExtSession || extBusy} onChange={e => setExtFps(Number(e.target.value))}>
+                  <option value={30}>30 FPS</option>
+                  <option value={60}>60 FPS</option>
+                </select>
+                <select className="select" aria-label="Stream bitrate" value={extBitrate} disabled={hasExtSession || extBusy} onChange={e => setExtBitrate(Number(e.target.value))}>
+                  <option value={2500}>2.5 Mbps</option>
+                  <option value={6000}>6 Mbps</option>
+                  <option value={10000}>10 Mbps</option>
+                  <option value={12000}>12 Mbps</option>
+                </select>
+              </div>
+            )}
 
             {(hasExtSession || diagPhase) && (
               <div className="telemetry-strip">

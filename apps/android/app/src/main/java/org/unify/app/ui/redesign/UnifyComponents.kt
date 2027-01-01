@@ -161,22 +161,25 @@ fun UnifyTopBar(
     onQrClick: () -> Unit,
     onRequestsClick: () -> Unit,
 ) {
+    val showBrand = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 600
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        UnifyGlyph(UnifyIcon.Logo, MaterialTheme.colorScheme.primary, size = 24.dp)
-        Spacer(Modifier.width(9.dp))
-        Text(
-            text = "unify.",
-            style = MaterialTheme.typography.headlineMedium.copy(
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.8).sp,
-            ),
-            color = MaterialTheme.colorScheme.onBackground,
-        )
+        if (showBrand) {
+            UnifyGlyph(UnifyIcon.Logo, MaterialTheme.colorScheme.primary, size = 24.dp)
+            Spacer(Modifier.width(9.dp))
+            Text(
+                text = "unify.",
+                style = MaterialTheme.typography.headlineMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.8).sp,
+                ),
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+        }
         Spacer(Modifier.weight(1f))
         UnifyCircleButton(UnifyIcon.Qr, "Pair with QR", onQrClick)
         Spacer(Modifier.width(10.dp))
@@ -926,7 +929,7 @@ fun UnifyPairingPopupDialog(
                 } else {
                     UnifyStatusBanner(
                         icon = UnifyIcon.Sync,
-                        title = "Confirmed on this phone",
+                        title = "Confirmed on this device",
                         subtitle = "Tap Confirm on $remoteName to finish pairing.",
                         tone = UnifyBannerTone.Info,
                     )

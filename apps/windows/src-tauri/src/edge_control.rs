@@ -25,6 +25,8 @@ pub const SWITCH_DWELL_MS: u64 = 200;
 const MOVE_COALESCE_INTERVAL: Duration = Duration::from_millis(16); // ~60 Hz
 const SEND_TIMEOUT: Duration = Duration::from_millis(800);
 const VK_HOME: u32 = 0x24;
+const VK_ESCAPE: u32 = 0x1B;
+const VK_L: u32 = 0x4C;
 const VK_SCROLL: u32 = 0x91;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -131,9 +133,14 @@ pub fn detect_edge_hit(x: i32, y: i32, rect: ScreenRect) -> Option<EdgeHit> {
     }
 }
 
-/// Checks whether the local-first panic chord `Ctrl+Alt+Home` was pressed.
+/// Checks whether the local-first panic chord (`Ctrl+Alt+Home` or laptop-friendly `Ctrl+Alt+Esc`) was pressed.
 pub fn is_panic_chord(ctrl: bool, alt: bool, vk: u32) -> bool {
-    ctrl && alt && vk == VK_HOME
+    ctrl && alt && (vk == VK_HOME || vk == VK_ESCAPE)
+}
+
+/// Checks whether the Edge Lock toggle (`Ctrl+Alt+L` for laptops without ScrollLock, or `ScrollLock`) was pressed.
+pub fn is_edge_lock_chord(ctrl: bool, alt: bool, vk: u32) -> bool {
+    vk == VK_SCROLL || (ctrl && alt && vk == VK_L)
 }
 
 /// Tracks continuous dwell duration along a single edge before crossing.
@@ -920,11 +927,14 @@ mod win32 {
                     try_emit(HookEvent::PanicReset);
                     return 1;
                 }
-                if info.vk_code == VK_SCROLL {
+                if is_edge_lock_chord(ctrl, alt, info.vk_code) {
                     try_emit(HookEvent::ToggleEdgeLock);
-                    return unsafe {
-                        CallNextHookEx(std::ptr::null_mut(), n_code, w_param, l_param)
-                    };
+                    if info.vk_code == VK_SCROLL {
+                        return unsafe {
+                            CallNextHookEx(std::ptr::null_mut(), n_code, w_param, l_param)
+                        };
+                    }
+                    return 1;
                 }
                 if REMOTE_ACTIVE.load(Ordering::Acquire) {
                     try_emit(HookEvent::KeyDown {

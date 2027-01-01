@@ -124,7 +124,7 @@ fun RedesignedActivityScreen(
                         if (isWaiting) {
                             UnifyStatusBanner(
                                 icon = UnifyIcon.Sync,
-                                title = "Confirmed on this phone",
+                                title = "Confirmed on this device",
                                 subtitle = "Waiting for $remoteName to confirm the matching code…",
                                 tone = UnifyBannerTone.Info,
                             )

@@ -424,8 +424,14 @@ fun RedesignedGalleryScreen(
                                         } else null,
                                     )
                                 }
+                                val galW = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+                                val galCols = when {
+                                    galW >= 840 -> 5
+                                    galW >= 600 -> 4
+                                    else -> 3
+                                }
                                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                items.chunked(3).forEach { row ->
+                                items.chunked(galCols).forEach { row ->
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                                         row.forEach { item ->
                                             val isSelected = item.id in selectedIds
@@ -489,7 +495,7 @@ fun RedesignedGalleryScreen(
                                                 }
                                             }
                                         }
-                                        repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                                        repeat((galCols - row.size).coerceAtLeast(0)) { Spacer(Modifier.weight(1f)) }
                                     }
                                 }
                                 }

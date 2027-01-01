@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -325,14 +326,16 @@ fun RedesignedDevicesListScreen(
             Button(
                 onClick = onQrClick,
                 shape = RoundedCornerShape(999.dp),
-                modifier = Modifier.fillMaxWidth().height(48.dp),
+                modifier = Modifier.widthIn(min = 200.dp, max = 320.dp).fillMaxWidth().height(48.dp),
             ) {
                 UnifyGlyph(UnifyIcon.Qr, MaterialTheme.colorScheme.onPrimary, 18.dp)
                 Spacer(Modifier.width(8.dp))
                 Text("Scan PC QR Code", fontWeight = FontWeight.SemiBold)
             }
 
-            if (pairingIsError && pairingError != null) {
+            if (pairingIsError && pairingError != null &&
+                !(connectedPeers.isNotEmpty() && pairingError.title.equals("Device is offline", ignoreCase = true))
+            ) {
                 UnifyFriendlyErrorCard(
                     error = pairingError,
                     tone = UnifyBannerTone.Error,

@@ -115,6 +115,7 @@ export function ScreenMirrorPanel({ peers, sessions, request, packets, stop, sen
   const [vcamStatus, setVcamStatus] = useState<VirtualCameraStatus | null>(null);
   const [vcamEnabling, setVcamEnabling] = useState(false);
   const [vcamError, setVcamError] = useState("");
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const canvas = useRef<HTMLCanvasElement>(null);
   const vcamCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const vcamBusyRef = useRef(false);
@@ -481,24 +482,6 @@ export function ScreenMirrorPanel({ peers, sessions, request, packets, stop, sen
             </>
           )}
         </select>
-        <select className="select" aria-label="Resolution" value={resolution} disabled={live || busy} onChange={e => setResolution(Number(e.target.value))}>
-          <option value={480}>480p</option>
-          <option value={720}>720p</option>
-          <option value={1080}>1080p</option>
-        </select>
-        <select className="select" aria-label="Frame rate" value={fps} disabled={live || busy} onChange={e => setFps(Number(e.target.value))}>
-          <option value={15}>15 FPS</option>
-          <option value={20}>20 FPS</option>
-          <option value={30}>30 FPS</option>
-          <option value={60}>60 FPS</option>
-        </select>
-        <select className="select" aria-label="Bitrate" value={bitrate} disabled={live || busy} onChange={e => setBitrate(Number(e.target.value))}>
-          <option value={1500}>1.5 Mbps</option>
-          <option value={2500}>2.5 Mbps</option>
-          <option value={4000}>4 Mbps</option>
-          <option value={6000}>6 Mbps</option>
-          <option value={8000}>8 Mbps</option>
-        </select>
         {!isCamera && sendInput && (
           <div className="segmented" role="group" aria-label="Mirroring interaction mode">
             <button type="button" className={!interactive ? "active" : ""} onClick={() => { setInteractive(false); setControlNotice(""); }}>
@@ -516,6 +499,14 @@ export function ScreenMirrorPanel({ peers, sessions, request, packets, stop, sen
             </button>
           </div>
         )}
+
+        <button
+          type="button"
+          className="btn btn-sm btn-ghost"
+          onClick={() => setShowAdvanced(v => !v)}
+        >
+          {showAdvanced ? "Hide advanced" : "Advanced"}
+        </button>
 
         {!live ? (
           <button
@@ -549,6 +540,41 @@ export function ScreenMirrorPanel({ peers, sessions, request, packets, stop, sen
           <Maximize2 size={14} /> Fullscreen
         </button>
       </div>
+
+      {showAdvanced && (
+        <div
+          style={{
+            display: "flex",
+            gap: 8,
+            flexWrap: "wrap",
+            alignItems: "center",
+            padding: "10px 12px",
+            borderRadius: 10,
+            background: "rgba(9, 9, 11, 0.55)",
+            border: "1px solid var(--border, #26262b)",
+          }}
+        >
+          <span style={{ fontSize: 12, color: "var(--text-muted)", marginRight: 4 }}>Advanced:</span>
+          <select className="select" aria-label="Resolution" value={resolution} disabled={live || busy} onChange={e => setResolution(Number(e.target.value))}>
+            <option value={480}>480p</option>
+            <option value={720}>720p</option>
+            <option value={1080}>1080p</option>
+          </select>
+          <select className="select" aria-label="Frame rate" value={fps} disabled={live || busy} onChange={e => setFps(Number(e.target.value))}>
+            <option value={15}>15 FPS</option>
+            <option value={20}>20 FPS</option>
+            <option value={30}>30 FPS</option>
+            <option value={60}>60 FPS</option>
+          </select>
+          <select className="select" aria-label="Bitrate" value={bitrate} disabled={live || busy} onChange={e => setBitrate(Number(e.target.value))}>
+            <option value={1500}>1.5 Mbps</option>
+            <option value={2500}>2.5 Mbps</option>
+            <option value={4000}>4 Mbps</option>
+            <option value={6000}>6 Mbps</option>
+            <option value={8000}>8 Mbps</option>
+          </select>
+        </div>
+      )}
 
       {controlNotice && <div className={`alert ${isCamera ? "ok" : "warn"}`} role="status">{controlNotice}</div>}
       {error && (

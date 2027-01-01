@@ -1034,6 +1034,28 @@ class UnifyDisplayViewerActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
+    private fun updateDimensionsFromFormat(format: MediaFormat) {
+        val rawW = if (format.containsKey(MediaFormat.KEY_WIDTH)) format.getInteger(MediaFormat.KEY_WIDTH) else 0
+        val rawH = if (format.containsKey(MediaFormat.KEY_HEIGHT)) format.getInteger(MediaFormat.KEY_HEIGHT) else 0
+        val cropW = if (format.containsKey("crop-left") && format.containsKey("crop-right")) {
+            format.getInteger("crop-right") - format.getInteger("crop-left") + 1
+        } else rawW
+        val cropH = if (format.containsKey("crop-top") && format.containsKey("crop-bottom")) {
+            format.getInteger("crop-bottom") - format.getInteger("crop-top") + 1
+        } else rawH
+        val w = if (cropW > 0) cropW else rawW
+        val h = if (cropH > 0) cropH else rawH
+        if (w > 0 && h > 0 && (w != targetW || h != targetH)) {
+            targetW = w
+            targetH = h
+            runOnUiThread {
+                if (!stopped && !isFinishing) {
+                    applyAspectMode()
+                }
+            }
+        }
+    }
+
     private fun drainDecoderOutput(
         codec: MediaCodec,
         info: MediaCodec.BufferInfo,
@@ -1042,7 +1064,12 @@ class UnifyDisplayViewerActivity : Activity(), SurfaceHolder.Callback {
     ): Boolean {
         var renderedAny = false
         var outIdx = codec.dequeueOutputBuffer(info, 0)
-        while (outIdx >= 0) {
+        while (outIdx >= 0 || outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+            if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                runCatching { updateDimensionsFromFormat(codec.outputFormat) }
+                outIdx = codec.dequeueOutputBuffer(info, 0)
+                continue
+            }
             codec.releaseOutputBuffer(outIdx, true)
             renderedAny = true
             framesRendered++

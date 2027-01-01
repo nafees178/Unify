@@ -1,6 +1,32 @@
 # Unify — Session Handoff
 
-## Latest checkpoint — Full Redesign, Virtual Camera, Edge-Crossing, Inline Reply & Speaker Guard
+## Latest checkpoint — Tablet Responsive Pass, Multi-Monitor Hub, Auto-Popup Display Approval & Remote Control Fixes
+
+- **Verified builds:**
+  - `pnpm --dir apps/windows build` (`tsc --noEmit && vite build`): **PASS** (2.91 s, 0 errors).
+  - `cargo test -p unify-core --lib media`: **3/3 PASS**.
+  - `cargo test --manifest-path apps/windows/src-tauri/Cargo.toml`: **24/24 PASS** (0 warnings).
+  - `cargo build --release --manifest-path apps/windows/src-tauri/Cargo.toml`: **PASS** (40.77 s, 0 warnings); `unify_vcam.dll` present beside `unify-desktop.exe`.
+  - Android `assembleDebug`: **BUILD SUCCESSFUL** (31 s).
+- **Live 3-device checks (`LAPTOP-P8174E7M` + `OPPO CPH2729` USB + `OnePlus OPD2403` Wi-Fi ADB `192.168.0.102:34027`):**
+  - Both Android devices paired with PC (12/12 grants each) and each other (`OPPO CPH2729` ↔ `OnePlus OPD2403` live heartbeat online); both have `UnifyAccessibilityService` enabled.
+  - LAN TCP verified bidirectional (`PC:55359` reachable from phone & tablet; `Phone:38523` and `Tablet:46663` reachable from PC).
+  - Real `OnePlus OPD2403` screenshots confirmed flagship 4-across Tools + 2-column groups + clean Settings without `Continuity` + `"Your devices"` Home card + 0 crashes.
+- **Root causes fixed:**
+  - Multi-session `MediaHub` (`HashMap`) + per-session `display_capture.rs` so extended display and wireless mic coexist and multiple virtual monitors can stream simultaneously.
+  - Auto-popup `windows_display` / `windows_audio` approval modal in `App.tsx` (previously hidden silently in Request Center bell).
+  - `DisplayLayoutView.tsx` & `ScreenMirrorPanel.tsx` Phone Link–style collapsible **Advanced** drawers.
+  - Laptop-friendly `Ctrl+Alt+L` (Edge Lock) & `Ctrl+Alt+Esc` (panic escape) in `edge_control.rs`, plus `Linked edges` warning when `edge_layout.json` is empty (`[]`).
+  - `UnifyDisplayViewerActivity.kt` handles `INFO_OUTPUT_FORMAT_CHANGED` so Android ↔ Android mirroring stops stretching.
+  - `UnifyAccessibilityService.kt` maps `"move"`, `"right_click"`, `"double_click"`, trackpad `left_click (0,0)`, and `"key:*"` fixing Tablet → Phone remote control.
+- **Honest open items (require user action on Windows/Android):**
+  - Assign desired edges on Windows **Displays** canvas (`edge_layout.json` is currently `[]` after re-pairing).
+  - Optional: click **Enable Unify Camera** (1-click UAC `regsvr32`) to register `unify_vcam.dll` (registry entry currently absent, DLL present beside exe).
+  - Optional: set `<count>2</count>` (and add `1920x1356`) in `C:\VirtualDisplayDriver\vdd_settings.xml` + restart VDD driver to extend phone and tablet simultaneously.
+  - Latest APK (`INFO_OUTPUT_FORMAT_CHANGED` + `UnifyAccessibilityService` action map + tablet UI) installed & launched cleanly on **both** Tablet (331 ms) and Phone (1060 ms).
+  - Duplicate old `OnePlus OPD2403` peer entry (`760D4F31...`) remains in `unify.db` alongside newly paired `D7DEE745...` — revoke old offline duplicate from Devices view.
+
+## Prior checkpoint — Full Redesign, Virtual Camera, Edge-Crossing, Inline Reply & Speaker Guard
 
 - **Verified builds:**
   - `native/windows/virtual-camera/build/Release/unify_vcam.dll` (177 KB, 0 warnings) — staged next to `unify-desktop.exe`.

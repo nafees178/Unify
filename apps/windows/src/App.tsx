@@ -155,6 +155,8 @@ export function App() {
   // Auto-popup Pairing & Permission Modal state
   const [dismissedPairingIds, setDismissedPairingIds] = useState<Record<string, boolean>>({});
   const [acceptedPairingIds, setAcceptedPairingIds] = useState<Record<string, boolean>>({});
+  const [dismissedMediaIds, setDismissedMediaIds] = useState<Record<string, boolean>>({});
+  const [mediaModalError, setMediaModalError] = useState<string | null>(null);
   const [allowRecommended, setAllowRecommended] = useState(true);
   const [pairingModalError, setPairingModalError] = useState<string | null>(null);
   const pendingGrantRef = useRef<Map<string, { remotePeerId: string; allowRecommended: boolean }>>(new Map());
@@ -827,6 +829,122 @@ export function App() {
           setDismissedPairingIds(prev => ({ ...prev, [id]: true }));
         }}
       />
+
+      {/* Auto-Popup Incoming Extended Display / PC Audio Approval Modal */}
+      {(() => {
+        const req = activeAutoPairing
+          ? null
+          : (runtime?.media_sessions ?? []).find(
+              s =>
+                s.direction === "source" &&
+                s.state === "pending" &&
+                (s.kind === "windows_display" || s.kind === "windows_audio") &&
+                !dismissedMediaIds[s.session_id],
+            ) ?? null;
+        if (!req) return null;
+        const peerName =
+          runtime?.trusted_peers.find(p => p.peer_id === req.peer_id)?.name ?? "Paired device";
+        const isDisplay = req.kind === "windows_display";
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={isDisplay ? "Extended display request" : "Audio stream request"}
+            style={{
+              position: "fixed",
+              inset: 0,
+              zIndex: 90,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              background: "rgba(0,0,0,0.62)",
+              backdropFilter: "blur(6px)",
+              padding: 20,
+            }}
+          >
+            <div
+              className="card"
+              style={{
+                width: "100%",
+                maxWidth: 440,
+                background: "var(--surface, #141417)",
+                border: "1px solid var(--border-subtle, #27272a)",
+                borderRadius: 16,
+                padding: 22,
+                display: "flex",
+                flexDirection: "column",
+                gap: 14,
+                boxShadow: "0 24px 64px rgba(0,0,0,0.6)",
+              }}
+            >
+              <div>
+                <h3 className="section-heading" style={{ marginBottom: 6 }}>
+                  {isDisplay ? "Extend display to device?" : "Share PC audio to device?"}
+                </h3>
+                <p className="page-subtitle" style={{ fontSize: 13.5, lineHeight: 1.5 }}>
+                  <strong>{peerName}</strong>{" "}
+                  {isDisplay
+                    ? `is requesting a ${req.width || 1920}×${req.height || 1080} · ${req.fps || 60} FPS extended monitor.`
+                    : "wants to listen to this PC's audio over your local Wi-Fi."}
+                </p>
+              </div>
+              {mediaModalError && (
+                <div className="alert error" style={{ fontSize: 12.5 }}>{mediaModalError}</div>
+              )}
+              <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    setMediaModalError(null);
+                    setDismissedMediaIds(prev => ({ ...prev, [req.session_id]: true }));
+                  }}
+                >
+                  Not now
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  onClick={() => {
+                    setMediaModalError(null);
+                    setDismissedMediaIds(prev => ({ ...prev, [req.session_id]: true }));
+                    void agent.stopMediaSession(req.session_id).catch(() => {});
+                  }}
+                >
+                  Decline
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ background: "var(--accent, #3B82F6)", borderColor: "var(--accent, #3B82F6)", color: "#fff" }}
+                  onClick={() => {
+                    setMediaModalError(null);
+                    setDismissedMediaIds(prev => ({ ...prev, [req.session_id]: true }));
+                    if (isDisplay) {
+                      setActiveId("displays");
+                      void agent
+                        .approveWindowsDisplay(
+                          req.session_id,
+                          req.width || 1920,
+                          req.height || 1080,
+                          req.fps || 60,
+                          req.bitrate_kbps || 6000,
+                        )
+                        .catch(err => setMediaModalError(err instanceof Error ? err.message : String(err)));
+                    } else {
+                      void agent
+                        .approveWindowsAudio(req.session_id)
+                        .catch(err => setMediaModalError(err instanceof Error ? err.message : String(err)));
+                    }
+                  }}
+                >
+                  {isDisplay ? "Accept & Extend" : "Share Audio"}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       <RequestCenterDrawer
         open={showRequests}

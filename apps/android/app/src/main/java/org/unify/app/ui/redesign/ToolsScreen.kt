@@ -62,6 +62,7 @@ private val TOOL_GROUPS = listOf(
     ),
     "Everyday Tools" to listOf(
         ToolItem("clipboard", "Clipboard", "Shared text", UnifyIcon.Clipboard),
+        ToolItem("notifications", "Notifications", "Sync & replies", UnifyIcon.Bell),
         ToolItem("scanner", "Scan Doc", "Photos to PDF", UnifyIcon.Scanner),
         ToolItem("inbox", "Inbox", "Notes & links", UnifyIcon.Inbox),
         ToolItem("calls", "Calls", "Contacts & dial", UnifyIcon.Calls),
@@ -172,11 +173,13 @@ fun RedesignedToolsScreen(
                 }
             }
 
-            // 4 spacious 2×2 featured cards with generous 16dp gaps
+            // 4-across on wide tablets (>= 720dp), 2×2 on phones
+            val isTablet = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 720
+            val heroCols = if (isTablet) 4 else 2
             if (heroMatches.isNotEmpty()) {
                 Spacer(Modifier.height(24.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    heroMatches.chunked(2).forEach { row ->
+                    heroMatches.chunked(heroCols).forEach { row ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -188,27 +191,63 @@ fun RedesignedToolsScreen(
                                     onClick = { onOpenTool(item.key) },
                                 )
                             }
-                            if (row.size == 1) Spacer(Modifier.weight(1f))
+                            repeat((heroCols - row.size).coerceAtLeast(0)) {
+                                Spacer(Modifier.weight(1f))
+                            }
                         }
                     }
                 }
             }
 
-            // Airy grouped sections with 24dp vertical separation and tall 64dp rows
-            groupMatches.forEach { (category, items) ->
+            // 2-column category grid on tablets, single-column stack on phones
+            if (isTablet && groupMatches.size >= 2) {
                 Spacer(Modifier.height(24.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    UnifyCategoryLabel(category)
-                    UnifySettingsGroupCard {
-                        items.forEachIndexed { idx, item ->
-                            UnifySettingsRow(
-                                icon = item.icon,
-                                title = item.title,
-                                subtitle = item.subtitle,
-                                tintAccent = false,
-                                showDivider = idx < items.lastIndex,
-                                onClick = { onOpenTool(item.key) },
-                            )
+                Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                    groupMatches.chunked(2).forEach { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(18.dp),
+                        ) {
+                            pair.forEach { (category, items) ->
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    UnifyCategoryLabel(category)
+                                    UnifySettingsGroupCard {
+                                        items.forEachIndexed { idx, item ->
+                                            UnifySettingsRow(
+                                                icon = item.icon,
+                                                title = item.title,
+                                                subtitle = item.subtitle,
+                                                tintAccent = false,
+                                                showDivider = idx < items.lastIndex,
+                                                onClick = { onOpenTool(item.key) },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (pair.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+            } else {
+                groupMatches.forEach { (category, items) ->
+                    Spacer(Modifier.height(24.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        UnifyCategoryLabel(category)
+                        UnifySettingsGroupCard {
+                            items.forEachIndexed { idx, item ->
+                                UnifySettingsRow(
+                                    icon = item.icon,
+                                    title = item.title,
+                                    subtitle = item.subtitle,
+                                    tintAccent = false,
+                                    showDivider = idx < items.lastIndex,
+                                    onClick = { onOpenTool(item.key) },
+                                )
+                            }
                         }
                     }
                 }

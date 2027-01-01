@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -182,8 +183,15 @@ fun RedesignedHomeScreen(
             // Device Hero Card
             Spacer(Modifier.height(24.dp))
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                val hasSinglePc = trustedPeers.size == 1 &&
+                    trustedPeers[0].optString("device_type").lowercase() in setOf("desktop", "laptop", "windows")
                 UnifySectionHeader(
-                    title = if (trustedPeers.size > 1) "Your devices" else "Your PC",
+                    title = when {
+                        trustedPeers.size > 1 -> "Your devices"
+                        hasSinglePc -> "Your PC"
+                        trustedPeers.size == 1 -> "Your device"
+                        else -> "Your PC"
+                    },
                     actionLabel = "+ Add",
                     onAction = onAddDevice,
                 )
@@ -217,7 +225,7 @@ fun RedesignedHomeScreen(
                         Button(
                             onClick = onAddDevice,
                             shape = RoundedCornerShape(999.dp),
-                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                            modifier = Modifier.widthIn(min = 200.dp, max = 320.dp).fillMaxWidth().height(48.dp),
                         ) {
                             UnifyGlyph(UnifyIcon.Qr, androidx.compose.ui.graphics.Color.White, 17.dp)
                             Spacer(Modifier.width(8.dp))

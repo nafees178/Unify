@@ -1,5 +1,5 @@
 use super::*;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use tokio_rustls::client::TlsStream;
 
 const MAX_PACKET: usize = 900_000;
@@ -94,25 +94,59 @@ impl Session {
     }
 }
 
+type MediaWriter = Arc<tokio::sync::Mutex<tokio::io::WriteHalf<TlsStream<TcpStream>>>>;
+
 #[derive(Default)]
 pub(super) struct MediaHub {
-    viewer: Option<Session>,
-    source: Option<Session>,
-    writer: Option<Arc<tokio::sync::Mutex<tokio::io::WriteHalf<TlsStream<TcpStream>>>>>,
+    viewers: HashMap<String, Session>,
+    sources: HashMap<String, Session>,
+    writers: HashMap<String, MediaWriter>,
 }
 
 impl MediaHub {
+    fn prune_stale(&mut self) {
+        self.viewers.retain(|_, s| s.alive() || s.state == "failed");
+        self.sources.retain(|_, s| s.alive() || s.state == "failed");
+        self.writers.retain(|id, _| self.sources.get(id).is_some_and(|s| s.state == "active"));
+        // Bound history of failed/stale entries so the maps stay tiny.
+        if self.viewers.len() > 16 {
+            self.viewers.retain(|_, s| s.alive());
+        }
+        if self.sources.len() > 16 {
+            self.sources.retain(|_, s| s.alive());
+        }
+    }
     pub(super) fn views(&self) -> Vec<MediaSessionView> {
-        self.viewer.iter().map(|s| s.view("viewer")).chain(self.source.iter().map(|s| s.view("source"))).collect()
+        self.viewers
+            .values()
+            .map(|s| s.view("viewer"))
+            .chain(self.sources.values().map(|s| s.view("source")))
+            .collect()
     }
     pub(super) fn stop_all(&mut self) {
-        if let Some(s) = self.viewer.as_mut() { s.stop(); }
-        if let Some(s) = self.source.as_mut() { s.stop(); }
-        self.writer = None;
+        for s in self.viewers.values_mut() { s.stop(); }
+        for s in self.sources.values_mut() { s.stop(); }
+        self.writers.clear();
     }
     pub(super) fn stop_peer(&mut self, peer: PeerId) {
-        if self.viewer.as_ref().is_some_and(|s| s.peer == peer) { self.viewer.as_mut().unwrap().stop(); }
-        if self.source.as_ref().is_some_and(|s| s.peer == peer) { self.source.as_mut().unwrap().stop(); self.writer = None; }
+        for s in self.viewers.values_mut() {
+            if s.peer == peer { s.stop(); }
+        }
+        let stopped_sources: Vec<String> = self
+            .sources
+            .iter_mut()
+            .filter_map(|(id, s)| {
+                if s.peer == peer {
+                    s.stop();
+                    Some(id.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for id in stopped_sources {
+            self.writers.remove(&id);
+        }
     }
 }
 
@@ -239,10 +273,13 @@ impl PeerRuntime {
         let id = hex::encode(&request.media_id);
         {
             let mut st = self.inner.lock().unwrap();
-            if st.mode != AvailabilityMode::Available || st.media.source.as_ref().is_some_and(Session::alive) {
-                return Err(UnifyError::Busy("another capture/display session is active".into()));
+            st.media.prune_stale();
+            if st.mode != AvailabilityMode::Available
+                || st.media.sources.values().any(|s| s.alive() && s.peer == peer && s.request.kind == "windows_display")
+            {
+                return Err(UnifyError::Busy("an extended display session is already active for this device".into()));
             }
-            st.media.source = Some(Session::new(peer, request.clone()));
+            st.media.sources.insert(id.clone(), Session::new(peer, request.clone()));
         }
         let result = async {
             let mut tls = self.connect_trusted_peer(peer).await?;
@@ -274,8 +311,13 @@ impl PeerRuntime {
         let id = hex::encode(&request.media_id);
         {
             let mut st = self.inner.lock().unwrap();
-            if st.mode != AvailabilityMode::Available || st.media.viewer.as_ref().is_some_and(Session::alive) { return Err(UnifyError::Busy("another viewer session is active".into())); }
-            st.media.viewer = Some(Session::new(peer, request.clone()));
+            st.media.prune_stale();
+            if st.mode != AvailabilityMode::Available
+                || st.media.viewers.values().any(|s| s.alive() && s.peer == peer && s.request.kind == request.kind)
+            {
+                return Err(UnifyError::Busy("another session of this type is already active for this device".into()));
+            }
+            st.media.viewers.insert(id.clone(), Session::new(peer, request.clone()));
         }
         let result = async {
             let mut tls = self.connect_trusted_peer(peer).await?;
@@ -302,14 +344,16 @@ impl PeerRuntime {
         // wall-clock drift never shortens or extends a pending approval window.
         request.expires_at_ms = now_ms + MEDIA_REQUEST_TTL_MS;
         let mut st = self.inner.lock().unwrap();
+        st.media.prune_stale();
+        let req_id = hex::encode(&request.media_id);
         let is_android = matches!(st.device_type.as_str(), "phone" | "tablet" | "android");
         let is_windows = matches!(st.device_type.as_str(), "desktop" | "laptop" | "windows");
         // Windows -> Android push offer for extended display registers Android as the `viewer`.
         if request.kind == "windows_display" && is_android {
-            if st.media.viewer.as_ref().is_some_and(Session::alive) {
+            if st.media.viewers.values().any(|s| s.alive() && s.request.kind == "windows_display") {
                 return Err(UnifyError::Busy("another display viewer session is already active".into()));
             }
-            st.media.viewer = Some(Session::new(sender, request));
+            st.media.viewers.insert(req_id, Session::new(sender, request));
             return Ok(());
         }
         let supported = match request.kind.as_str() {
@@ -318,8 +362,10 @@ impl PeerRuntime {
             _ => false,
         };
         if !supported { return Err(UnifyError::Unsupported("media source unavailable on this platform".into())); }
-        if st.media.source.as_ref().is_some_and(Session::alive) { return Err(UnifyError::Busy("screen capture request already active".into())); }
-        st.media.source = Some(Session::new(sender, request));
+        if st.media.sources.values().any(|s| s.alive() && s.peer == sender && s.request.kind == request.kind) {
+            return Err(UnifyError::Busy("a matching capture request is already active for this device".into()));
+        }
+        st.media.sources.insert(req_id, Session::new(sender, request));
         Ok(())
     }
 
@@ -335,7 +381,7 @@ impl PeerRuntime {
     async fn start_media_source(&self, id: &str, mut open: v1::MediaStreamOpen) -> Result<(), UnifyError> {
         let peer = {
             let st = self.inner.lock().unwrap();
-            let s = st.media.source.as_ref().filter(|s| s.id() == id && s.state == "pending" && s.alive()).ok_or_else(|| UnifyError::Expired("capture request expired".into()))?;
+            let s = st.media.sources.get(id).filter(|s| s.state == "pending" && s.alive()).ok_or_else(|| UnifyError::Expired("capture request expired".into()))?;
             if st.mode != AvailabilityMode::Available || !valid_open(&s.request, &open) { return Err(UnifyError::InvalidArgument("capture format differs from requested profile".into())); }
             open.media_id = s.request.media_id.clone();
             s.peer
@@ -348,18 +394,18 @@ impl PeerRuntime {
         Self::read_operation_result(&mut tls, &mut BytesMut::new(), &env).await?;
         let mut st = self.inner.lock().unwrap();
         if st.mode != AvailabilityMode::Available { return Err(UnifyError::Offline("capture stopped".into())); }
-        let s = st.media.source.as_mut().filter(|s| s.id() == id && s.state == "pending" && s.alive()).ok_or_else(|| UnifyError::Expired("capture request withdrawn".into()))?;
+        let s = st.media.sources.get_mut(id).filter(|s| s.state == "pending" && s.alive()).ok_or_else(|| UnifyError::Expired("capture request withdrawn".into()))?;
         s.state = "active";
         s.request.width = width;
         s.request.height = height;
         let (mut reader, writer) = tokio::io::split(tls);
-        st.media.writer = Some(Arc::new(tokio::sync::Mutex::new(writer)));
+        st.media.writers.insert(id.to_string(), Arc::new(tokio::sync::Mutex::new(writer)));
         let runtime = self.clone();
         let id = id.to_string();
         tokio::spawn(async move {
             let mut unused = [0u8; 1];
             loop {
-                let active = { let st = runtime.inner.lock().unwrap(); st.media.source.as_ref().is_some_and(|s| s.id() == id && s.state == "active") };
+                let active = { let st = runtime.inner.lock().unwrap(); st.media.sources.get(&id).is_some_and(|s| s.state == "active") };
                 if !active { break; }
                 if tokio::time::timeout(std::time::Duration::from_millis(250), reader.read(&mut unused)).await.is_ok() { break; }
             }
@@ -376,10 +422,10 @@ impl PeerRuntime {
         if encoded.is_empty() || encoded.len() > MAX_PACKET { return Err(UnifyError::Quota("encoded media packet too large".into())); }
         let (peer, media_id, writer) = {
             let st = self.inner.lock().unwrap();
-            let s = st.media.source.as_ref().filter(|s| s.id() == id && s.state == "active").ok_or_else(|| UnifyError::Offline("capture session stopped".into()))?;
+            let s = st.media.sources.get(id).filter(|s| s.state == "active").ok_or_else(|| UnifyError::Offline("capture session stopped".into()))?;
             if st.mode != AvailabilityMode::Available || !st.db.get_peer(&s.peer)?.is_some_and(|peer| peer.trust_state == TrustState::Trusted) { return Err(UnifyError::Untrusted("capture authorization withdrawn".into())); }
             if s.request.codec == "pcm_s16le" && (encoded.len() != pcm_packet_size(&s.request) || !key_frame) { return Err(UnifyError::InvalidArgument("invalid audio data".into())); }
-            let writer = st.media.writer.clone().ok_or_else(|| UnifyError::Offline("media connection closed".into()))?;
+            let writer = st.media.writers.get(id).cloned().ok_or_else(|| UnifyError::Offline("media connection closed".into()))?;
             (s.peer, s.request.media_id.clone(), writer)
         };
         let packet_size = encoded.len() as u64;
@@ -389,7 +435,7 @@ impl PeerRuntime {
             tokio::time::timeout(std::time::Duration::from_secs(2), write_envelope(&mut *stream, &env, MAX_FRAME_BYTES)).await.map_err(|_| UnifyError::Offline("media transport stalled".into()))?
         }.await;
         if result.is_err() { self.stop_media_session(id); }
-        else if let Some(s) = self.inner.lock().unwrap().media.source.as_mut().filter(|s| s.id() == id && s.state == "active") {
+        else if let Some(s) = self.inner.lock().unwrap().media.sources.get_mut(id).filter(|s| s.state == "active") {
             s.frames += 1;
             s.bytes += packet_size;
         }
@@ -401,7 +447,7 @@ impl PeerRuntime {
         let permitted = {
             let mut st = self.inner.lock().unwrap();
             let available = st.mode == AvailabilityMode::Available;
-            if let Some(s) = st.media.viewer.as_mut().filter(|s| available && s.id() == id && s.peer == peer && s.state == "pending" && s.alive() && valid_open(&s.request, &open)) {
+            if let Some(s) = st.media.viewers.get_mut(&id).filter(|s| available && s.peer == peer && s.state == "pending" && s.alive() && valid_open(&s.request, &open)) {
                 s.state = "active";
                 s.request.width = open.width;
                 s.request.height = open.height;
@@ -413,7 +459,7 @@ impl PeerRuntime {
             self.write_ack(stream, self.local_peer_id(), peer, correlation).await?;
             let mut last_packet = std::time::Instant::now();
             loop {
-                let active = { let st = self.inner.lock().unwrap(); st.mode == AvailabilityMode::Available && st.media.viewer.as_ref().is_some_and(|s| s.id() == id && s.state == "active") && st.db.get_peer(&peer)?.is_some_and(|p| p.trust_state == TrustState::Trusted) };
+                let active = { let st = self.inner.lock().unwrap(); st.mode == AvailabilityMode::Available && st.media.viewers.get(&id).is_some_and(|s| s.state == "active") && st.db.get_peer(&peer)?.is_some_and(|p| p.trust_state == TrustState::Trusted) };
                 if !active || last_packet.elapsed().as_secs() > 8 { break; }
                 let env = match tokio::time::timeout(std::time::Duration::from_millis(250), read_envelope(stream, buf, MAX_FRAME_BYTES)).await { Ok(result) => result?, Err(_) => continue };
                 if env.protocol_major != PROTOCOL_MAJOR || env.sender_id != peer.as_bytes() || env.recipient_id != self.local_peer_id().as_bytes() { return Err(UnifyError::Untrusted("media packet identity mismatch".into())); }
@@ -421,7 +467,7 @@ impl PeerRuntime {
                 if packet.media_id != open.media_id { return Err(UnifyError::Untrusted("media packet session mismatch".into())); }
                 let mut st = self.inner.lock().unwrap();
                 if st.mode != AvailabilityMode::Available { break; }
-                let Some(s) = st.media.viewer.as_mut().filter(|s| s.id() == id && s.state == "active") else { break; };
+                let Some(s) = st.media.viewers.get_mut(&id).filter(|s| s.state == "active") else { break; };
                 s.push(packet)?;
                 last_packet = std::time::Instant::now();
             }
@@ -433,36 +479,40 @@ impl PeerRuntime {
 
     pub fn media_session_alive(&self, id: &str) -> bool {
         let st = self.inner.lock().unwrap();
-        st.mode == AvailabilityMode::Available && [st.media.viewer.as_ref(), st.media.source.as_ref()].into_iter().flatten().any(|session| session.id() == id && session.alive())
+        st.mode == AvailabilityMode::Available
+            && (st.media.viewers.get(id).is_some_and(Session::alive)
+                || st.media.sources.get(id).is_some_and(Session::alive))
     }
 
     pub fn take_audio_packets(&self, id: &str) -> Vec<MediaPacketView> {
         let mut st = self.inner.lock().unwrap();
-        st.media.viewer.as_mut().filter(|s| s.id() == id && s.state == "active" && s.request.codec == "pcm_s16le").map(|s| s.packets.drain(..).collect()).unwrap_or_default()
+        st.media.viewers.get_mut(id).filter(|s| s.state == "active" && s.request.codec == "pcm_s16le").map(|s| s.packets.drain(..).collect()).unwrap_or_default()
     }
 
     pub fn media_session_active(&self, id: &str) -> bool {
         let st = self.inner.lock().unwrap();
-        st.mode == AvailabilityMode::Available && [st.media.viewer.as_ref(), st.media.source.as_ref()].into_iter().flatten().any(|session| session.id() == id && session.state == "active")
+        st.mode == AvailabilityMode::Available
+            && (st.media.viewers.get(id).is_some_and(|s| s.state == "active")
+                || st.media.sources.get(id).is_some_and(|s| s.state == "active"))
     }
 
     pub fn take_screen_packets(&self, id: &str) -> Vec<MediaPacketView> {
         let mut st = self.inner.lock().unwrap();
-        st.media.viewer.as_mut().filter(|s| s.id() == id && s.state == "active").map(|s| s.packets.drain(..).collect()).unwrap_or_default()
+        st.media.viewers.get_mut(id).filter(|s| s.state == "active").map(|s| s.packets.drain(..).collect()).unwrap_or_default()
     }
 
     pub(super) fn cancel_media_from_peer(&self, peer: PeerId, id: &str) -> Result<(), UnifyError> {
         let mut st = self.inner.lock().unwrap();
         let mut matched = false;
-        if let Some(session) = st.media.viewer.as_mut().filter(|s| s.id() == id && s.peer == peer) { session.stop(); matched = true; }
-        if let Some(session) = st.media.source.as_mut().filter(|s| s.id() == id && s.peer == peer) { session.stop(); st.media.writer = None; matched = true; }
+        if let Some(session) = st.media.viewers.get_mut(id).filter(|s| s.peer == peer) { session.stop(); matched = true; }
+        if let Some(session) = st.media.sources.get_mut(id).filter(|s| s.peer == peer) { session.stop(); st.media.writers.remove(id); matched = true; }
         if matched { Ok(()) } else { Err(UnifyError::NotFound("media session not found".into())) }
     }
 
     pub async fn cancel_media_session(&self, id: &str) {
         let peer = {
             let st = self.inner.lock().unwrap();
-            [st.media.viewer.as_ref(), st.media.source.as_ref()].into_iter().flatten().find(|s| s.id() == id).map(|s| s.peer)
+            st.media.viewers.get(id).or_else(|| st.media.sources.get(id)).map(|s| s.peer)
         };
         self.stop_media_session(id);
         let Some(peer) = peer else { return; };
@@ -475,13 +525,13 @@ impl PeerRuntime {
 
     pub fn fail_media_session(&self, id: &str, message: String) {
         let mut st = self.inner.lock().unwrap();
-        if let Some(s) = st.media.viewer.as_mut().filter(|s| s.id() == id) { s.error = Some(message.clone()); s.state = "failed"; s.packets.clear(); }
-        if let Some(s) = st.media.source.as_mut().filter(|s| s.id() == id) { s.error = Some(message); s.state = "failed"; s.packets.clear(); st.media.writer = None; }
+        if let Some(s) = st.media.viewers.get_mut(id) { s.error = Some(message.clone()); s.state = "failed"; s.packets.clear(); }
+        if let Some(s) = st.media.sources.get_mut(id) { s.error = Some(message); s.state = "failed"; s.packets.clear(); st.media.writers.remove(id); }
     }
 
     pub fn mark_media_viewer_ready(&self, id: &str) -> bool {
         let mut st = self.inner.lock().unwrap();
-        if let Some(s) = st.media.source.as_mut().filter(|s| s.id() == id && s.alive()) {
+        if let Some(s) = st.media.sources.get_mut(id).filter(|s| s.alive()) {
             s.viewer_ready = true;
             return true;
         }
@@ -491,7 +541,7 @@ impl PeerRuntime {
     /// Marks viewer readiness ONLY if the authenticated sender owns the pending/active source session.
     pub fn mark_media_viewer_ready_for_peer(&self, peer: PeerId, id: &str) -> bool {
         let mut st = self.inner.lock().unwrap();
-        if let Some(s) = st.media.source.as_mut().filter(|s| s.id() == id && s.peer == peer && s.alive()) {
+        if let Some(s) = st.media.sources.get_mut(id).filter(|s| s.peer == peer && s.alive()) {
             s.viewer_ready = true;
             return true;
         }
@@ -500,31 +550,31 @@ impl PeerRuntime {
 
     pub fn is_media_viewer_ready(&self, id: &str) -> bool {
         let st = self.inner.lock().unwrap();
-        st.media.source.as_ref().is_some_and(|s| s.id() == id && s.viewer_ready)
+        st.media.sources.get(id).is_some_and(|s| s.viewer_ready)
     }
 
     pub fn media_session_state(&self, id: &str) -> Option<String> {
         let st = self.inner.lock().unwrap();
-        [st.media.viewer.as_ref(), st.media.source.as_ref()]
-            .into_iter()
-            .flatten()
-            .find(|s| s.id() == id)
+        st.media
+            .viewers
+            .get(id)
+            .or_else(|| st.media.sources.get(id))
             .map(|s| s.view("viewer").state)
     }
 
     pub fn media_session_error(&self, id: &str) -> Option<String> {
         let st = self.inner.lock().unwrap();
-        [st.media.viewer.as_ref(), st.media.source.as_ref()]
-            .into_iter()
-            .flatten()
-            .find(|s| s.id() == id)
+        st.media
+            .viewers
+            .get(id)
+            .or_else(|| st.media.sources.get(id))
             .and_then(|s| s.error.clone())
     }
 
     pub fn stop_media_session(&self, id: &str) {
         let mut st = self.inner.lock().unwrap();
-        if st.media.viewer.as_ref().is_some_and(|s| s.id() == id) { st.media.viewer.as_mut().unwrap().stop(); }
-        if st.media.source.as_ref().is_some_and(|s| s.id() == id) { st.media.source.as_mut().unwrap().stop(); st.media.writer = None; }
+        if let Some(s) = st.media.viewers.get_mut(id) { s.stop(); }
+        if let Some(s) = st.media.sources.get_mut(id) { s.stop(); st.media.writers.remove(id); }
     }
 }
 
