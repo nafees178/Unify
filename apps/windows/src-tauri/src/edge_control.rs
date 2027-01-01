@@ -21,11 +21,12 @@ use unify_core::PeerRuntime;
 use unify_types::PeerId;
 
 pub const SWITCH_CORNER_DEADZONE_PX: i32 = 36;
-pub const SWITCH_DWELL_MS: u64 = 150;
+pub const SWITCH_DWELL_MS: u64 = 220;
 pub const EDGE_BAND_PX: i32 = 4;
 const MOVE_COALESCE_INTERVAL: Duration = Duration::from_millis(10); // ~100 Hz ultra-snappy flush
 const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(24); // tick dwell even when mouse is still!
-const REENTRY_COOLDOWN: Duration = Duration::from_millis(450);
+const REENTRY_COOLDOWN: Duration = Duration::from_millis(650);
+const PC_RETURN_PARK_PX: i32 = 80;
 const SEND_TIMEOUT: Duration = Duration::from_millis(1200);
 const ENTER_SEND_TIMEOUT: Duration = Duration::from_millis(3000); // allow cold mTLS 1.3 handshake + Android round-trip
 const VK_HOME: u32 = 0x24;
@@ -276,7 +277,7 @@ enum HookEvent {
     LeftUp,
     RightClick,
     Scroll { dy: i32 },
-    KeyDown { vk: u32, shift: bool },
+    KeyDown { vk: u32, shift: bool, ctrl: bool },
     ToggleEdgeLock,
     PanicReset,
     Shutdown,
@@ -511,7 +512,17 @@ pub fn set_enabled(
     }
 }
 
-fn vk_to_action(vk: u32, shift: bool) -> Option<String> {
+fn vk_to_action(vk: u32, shift: bool, ctrl: bool) -> Option<String> {
+    if ctrl {
+        return match vk {
+            0x41 => Some("cursor_key:ctrl+a".into()),
+            0x43 => Some("cursor_key:ctrl+c".into()),
+            0x56 => Some("cursor_key:ctrl+v".into()),
+            0x58 => Some("cursor_key:ctrl+x".into()),
+            0x5A => Some("cursor_key:ctrl+z".into()),
+            _ => None,
+        };
+    }
     let named = match vk {
         0x0D => Some("enter"),
         0x1B => Some("esc"),
@@ -845,13 +856,13 @@ fn run_worker(
                 if remote_overshoot >= RETURN_OVERSHOOT_PX {
                     let rect = win32::virtual_screen_rect();
                     let park_x = match edge.as_str() {
-                        "left" => rect.left + 28,
-                        "right" => rect.right - 28,
+                        "left" => rect.left + PC_RETURN_PARK_PX,
+                        "right" => rect.right - PC_RETURN_PARK_PX,
                         _ => (rect.left + rect.right) / 2,
                     };
                     let park_y = match edge.as_str() {
-                        "top" => rect.top + 28,
-                        "bottom" => rect.bottom - 28,
+                        "top" => rect.top + PC_RETURN_PARK_PX,
+                        "bottom" => rect.bottom - PC_RETURN_PARK_PX,
                         _ => (rect.top + rect.bottom) / 2,
                     };
                     remote_overshoot = 0;
@@ -997,9 +1008,9 @@ fn run_worker(
                     }
                 }
             }
-            HookEvent::KeyDown { vk, shift } => {
+            HookEvent::KeyDown { vk, shift, ctrl } => {
                 if let Some((pid, _, _, _)) = active_peer.as_ref() {
-                    if let Some(action) = vk_to_action(vk, shift) {
+                    if let Some(action) = vk_to_action(vk, shift, ctrl) {
                         if let Err(e) =
                             dispatch_input(&tokio_handle, &peer_rt, *pid, &action, 0, 0)
                         {
@@ -1348,12 +1359,13 @@ mod win32 {
                         return 1;
                     }
                     if REMOTE_ACTIVE.load(Ordering::Acquire) {
-                        if let Some(a) = vk_to_action(info.vk_code, shift) {
+                        if let Some(a) = vk_to_action(info.vk_code, shift, ctrl) {
                             append_edge_log(&format!("KEY_DOWN vk=0x{:X} -> {a}", info.vk_code));
                         }
                         try_emit(HookEvent::KeyDown {
                             vk: info.vk_code,
                             shift,
+                            ctrl,
                         });
                         return 1;
                     }

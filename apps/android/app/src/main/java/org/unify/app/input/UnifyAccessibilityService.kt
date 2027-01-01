@@ -513,6 +513,52 @@ class UnifyAccessibilityService : AccessibilityService() {
                 performGlobalAction(GLOBAL_ACTION_RECENTS) to "Recents dispatched"
             "space" ->
                 performSetText(" ") to "Space entered"
+            "ctrl+a" -> {
+                val target = focusedEditable() ?: return false to "Focus a text field on Android first."
+                runCatching { target.refresh() }
+                val len = editableText(target).length
+                val selArgs = Bundle().apply {
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, len)
+                }
+                target.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs) to "Selected all"
+            }
+            "ctrl+c" -> {
+                val target = focusedEditable() ?: return false to "Focus a text field on Android first."
+                target.performAction(AccessibilityNodeInfo.ACTION_COPY) to "Copied selection"
+            }
+            "ctrl+x" -> {
+                val target = focusedEditable() ?: return false to "Focus a text field on Android first."
+                target.performAction(AccessibilityNodeInfo.ACTION_CUT) to "Cut selection"
+            }
+            "ctrl+v" -> {
+                val target = focusedEditable() ?: return false to "Focus a text field on Android first."
+                target.performAction(AccessibilityNodeInfo.ACTION_PASTE) to "Pasted"
+            }
+            "left" -> {
+                val target = focusedEditable() ?: return false to "Focus a text field on Android first."
+                runCatching { target.refresh() }
+                val cur = editableText(target)
+                val pos = (target.textSelectionStart.takeIf { it >= 0 } ?: cur.length).coerceIn(0, cur.length)
+                val next = if (pos > 0) cur.offsetByCodePoints(pos, -1) else 0
+                val selArgs = Bundle().apply {
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, next)
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, next)
+                }
+                target.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs) to "Cursor left"
+            }
+            "right" -> {
+                val target = focusedEditable() ?: return false to "Focus a text field on Android first."
+                runCatching { target.refresh() }
+                val cur = editableText(target)
+                val pos = (target.textSelectionEnd.takeIf { it >= 0 } ?: cur.length).coerceIn(0, cur.length)
+                val next = if (pos < cur.length) cur.offsetByCodePoints(pos, 1) else cur.length
+                val selArgs = Bundle().apply {
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, next)
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, next)
+                }
+                target.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs) to "Cursor right"
+            }
             "enter", "return" -> {
                 val target = focusedEditable()
                 if (target != null) {
