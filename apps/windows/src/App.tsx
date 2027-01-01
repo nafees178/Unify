@@ -752,6 +752,67 @@ export function App() {
         </div>
       )}
 
+      {/* Floating Live File Transfer Progress Card */}
+      {(() => {
+        const liveTransfers = (runtime?.transfers ?? []).filter(
+          t => t.state === "transferring" || t.state === "awaiting" || t.state === "pending" || t.state === "in_progress",
+        );
+        if (liveTransfers.length === 0) return null;
+        return (
+          <div
+            aria-live="polite"
+            style={{
+              position: "fixed",
+              right: 20,
+              bottom: 52,
+              width: 320,
+              zIndex: 85,
+              display: "flex",
+              flexDirection: "column",
+              gap: 8,
+              padding: 12,
+              borderRadius: 14,
+              background: "var(--surface-elevated)",
+              border: "1px solid var(--border)",
+              boxShadow: "0 16px 40px rgba(0,0,0,0.45)",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12, fontWeight: 600 }}>
+              <span>{liveTransfers.length === 1 ? "File transfer" : `${liveTransfers.length} active transfers`}</span>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                style={{ padding: "2px 6px", fontSize: 11.5 }}
+                onClick={() => setActiveId("send")}
+              >
+                View all
+              </button>
+            </div>
+            {liveTransfers.slice(0, 3).map(t => {
+              const pct = t.total_bytes > 0 ? Math.min(100, Math.round((t.committed_bytes / t.total_bytes) * 100)) : 0;
+              return (
+                <div key={t.transfer_id} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, fontSize: 12.5 }}>
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: 500 }}>
+                      {t.file_name}
+                    </span>
+                    <span style={{ color: "var(--text-muted)", fontVariantNumeric: "tabular-nums", flexShrink: 0 }}>
+                      {pct}%
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                    {t.direction === "inbound" || t.direction === "receive" ? "Receiving from" : "Sending to"} {t.peer_name}
+                  </div>
+                  <div style={{ height: 3, borderRadius: 99, background: "var(--border)", overflow: "hidden" }}>
+                    <div style={{ height: "100%", width: `${pct}%`, background: "var(--accent)", transition: "width 180ms ease" }} />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        );
+      })()}
+
       {/* Auto-Popup Centered Pairing & Permission Modal */}
       <PairingRequestModal
         pairing={activeAutoPairing}

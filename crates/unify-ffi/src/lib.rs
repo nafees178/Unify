@@ -1188,6 +1188,58 @@ pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeRequestExtendedDis
     return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
 }
 
+/// Requests an Android screen mirror stream (`android_mirror`) — works PC→Android or Android↔Android.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeRequestScreenMirror(
+    mut env: JNIEnv,
+    _class: JClass,
+    peer_id_hex: JString,
+    width: jint,
+    height: jint,
+    fps: jint,
+    bitrate_kbps: jint,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let peer = parse_peer_id(&jstr(&mut env, peer_id_hex)?)?;
+        runtime()
+            .block_on(active_peer_rt()?.request_screen_mirror(
+                peer,
+                u32::try_from(width).map_err(|e| e.to_string())?,
+                u32::try_from(height).map_err(|e| e.to_string())?,
+                u32::try_from(fps).map_err(|e| e.to_string())?,
+                u32::try_from(bitrate_kbps).map_err(|e| e.to_string())?,
+            ))
+            .map_err(|e| e.to_string())
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
+/// Requests a continuity camera stream (`android_camera`) from another peer — works Android↔Android too.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_org_unify_bridge_UnifyCoreBridge_nativeRequestContinuityCamera(
+    mut env: JNIEnv,
+    _class: JClass,
+    peer_id_hex: JString,
+    width: jint,
+    height: jint,
+    fps: jint,
+    bitrate_kbps: jint,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let peer = parse_peer_id(&jstr(&mut env, peer_id_hex)?)?;
+        runtime()
+            .block_on(active_peer_rt()?.request_continuity_camera(
+                peer,
+                u32::try_from(width).map_err(|e| e.to_string())?,
+                u32::try_from(height).map_err(|e| e.to_string())?,
+                u32::try_from(fps).map_err(|e| e.to_string())?,
+                u32::try_from(bitrate_kbps).map_err(|e| e.to_string())?,
+            ))
+            .map_err(|e| e.to_string())
+    })();
+    return_jstring(&mut env, result.unwrap_or_else(|e| format!("error:{e}")))
+}
+
 /// Drains buffered H.264 Annex-B video packets for an active viewer session
 /// using the same 21-byte little-endian header format as the Windows viewer.
 #[unsafe(no_mangle)]

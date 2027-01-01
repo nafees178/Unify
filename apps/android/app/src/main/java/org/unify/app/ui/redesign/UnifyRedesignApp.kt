@@ -697,7 +697,33 @@ fun UnifyRedesignApp(
                     if (offer != null) {
                         captureOffer.value = offer
                         captureConsent.launch(context.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
-                    } else notify("Start Mirror screen from your Windows PC first.")
+                    } else if (pid != null) {
+                        val targetPeer = trustedPeers.firstOrNull { it.optString("peer_id") == pid }
+                        val targetType = targetPeer?.optString("device_type").orEmpty().lowercase()
+                        if (targetType in setOf("phone", "tablet", "android")) {
+                            scope.launch(Dispatchers.IO) {
+                                val res = UnifyCoreBridge.nativeRequestScreenMirror(pid, 1280, 720, 30, 3500)
+                                withContext(Dispatchers.Main) {
+                                    if (UnifyErrorCopy.isErrorResponse(res)) {
+                                        notify(UnifyErrorCopy.shortMessage(res))
+                                    } else {
+                                        notify("Requested screen mirror — approve on ${targetPeer?.optString("name") ?: "device"}.")
+                                        openDisplayViewer(
+                                            JSONObject()
+                                                .put("session_id", res)
+                                                .put("peer_id", pid)
+                                                .put("width", 1280)
+                                                .put("height", 720),
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            notify("Open Screen Mirror on your PC to mirror this device, or pick another Android device.")
+                        }
+                    } else {
+                        notify("Select an online paired device to mirror.")
+                    }
                 }
                 "stylus" -> subRoute = SubRoute.Stylus(pid)
                 "camera" -> subRoute = SubRoute.Camera(pid)
@@ -1607,45 +1633,59 @@ fun UnifyRedesignApp(
                         }
 
                         is SubRoute.Display -> SubPageShell("Extended Display", { subRoute = SubRoute.None }) {
-                            val target = trustedPeers.firstOrNull { it.optString("peer_id") == r.peerId } ?: firstOnlinePc
+                            val selectedPeer = trustedPeers.firstOrNull { it.optString("peer_id") == r.peerId }
+                            val isSelectedAndroid = selectedPeer?.optString("device_type").orEmpty().lowercase() in setOf("phone", "tablet", "android")
+                            val target = if (isSelectedAndroid) null else (selectedPeer ?: firstOnlinePc)
                             val dispSession = activeSessions.firstOrNull { it.optString("kind") == "windows_display" && it.optString("direction") == "viewer" }
                             val accessOn = remember(mediaPermRefresh) {
                                 org.unify.app.input.UnifyAccessibilityService.isEnabled(context)
                             }
+                            // Match real screen aspect ratio (e.g. OnePlus Pad 2 7:5 instead of squashed 16:9!)
+                            val dm = context.resources.displayMetrics
+                            val rawLong = maxOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(1)
+                            val rawShort = minOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(1)
+                            val reqW = 1920
+                            val reqH = (((rawShort.toDouble() / rawLong.toDouble()) * reqW).toInt().coerceIn(480, 1920)) and 1.inv()
                             UnifySurfaceCard {
-                                Text("Second screen for Windows", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    if (isSelectedAndroid) "PC-only feature" else "Second screen for Windows",
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    if (dispSession != null) "Extended display session is ready."
-                                    else "Open Windows Unify → Displays → Extend Display to add a virtual monitor and stream it here.",
+                                    when {
+                                        isSelectedAndroid -> "Extended display turns this device into a second monitor for a Windows PC. Pick a Windows PC instead, or use Screen Mirror between Android devices."
+                                        dispSession != null -> "Extended display session is ready."
+                                        else -> "Matches your screen ratio (${reqW}×${reqH}). Click Extend Display on Windows or request it below."
+                                    },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 Spacer(Modifier.height(12.dp))
                                 if (dispSession != null) {
                                     Button({ openDisplayViewer(dispSession) }, Modifier.fillMaxWidth()) { Text("Open fullscreen display") }
-                                } else {
+                                } else if (!isSelectedAndroid) {
                                     Button(enabled = target != null, onClick = {
                                         val pid = target!!.optString("peer_id")
                                         scope.launch(Dispatchers.IO) {
-                                            val res = UnifyCoreBridge.nativeRequestExtendedDisplay(pid, 1920, 1080, 60, 6000)
+                                            val res = UnifyCoreBridge.nativeRequestExtendedDisplay(pid, reqW, reqH, 60, 6500)
                                             withContext(Dispatchers.Main) {
                                                 if (UnifyErrorCopy.isErrorResponse(res)) {
                                                     notify(UnifyErrorCopy.shortMessage(res))
                                                 } else {
                                                     selfInitiatedDisplayIds = selfInitiatedDisplayIds + res
-                                                    notify("Requested extended display — approve on your PC to start streaming.")
+                                                    notify("Requested extended display (${reqW}×${reqH}) — approve on your PC.")
                                                     openDisplayViewer(
                                                         JSONObject()
                                                             .put("session_id", res)
                                                             .put("peer_id", pid)
-                                                            .put("width", 1920)
-                                                            .put("height", 1080),
+                                                            .put("width", reqW)
+                                                            .put("height", reqH),
                                                     )
                                                 }
                                             }
                                         }
-                                    }, modifier = Modifier.fillMaxWidth()) { Text("Request extended display") }
+                                    }, modifier = Modifier.fillMaxWidth()) { Text("Request extended display (${reqW}×${reqH})") }
                                 }
                             }
                             Spacer(Modifier.height(8.dp))

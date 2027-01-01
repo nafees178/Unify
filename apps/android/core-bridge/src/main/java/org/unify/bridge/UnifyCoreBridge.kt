@@ -118,6 +118,8 @@ object UnifyCoreBridge {
     external fun nativeMediaSessionState(session: String): String
     external fun nativeMediaSessionError(session: String): String
     external fun nativeSendPeerInput(peerIdHex: String, action: String, dx: Int, dy: Int): String
+    external fun nativeRequestScreenMirror(peerIdHex: String, width: Int, height: Int, fps: Int, bitrateKbps: Int): String
+    external fun nativeRequestContinuityCamera(peerIdHex: String, width: Int, height: Int, fps: Int, bitrateKbps: Int): String
     external fun nativeRequestExtendedDisplay(peerIdHex: String, width: Int, height: Int, fps: Int, bitrateKbps: Int): String
     external fun nativeTakeScreenPackets(session: String): ByteArray
     external fun nativeBrowseContacts(peerIdHex: String, search: String, offset: Int): String

@@ -126,7 +126,7 @@ type DisplayPresetId = "smooth" | "crisp" | "sharp" | "custom";
 const DISPLAY_PRESETS: Array<{ id: Exclude<DisplayPresetId, "custom">; label: string; res: string; fps: number; bitrate: number }> = [
   { id: "smooth", label: "Smooth 720p·60", res: "1280x720", fps: 60, bitrate: 3500 },
   { id: "crisp", label: "Crisp 1080p·60", res: "1920x1080", fps: 60, bitrate: 6000 },
-  { id: "sharp", label: "Sharp 1440p·60", res: "2560x1440", fps: 60, bitrate: 10000 },
+  { id: "sharp", label: "Tablet 7:5·60", res: "1920x1356", fps: 60, bitrate: 7500 },
 ];
 
 const EDGE_SIDES: EdgeSide[] = ["left", "right", "top", "bottom"];
@@ -1352,9 +1352,13 @@ export function DisplayLayoutView({
               {preset === "custom" && (
                 <>
                   <select className="select" aria-label="Resolution" value={extRes} disabled={hasExtSession || extBusy} onChange={e => setExtRes(e.target.value)}>
-                    <option value="1280x720">1280 × 720 (720p)</option>
-                    <option value="1920x1080">1920 × 1080 (1080p)</option>
-                    <option value="2560x1440">2560 × 1440 (1440p)</option>
+                    <option value="1280x720">1280 × 720 (16:9 Phone/PC)</option>
+                    <option value="1920x1080">1920 × 1080 (16:9 Full HD)</option>
+                    <option value="1920x1356">1920 × 1356 (7:5 OnePlus Pad / Tablet)</option>
+                    <option value="1920x1200">1920 × 1200 (16:10 Tablet)</option>
+                    <option value="1600x1200">1600 × 1200 (4:3 iPad/Tablet)</option>
+                    <option value="1920x864">1920 × 864 (20:9 Tall Phone)</option>
+                    <option value="2560x1440">2560 × 1440 (16:9 QHD)</option>
                   </select>
                   <select className="select" aria-label="Refresh rate" value={extFps} disabled={hasExtSession || extBusy} onChange={e => setExtFps(Number(e.target.value))}>
                     <option value={30}>30 FPS</option>

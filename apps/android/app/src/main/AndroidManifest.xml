@@ -112,5 +112,23 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
+        <!-- 1-tap Send Clipboard Quick Settings tile & transparent foreground trampoline (keeps Gboard untouched) -->
+        <activity
+            android:name=".service.UnifyClipboardSyncActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <service
+            android:name=".service.UnifyClipboardTile"
+            android:exported="true"
+            android:icon="@android:drawable/ic_menu_edit"
+            android:label="Send Clipboard"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>
