@@ -1,6 +1,23 @@
 # Unify — Session Handoff
 
-## Latest checkpoint — Tablet Responsive Pass, Multi-Monitor Hub, Auto-Popup Display Approval & Remote Control Fixes
+## Latest checkpoint — Monitor Overlap Fix, Per-Session Diagnostics, 3-Monitor VDD & Live UI Verification
+
+- **Verified builds & tests:**
+  - `pnpm --dir apps/windows build` (`tsc --noEmit && vite build`): **PASS** (0 errors).
+  - `cargo test --bins --manifest-path apps/windows/src-tauri/Cargo.toml`: **25/25 PASS**.
+  - `cargo build --release --manifest-path apps/windows/src-tauri/Cargo.toml`: **PASS**.
+  - Android `assembleDebug`: **BUILD SUCCESSFUL** (25 s), installed & launched on both `OPPO CPH2729` (`192.168.0.105:44021`) and `OnePlus OPD2403` (`192.168.0.102:43119`).
+- **Verified live through the frontend UI:**
+  - `unify-desktop.exe` started cleanly with both `OPPO CPH2729` and `OnePlus OPD2403` online.
+  - Confirmed zero stale `5190 enc / 5190 tx` / `Streaming live` / false `Device is offline or unreachable` on idle **Displays** page.
+  - Tapped **Tools → Display → Request extended display (1920×1356)** on the OnePlus tablet UI → live Windows desktop streamed to tablet (`h264_nvenc`, `1860→2700 enc/tx`).
+  - Clicked **Refresh** in **Windows monitor arrangement** → Display `1` (`1920×1080`) and Display `2` (`1920×1080`) rendered flush side-by-side with **zero overlap** (matching `\\.\DISPLAY1` + `\\.\DISPLAY16 Bounds={X=1920,Y=0,Width=1920,Height=1080}`).
+  - Confirmed `edge_debug.log` now has **single** `WORKER_START` entries (no duplicate workers racing).
+- **One-time user actions remaining (require Windows UAC):**
+  - Click **Unlock 1920×1356 & 3rd monitor** (or **Advanced → Apply & restart driver**) once and accept the Windows UAC prompt so `MttVDD` reloads `C:\VirtualDisplayDriver\vdd_settings.xml` (`<count>2</count>` + `1920×1356` + `1920×864` + `1280×720`).
+  - Click **Enable Unify Camera** in **Camera & Mic** once and accept the UAC `regsvr32` prompt (`unify_vcam.dll` is confirmed present beside `unify-desktop.exe`).
+
+## Earlier checkpoint — Tablet Responsive Pass, Multi-Monitor Hub, Auto-Popup Display Approval & Remote Control Fixes
 
 - **Verified builds:**
   - `pnpm --dir apps/windows build` (`tsc --noEmit && vite build`): **PASS** (2.91 s, 0 errors).

@@ -61,6 +61,27 @@ fn decode_getsettings_reply(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).trim().to_string()
 }
 
+/// Returns the updated XML if `<monitors><count>...</count></monitors>` was below `min_count`.
+fn xml_set_min_monitor_count(xml: &str, min_count: u32) -> Option<String> {
+    let target = min_count.clamp(1, 4);
+    let m_start = xml.find("<monitors>")?;
+    let m_end = xml[m_start..].find("</monitors>").map(|rel| m_start + rel)?;
+    let section = &xml[m_start..m_end];
+    let c_start = section.find("<count>")? + "<count>".len();
+    let c_end = section[c_start..].find("</count>").map(|rel| c_start + rel)?;
+    let current = section[c_start..c_end].trim().parse::<u32>().unwrap_or(1);
+    if current >= target {
+        return None;
+    }
+    let abs_start = m_start + c_start;
+    let abs_end = m_start + c_end;
+    let mut updated = String::with_capacity(xml.len() + 4);
+    updated.push_str(&xml[..abs_start]);
+    updated.push_str(&target.to_string());
+    updated.push_str(&xml[abs_end..]);
+    Some(updated)
+}
+
 /// Returns true iff a single `<resolution>...</resolution>` block contains both
 /// `<width>{width}</width>` and `<height>{height}</height>`.
 fn xml_has_resolution(xml: &str, width: u32, height: u32) -> bool {
@@ -648,6 +669,200 @@ pub fn ensure_custom_mode(width: u32, height: u32, refresh_hz: u32) -> Result<()
     Ok(())
 }
 
+#[cfg(target_os = "windows")]
+pub fn ensure_monitor_count(min_count: u32) -> Result<bool, String> {
+    let path = std::path::Path::new(VDD_SETTINGS_XML);
+    if !path.exists() {
+        return Ok(false);
+    }
+    let xml = std::fs::read_to_string(path).map_err(|e| format!("Cannot read VDD settings XML: {e}"))?;
+    let Some(updated) = xml_set_min_monitor_count(&xml, min_count) else {
+        return Ok(false);
+    };
+    let tmp_path = path.with_extension("xml.tmp");
+    std::fs::write(&tmp_path, updated.as_bytes())
+        .map_err(|e| format!("Cannot write temporary VDD settings XML: {e}"))?;
+    if let Err(e) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("Cannot replace VDD settings XML atomically: {e}"));
+    }
+    Ok(true)
+}
+
+/// Reads the current `<monitors><count>` from `vdd_settings.xml`.
+pub fn configured_monitor_count() -> u32 {
+    let Ok(xml) = std::fs::read_to_string(VDD_SETTINGS_XML) else {
+        return 1;
+    };
+    let Some(m_start) = xml.find("<monitors>") else { return 1; };
+    let Some(m_end) = xml[m_start..].find("</monitors>").map(|r| m_start + r) else { return 1; };
+    let section = &xml[m_start..m_end];
+    let Some(c_start) = section.find("<count>").map(|i| i + "<count>".len()) else { return 1; };
+    let Some(c_end) = section[c_start..].find("</count>").map(|r| c_start + r) else { return 1; };
+    section[c_start..c_end].trim().parse::<u32>().unwrap_or(1)
+}
+
+/// Updates `vdd_settings.xml` with the requested resolution, common device ratios (`1920x1356`,
+/// `1920x864`, `1280x720`), and `<count>2</count>` for simultaneous 3-monitor setups, then
+/// triggers a standard elevated `pnputil /restart-device` UAC prompt so `MttVDD` reloads cleanly.
+#[cfg(target_os = "windows")]
+pub fn restart_driver_elevated(
+    width: u32,
+    height: u32,
+    refresh_hz: u32,
+    min_count: u32,
+) -> Result<VirtualDisplayStatus, String> {
+    use std::ffi::c_void;
+    let _ = ensure_custom_mode(width, height, refresh_hz);
+    let _ = ensure_custom_mode(1920, 1356, 60);
+    let _ = ensure_custom_mode(1920, 864, 60);
+    let _ = ensure_custom_mode(1280, 720, 60);
+    let _ = ensure_monitor_count(min_count.clamp(1, 3));
+
+    // Resolve the exact MttVDD device instance ID via Registry (falls back to standard ROOT\DISPLAY\0001).
+    let instance_id = find_vdd_instance_id().unwrap_or_else(|| r"ROOT\DISPLAY\0001".to_string());
+
+    #[repr(C)]
+    struct ShellExecuteInfoW {
+        cb_size: u32,
+        f_mask: u32,
+        hwnd: *mut c_void,
+        lp_verb: *const u16,
+        lp_file: *const u16,
+        lp_parameters: *const u16,
+        lp_directory: *const u16,
+        n_show: i32,
+        h_inst_app: isize,
+        lp_id_list: *mut c_void,
+        lp_class: *const u16,
+        hkey_class: isize,
+        dw_hot_key: u32,
+        h_icon_or_monitor: isize,
+        h_process: *mut c_void,
+    }
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteExW(p_exec_info: *mut ShellExecuteInfoW) -> i32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn WaitForSingleObject(h_handle: *mut c_void, dw_milliseconds: u32) -> u32;
+        fn GetExitCodeProcess(h_process: *mut c_void, lp_exit_code: *mut u32) -> i32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+        fn GetLastError() -> u32;
+    }
+    const SEE_MASK_NOCLOSEPROCESS: u32 = 0x0000_0040;
+    const ERROR_CANCELLED: u32 = 1223;
+    const SW_HIDE: i32 = 0;
+
+    let verb: Vec<u16> = "runas\0".encode_utf16().collect();
+    let file: Vec<u16> = "pnputil.exe\0".encode_utf16().collect();
+    let params_str = format!("/restart-device \"{instance_id}\"");
+    let params: Vec<u16> = params_str.encode_utf16().chain([0]).collect();
+
+    let mut info = ShellExecuteInfoW {
+        cb_size: std::mem::size_of::<ShellExecuteInfoW>() as u32,
+        f_mask: SEE_MASK_NOCLOSEPROCESS,
+        hwnd: std::ptr::null_mut(),
+        lp_verb: verb.as_ptr(),
+        lp_file: file.as_ptr(),
+        lp_parameters: params.as_ptr(),
+        lp_directory: std::ptr::null(),
+        n_show: SW_HIDE,
+        h_inst_app: 0,
+        lp_id_list: std::ptr::null_mut(),
+        lp_class: std::ptr::null(),
+        hkey_class: 0,
+        dw_hot_key: 0,
+        h_icon_or_monitor: 0,
+        h_process: std::ptr::null_mut(),
+    };
+
+    if unsafe { ShellExecuteExW(&mut info) } == 0 {
+        let err = unsafe { GetLastError() };
+        if err == ERROR_CANCELLED {
+            return Err("Administrator approval (UAC) was cancelled — the driver was not restarted.".into());
+        }
+        return Err(format!("Failed to restart Virtual Display Driver (Win32 error {err})."));
+    }
+
+    let mut exit_code = 0u32;
+    if !info.h_process.is_null() {
+        let _ = unsafe { WaitForSingleObject(info.h_process, 25_000) };
+        let _ = unsafe { GetExitCodeProcess(info.h_process, &mut exit_code) };
+        unsafe { CloseHandle(info.h_process) };
+    }
+    if exit_code != 0 {
+        return Err(format!("pnputil restart exited with code {exit_code} for {instance_id}."));
+    }
+
+    // Give UMDF2 a moment to re-initialize the named pipe and expose the new monitor count & modes.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+    while std::time::Instant::now() < deadline {
+        if probe_vdd_pipe() {
+            std::thread::sleep(std::time::Duration::from_millis(450));
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    Ok(get_status())
+}
+
+#[cfg(target_os = "windows")]
+fn find_vdd_instance_id() -> Option<String> {
+    use win32::*;
+    let class_key: Vec<u16> = r"SYSTEM\CurrentControlSet\Enum\ROOT\DISPLAY"
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let mut h_root: isize = 0;
+    if unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, class_key.as_ptr(), 0, KEY_READ, &mut h_root) } != ERROR_SUCCESS {
+        return None;
+    }
+    let mut found = None;
+    let mut idx = 0u32;
+    loop {
+        let mut sub_name = [0u16; 64];
+        let mut sub_len = sub_name.len() as u32;
+        if unsafe {
+            RegEnumKeyExW(
+                h_root,
+                idx,
+                sub_name.as_mut_ptr(),
+                &mut sub_len,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        } != ERROR_SUCCESS
+        {
+            break;
+        }
+        idx += 1;
+        let sub_str = utf16_to_string(&sub_name[..sub_len as usize]);
+        let sub_w: Vec<u16> = sub_str.encode_utf16().chain([0]).collect();
+        let mut h_sub: isize = 0;
+        if unsafe { RegOpenKeyExW(h_root, sub_w.as_ptr(), 0, KEY_READ, &mut h_sub) } != ERROR_SUCCESS {
+            continue;
+        }
+        let desc = reg_read_string(h_sub, "DeviceDesc").unwrap_or_default().to_lowercase();
+        let mfg = reg_read_string(h_sub, "Mfg").unwrap_or_default().to_lowercase();
+        unsafe { RegCloseKey(h_sub) };
+        if desc.contains("virtual display driver") || mfg.contains("virtual display") || desc.contains("mttvdd") {
+            found = Some(format!(r"ROOT\DISPLAY\{sub_str}"));
+            break;
+        }
+    }
+    unsafe { RegCloseKey(h_root) };
+    found
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn restart_driver_elevated(_width: u32, _height: u32, _refresh_hz: u32, _min_count: u32) -> Result<VirtualDisplayStatus, String> {
+    Err("Virtual Display Driver restart is only supported on Windows.".into())
+}
+
 /// Saves the exact pre-session Windows display configuration before extending, preserving all
 /// physical external monitors and unrelated virtual monitors on restore.
 #[cfg(target_os = "windows")]
@@ -925,13 +1140,29 @@ pub fn set_display_position(device_name: &str, side: &str) -> Result<Vec<Display
         .cloned()
         .ok_or_else(|| "No primary monitor found.".to_string())?;
 
-    let (pos_x, pos_y) = match side.trim().to_ascii_lowercase().as_str() {
+    let (base_x, base_y) = match side.trim().to_ascii_lowercase().as_str() {
         "left" => (primary.x - target.width as i32, primary.y),
         "right" => (primary.x + primary.width as i32, primary.y),
         "top" | "above" => (primary.x, primary.y - target.height as i32),
         "bottom" | "below" => (primary.x, primary.y + primary.height as i32),
         other => return Err(format!("Unsupported side '{other}'. Use left, right, top, or bottom.")),
     };
+    // Avoid overlapping another non-primary monitor if two virtual monitors are snapped to the same side.
+    let mut pos_x = base_x;
+    let mut pos_y = base_y;
+    for other in displays.iter().filter(|d| !d.device_name.eq_ignore_ascii_case(&target.device_name) && !d.primary) {
+        let overlaps_x = pos_x < other.x + other.width as i32 && pos_x + target.width as i32 > other.x;
+        let overlaps_y = pos_y < other.y + other.height as i32 && pos_y + target.height as i32 > other.y;
+        if overlaps_x && overlaps_y {
+            match side.trim().to_ascii_lowercase().as_str() {
+                "left" => pos_x = other.x - target.width as i32,
+                "right" => pos_x = other.x + other.width as i32,
+                "top" | "above" => pos_y = other.y - target.height as i32,
+                "bottom" | "below" => pos_y = other.y + other.height as i32,
+                _ => {}
+            }
+        }
+    }
 
     let name_w: Vec<u16> = target.device_name.encode_utf16().chain([0]).collect();
     let mut mode: DevModeW = unsafe { std::mem::zeroed() };
@@ -1018,5 +1249,14 @@ mod tests {
         assert!(xml_has_resolution(xml, 1920, 1080));
         assert!(xml_has_resolution(xml, 1280, 720));
         assert!(!xml_has_resolution(xml, 1920, 720));
+    }
+
+    #[test]
+    fn xml_set_min_monitor_count_bumps_only_when_lower() {
+        let xml = "<vdd_settings><monitors>\n    <count>1</count>\n</monitors></vdd_settings>";
+        let bumped = xml_set_min_monitor_count(xml, 2).expect("should bump 1->2");
+        assert!(bumped.contains("<count>2</count>"));
+        assert!(xml_set_min_monitor_count(&bumped, 2).is_none());
+        assert!(xml_set_min_monitor_count(&bumped, 1).is_none());
     }
 }

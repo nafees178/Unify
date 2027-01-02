@@ -67,6 +67,33 @@ class UnifyAccessibilityService : AccessibilityService() {
     @Volatile private var enteredEdge = "left"
     @Volatile private var activeDragCancelled = false
     @Volatile private var isDragging = false
+    @Volatile private var dragStartedAtMs = 0L
+
+    private fun cancelActiveDrag(reason: String) {
+        val hadStroke = activeStroke != null
+        val prevStroke = activeStroke
+        activeStroke = null
+        val wasDragging = isDragging
+        isDragging = false
+        dragStartedAtMs = 0L
+        activeDragCancelled = true
+        if (prevStroke != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val (w, h) = screenSize()
+            val endX = cursorX.coerceIn(1f, (w - 2).coerceAtLeast(1).toFloat())
+            val endY = cursorY.coerceIn(1f, (h - 2).coerceAtLeast(1).toFloat())
+            val fin = Path().apply {
+                moveTo(lastDragX.coerceIn(1f, (w - 2).coerceAtLeast(1).toFloat()), lastDragY.coerceIn(1f, (h - 2).coerceAtLeast(1).toFloat()))
+                lineTo(endX, endY)
+            }
+            runCatching {
+                val endStroke = prevStroke.continueStroke(fin, 0L, 12L, false)
+                dispatchGesture(GestureDescription.Builder().addStroke(endStroke).build(), null, mainHandler)
+            }
+        }
+        if (hadStroke || wasDragging) {
+            Log.i("UnifyEdge", "Cleared active drag ($reason)")
+        }
+    }
 
     private val idleHideRunnable = Runnable {
         hideCursorOverlay()
@@ -75,8 +102,7 @@ class UnifyAccessibilityService : AccessibilityService() {
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == Intent.ACTION_SCREEN_OFF) {
-                activeDragCancelled = true
-                isDragging = false
+                cancelActiveDrag("screen_off")
                 hideCursorOverlay()
             }
         }
@@ -93,8 +119,7 @@ class UnifyAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
 
     override fun onInterrupt() {
-        activeDragCancelled = true
-        isDragging = false
+        cancelActiveDrag("interrupt")
         removeCursorOverlay()
     }
 
@@ -126,8 +151,7 @@ class UnifyAccessibilityService : AccessibilityService() {
     }
 
     private fun teardownOverlayAndReceiver() {
-        activeDragCancelled = true
-        isDragging = false
+        cancelActiveDrag("teardown")
         mainHandler.removeCallbacks(idleHideRunnable)
         removeCursorOverlay()
         if (screenReceiverRegistered) {
@@ -308,8 +332,9 @@ class UnifyAccessibilityService : AccessibilityService() {
             else -> edgeInset to (ratio * (h - 1))
         }
         enteredEdge = normalizedEdge
-        cursorX = startX.coerceIn(0f, (w - 1).toFloat())
-        cursorY = startY.coerceIn(0f, (h - 1).toFloat())
+        cursorX = startX.coerceIn(1f, (w - 2).coerceAtLeast(1).toFloat())
+        cursorY = startY.coerceIn(1f, (h - 2).coerceAtLeast(1).toFloat())
+        cancelActiveDrag("edge_enter")
         activeDragCancelled = false
         Log.i("UnifyEdge", "edge_enter=$normalizedEdge norm=$normY -> (${cursorX.toInt()},${cursorY.toInt()}) in ${w}x${h}")
 
@@ -326,15 +351,18 @@ class UnifyAccessibilityService : AccessibilityService() {
     }
 
     private fun hideEdgeLeave() {
-        activeDragCancelled = true
-        isDragging = false
+        cancelActiveDrag("edge_leave")
         hideCursorOverlay()
     }
 
     private fun moveVirtualCursor(dx: Int, dy: Int): Boolean {
         val (w, h) = screenSize()
-        cursorX = (cursorX + dx).coerceIn(0f, (w - 1).toFloat())
-        cursorY = (cursorY + dy).coerceIn(0f, (h - 1).toFloat())
+        cursorX = (cursorX + dx).coerceIn(1f, (w - 2).coerceAtLeast(1).toFloat())
+        cursorY = (cursorY + dy).coerceIn(1f, (h - 2).coerceAtLeast(1).toFloat())
+        // Auto-release stale drag if left_up was dropped on network or app switch.
+        if (isDragging && dragStartedAtMs > 0L && (SystemClock.elapsedRealtime() - dragStartedAtMs) > 20_000L) {
+            cancelActiveDrag("watchdog_20s")
+        }
         // Live continuous drag stroke (API 26+): icons/scrolls/shades follow the cursor in real time!
         if (isDragging && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val prevStroke = activeStroke
@@ -351,7 +379,23 @@ class UnifyAccessibilityService : AccessibilityService() {
                 runCatching {
                     val nextStroke = prevStroke.continueStroke(seg, 0L, 18L, true)
                     activeStroke = nextStroke
-                    dispatchGesture(GestureDescription.Builder().addStroke(nextStroke).build(), null, mainHandler)
+                    dispatchGesture(
+                        GestureDescription.Builder().addStroke(nextStroke).build(),
+                        object : GestureResultCallback() {
+                            override fun onCancelled(gestureDescription: GestureDescription?) {
+                                if (activeStroke === nextStroke) {
+                                    activeStroke = null
+                                    isDragging = false
+                                    dragStartedAtMs = 0L
+                                }
+                            }
+                        },
+                        mainHandler,
+                    )
+                }.onFailure {
+                    activeStroke = null
+                    isDragging = false
+                    dragStartedAtMs = 0L
                 }
             }
         }
@@ -838,10 +882,13 @@ class UnifyAccessibilityService : AccessibilityService() {
                     val (w, h) = svc.screenSize()
                     val sx = if (dx in 1..1000 && dy in 1..1000) (dx / 1000f) * w else svc.cursorX.coerceIn(1f, (w - 2).coerceAtLeast(1).toFloat())
                     val sy = if (dx in 1..1000 && dy in 1..1000) (dy / 1000f) * h else svc.cursorY.coerceIn(1f, (h - 2).coerceAtLeast(1).toFloat())
+                    svc.cancelActiveDrag("new_left_down")
                     svc.dragStartX = sx
                     svc.dragStartY = sy
                     svc.lastDragX = sx
                     svc.lastDragY = sy
+                    svc.activeDragCancelled = false
+                    svc.dragStartedAtMs = SystemClock.elapsedRealtime()
                     svc.isDragging = true
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         val p = Path().apply {
@@ -851,7 +898,23 @@ class UnifyAccessibilityService : AccessibilityService() {
                         runCatching {
                             val stroke = GestureDescription.StrokeDescription(p, 0L, 20L, true)
                             svc.activeStroke = stroke
-                            svc.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, svc.mainHandler)
+                            svc.dispatchGesture(
+                                GestureDescription.Builder().addStroke(stroke).build(),
+                                object : GestureResultCallback() {
+                                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                                        if (svc.activeStroke === stroke) {
+                                            svc.activeStroke = null
+                                            svc.isDragging = false
+                                            svc.dragStartedAtMs = 0L
+                                        }
+                                    }
+                                },
+                                svc.mainHandler,
+                            )
+                        }.onFailure {
+                            svc.activeStroke = null
+                            svc.isDragging = false
+                            svc.dragStartedAtMs = 0L
                         }
                     }
                     true to "Drag started"
@@ -866,6 +929,7 @@ class UnifyAccessibilityService : AccessibilityService() {
                     svc.activeStroke = null
                     val wasDragging = svc.isDragging
                     svc.isDragging = false
+                    svc.dragStartedAtMs = 0L
                     if (prevStroke != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         val fin = Path().apply {
                             moveTo(svc.lastDragX, svc.lastDragY)

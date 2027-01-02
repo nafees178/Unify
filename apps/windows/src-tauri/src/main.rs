@@ -733,12 +733,22 @@ fn get_display_session_diagnostics(state: State<'_, AppState>, session_id: Optio
     let media = state.peer_rt.snapshot().media_sessions;
     let active = session_id
         .as_deref()
+        .filter(|id| !id.is_empty())
         .and_then(|id| media.iter().find(|s| s.session_id == id).cloned())
-        .or_else(|| media.into_iter().find(|s| s.kind == "windows_display"));
+        .or_else(|| {
+            media
+                .into_iter()
+                .find(|s| s.kind == "windows_display" && (s.state == "active" || s.state == "pending"))
+        });
+    let diag_key = session_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .or_else(|| active.as_ref().map(|s| s.session_id.as_str()));
     serde_json::json!({
         "session": active,
-        "capture": display_capture::get_diagnostics(),
+        "capture": display_capture::get_diagnostics_for_session(diag_key),
         "virtual_display": virtual_display::get_status(),
+        "configured_monitor_count": virtual_display::configured_monitor_count(),
     })
 }
 
@@ -813,7 +823,7 @@ async fn coordinate_extended_display_start(
                         .unwrap_or(m))
                 }
                 None => Err(
-                    "Only 1 virtual monitor is currently available in Windows. To extend both your phone and tablet simultaneously, set <count>2</count> in C:\\VirtualDisplayDriver\\vdd_settings.xml and restart the Virtual Display Driver in Device Manager (or via Settings)."
+                    "Only 1 virtual monitor is currently active in Windows. Click 'Apply & restart driver' in Extended display → Advanced (approving the one-time UAC prompt) to unlock 2 virtual monitors (PC + Tablet + Phone)."
                         .to_string(),
                 ),
             }
@@ -939,6 +949,21 @@ fn configure_virtual_display_mode(
     orientation: u32,
 ) -> Result<(), String> {
     virtual_display::configure_display_mode(&device_name, width, height, refresh_hz, orientation)
+}
+
+#[tauri::command]
+async fn restart_virtual_display_driver(
+    width: Option<u32>,
+    height: Option<u32>,
+    refresh_hz: Option<u32>,
+    min_count: Option<u32>,
+) -> Result<virtual_display::VirtualDisplayStatus, String> {
+    let (w, h) = clamp_display_dims(width.unwrap_or(1920), height.unwrap_or(1356));
+    let hz = refresh_hz.unwrap_or(60).clamp(30, 120);
+    let count = min_count.unwrap_or(2).clamp(1, 3);
+    tokio::task::spawn_blocking(move || virtual_display::restart_driver_elevated(w, h, hz, count))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1618,10 +1643,12 @@ fn stop_media_session(state: State<'_, AppState>, session_id: String) {
         .iter()
         .any(|s| s.session_id == session_id && s.kind == "windows_display" && s.direction == "source");
     if is_display_source {
-        display_capture::kill_active_capture();
-        state.tokio_rt.spawn(async {
-            let _ = tokio::task::spawn_blocking(virtual_display::deactivate_extended_display).await;
-        });
+        display_capture::kill_capture_session(&session_id);
+        if display_capture::active_capture_count() == 0 {
+            state.tokio_rt.spawn(async {
+                let _ = tokio::task::spawn_blocking(virtual_display::deactivate_extended_display).await;
+            });
+        }
     }
     state.peer_rt.stop_media_session(&session_id);
     let runtime = state.peer_rt.clone();
@@ -1945,6 +1972,7 @@ fn main() {
             stop_extended_display,
             get_display_session_diagnostics,
             configure_virtual_display_mode,
+            restart_virtual_display_driver,
             set_virtual_display_position,
             send_pc_notification_to_peer,
             reply_notification,

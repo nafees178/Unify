@@ -229,6 +229,8 @@ static REMOTE_ACTIVE: AtomicBool = AtomicBool::new(false);
 static EDGE_LOCKED: AtomicBool = AtomicBool::new(false);
 static HOOK_RUNNING: AtomicBool = AtomicBool::new(false);
 static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+static WORKER_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LIFECYCLE_LOCK: Mutex<()> = Mutex::new(());
 static ANCHOR_X: AtomicI32 = AtomicI32::new(0);
 static ANCHOR_Y: AtomicI32 = AtomicI32::new(0);
 static PENDING_DX: AtomicI32 = AtomicI32::new(0);
@@ -421,10 +423,13 @@ pub fn release_control() {
     }
 }
 
-pub fn shutdown() {
+fn shutdown_inner() {
+    WORKER_GEN.fetch_add(1, Ordering::AcqRel);
     ENABLED.store(false, Ordering::Release);
     REMOTE_ACTIVE.store(false, Ordering::Release);
     LEFT_HELD.store(false, Ordering::Release);
+    PENDING_DX.store(0, Ordering::Release);
+    PENDING_DY.store(0, Ordering::Release);
     restore_system_cursor();
     #[cfg(target_os = "windows")]
     win32::unclip_cursor();
@@ -448,13 +453,19 @@ pub fn shutdown() {
     }
 }
 
+pub fn shutdown() {
+    let _life = LIFECYCLE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    shutdown_inner();
+}
+
 pub fn set_enabled(
     peer_rt: PeerRuntime,
     tokio_handle: tokio::runtime::Handle,
     enabled: bool,
 ) -> Result<EdgeControlStatus, String> {
+    let _life = LIFECYCLE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if !enabled {
-        shutdown();
+        shutdown_inner();
         return Ok(get_status());
     }
     if ENABLED.load(Ordering::Acquire) && HOOK_RUNNING.load(Ordering::Acquire) {
@@ -468,7 +479,8 @@ pub fn set_enabled(
     #[cfg(target_os = "windows")]
     {
         // Reset any previous state cleanly before starting fresh threads.
-        shutdown();
+        shutdown_inner();
+        let my_gen = WORKER_GEN.fetch_add(1, Ordering::AcqRel) + 1;
 
         let (tx, rx) = std::sync::mpsc::sync_channel::<HookEvent>(256);
         if let Ok(mut guard) = EVENT_TX.lock() {
@@ -485,7 +497,7 @@ pub fn set_enabled(
         // Worker thread handles all async peer RPCs outside the hook callback.
         std::thread::Builder::new()
             .name("unify-edge-worker".into())
-            .spawn(move || run_worker(rx, peer_rt, tokio_handle))
+            .spawn(move || run_worker(my_gen, rx, peer_rt, tokio_handle))
             .map_err(|e| format!("Failed to spawn edge worker thread: {e}"))?;
 
         // Hook thread runs the Win32 message loop for WH_MOUSE_LL + WH_KEYBOARD_LL.
@@ -494,18 +506,18 @@ pub fn set_enabled(
             .name("unify-edge-hooks".into())
             .spawn(move || win32::run_hook_loop(tx, ready_tx))
             .map_err(|e| {
-                shutdown();
+                shutdown_inner();
                 format!("Failed to spawn edge hook thread: {e}")
             })?;
 
         match ready_rx.recv_timeout(Duration::from_secs(2)) {
             Ok(Ok(())) => Ok(get_status()),
             Ok(Err(e)) => {
-                shutdown();
+                shutdown_inner();
                 Err(e)
             }
             Err(_) => {
-                shutdown();
+                shutdown_inner();
                 Err("Timed out installing Windows edge-crossing hooks.".into())
             }
         }
@@ -636,6 +648,7 @@ fn append_edge_log(line: &str) {
 
 #[cfg(target_os = "windows")]
 fn run_worker(
+    my_gen: u64,
     rx: std::sync::mpsc::Receiver<HookEvent>,
     peer_rt: PeerRuntime,
     tokio_handle: tokio::runtime::Handle,
@@ -813,8 +826,12 @@ fn run_worker(
             || lower.contains("broken pipe")
     };
 
-    append_edge_log(&format!("WORKER_START rect={:?}", win32::virtual_screen_rect()));
+    append_edge_log(&format!("WORKER_START gen={my_gen} rect={:?}", win32::virtual_screen_rect()));
     loop {
+        if WORKER_GEN.load(Ordering::Acquire) != my_gen {
+            append_edge_log(&format!("WORKER_SUPERSEDED gen={my_gen}"));
+            return;
+        }
         let poll_ms = if active_peer.is_some() {
             MOVE_COALESCE_INTERVAL
         } else {

@@ -131,24 +131,34 @@ const DISPLAY_PRESETS: Array<{ id: Exclude<DisplayPresetId, "custom">; label: st
 
 const EDGE_SIDES: EdgeSide[] = ["left", "right", "top", "bottom"];
 
-function layoutDisplays(raw: RealDisplayInfo[]): DisplayBox[] {
+function layoutDisplays(raw: RealDisplayInfo[], canvasW = 640, canvasH = 260): DisplayBox[] {
   if (raw.length === 0) return [];
-  let saved: Record<string, { boxX: number; boxY: number }> = {};
-  try {
-    const rawSaved = localStorage.getItem(LAYOUT_KEY);
-    if (rawSaved) saved = JSON.parse(rawSaved);
-  } catch { /* ignore */ }
-  const scale = 0.075;
+  // Always compute monitor boxes strictly from real Windows (x, y, width, height) coordinates
+  // so stale localStorage positions can never make Display 1 and Display 2 overlap after snapping.
   const minX = Math.min(...raw.map(d => d.x));
   const minY = Math.min(...raw.map(d => d.y));
+  const maxX = Math.max(...raw.map(d => d.x + Math.max(640, d.width)));
+  const maxY = Math.max(...raw.map(d => d.y + Math.max(480, d.height)));
+  const spanW = Math.max(1, maxX - minX);
+  const spanH = Math.max(1, maxY - minY);
+  const padX = 28;
+  const padY = 24;
+  const availW = Math.max(180, canvasW - padX * 2);
+  const availH = Math.max(120, canvasH - padY * 2);
+  const scale = Math.min(0.085, availW / spanW, availH / spanH);
+  const drawW = spanW * scale;
+  const drawH = spanH * scale;
+  const offsetX = Math.round((canvasW - drawW) / 2);
+  const offsetY = Math.round((canvasH - drawH) / 2);
   return raw.map(d => {
-    const s = saved[d.device_name ?? d.id];
+    const bw = Math.max(88, Math.round(Math.max(640, d.width) * scale));
+    const bh = Math.max(58, Math.round(Math.max(480, d.height) * scale));
     return {
       ...d,
-      boxX: s?.boxX ?? (28 + Math.round((d.x - minX) * scale)),
-      boxY: s?.boxY ?? (56 + Math.round((d.y - minY) * scale)),
-      boxW: Math.max(106, Math.min(220, Math.round(d.width * scale))),
-      boxH: Math.max(66, Math.min(140, Math.round(d.height * scale))),
+      boxX: offsetX + Math.round((d.x - minX) * scale),
+      boxY: offsetY + Math.round((d.y - minY) * scale),
+      boxW: bw,
+      boxH: bh,
     };
   });
 }
@@ -538,31 +548,40 @@ export function DisplayLayoutView({
     // Handled via window pointerup while dragging.
   };
 
-  // Extended Display status logic
+  // Extended Display status logic — strictly tied to an actual live/pending session or
+  // currently attached virtual monitor so stale diagnostics can never lock the UI on Stop & Restore.
   const activeExtSession = sessions.find(
     s => s.kind === "windows_display" && (extSessionId ? s.session_id === extSessionId : (s.state === "active" || s.state === "pending")),
   );
-  const framesFlowing = diagTx > 0 || diagEncoded > 0;
-  const diagIndicatesLive =
-    framesFlowing ||
-    ["active", "streaming", "running"].includes(diagPhase.toLowerCase());
+  const liveSessionState = activeExtSession?.state ?? "";
   const isActuallyActive =
-    activeExtSession?.state === "active" ||
-    driverExtendedFlag ||
-    diagIndicatesLive;
+    liveSessionState === "active" ||
+    (driverExtendedFlag && !activeExtSession);
   const isWaitingForApproval =
-    !isActuallyActive &&
-    (activeExtSession?.state === "pending" ||
-      ["pending", "waiting", "awaiting_approval", "starting", "initializing"].includes(diagPhase.toLowerCase()));
+    !isActuallyActive && liveSessionState === "pending";
   const hasExtSession = isActuallyActive || isWaitingForApproval;
+
+  // Reset stale telemetry when no extended display session is active anymore.
+  useEffect(() => {
+    if (activeExtSession || driverExtendedFlag) return;
+    if (extSessionId || diagPhase || diagEncoded > 0 || diagTx > 0 || diagMonitorRes) {
+      setExtSessionId("");
+      setExtEncoder("");
+      setDiagPhase("");
+      setDiagBackend("");
+      setDiagEncoded(0);
+      setDiagTx(0);
+      setDiagMonitorRes("");
+    }
+  }, [activeExtSession, driverExtendedFlag]);
 
   const fetchDisplayDiag = async (sid?: string) => {
     const fn = getTauriInvoke();
     if (!fn) return null;
     try {
       const d = await fn<{
-        capture?: { phase?: string; capture_backend?: string; encoder?: string; monitor_width?: number; monitor_height?: number; frames_encoded?: number; frames_transmitted?: number; last_error?: string | null; ffmpeg_stderr?: string };
-        session?: { state?: string; viewer_ready?: boolean; error?: string | null };
+        capture?: { session_id?: string; phase?: string; capture_backend?: string; encoder?: string; monitor_width?: number; monitor_height?: number; frames_encoded?: number; frames_transmitted?: number; last_error?: string | null; ffmpeg_stderr?: string } | null;
+        session?: { state?: string; viewer_ready?: boolean; error?: string | null } | null;
       }>("get_display_session_diagnostics", { sessionId: sid || null });
       if (d?.capture) {
         const enc = d.capture.frames_encoded ?? 0;
@@ -574,18 +593,27 @@ export function DisplayLayoutView({
         }
         setDiagEncoded(enc);
         setDiagTx(tx);
-        if (tx > 0 || enc > 0) {
+        if ((tx > 0 || enc > 0) && d.capture.phase === "streaming") {
           setDiagPhase("Streaming live");
           if (!d.capture.last_error) setExtError("");
         } else {
           setDiagPhase(d.capture.phase || d.session?.state || "");
           if (d.capture.last_error) setExtError(d.capture.last_error);
           else if (d.session?.error) setExtError(d.session.error);
+          else if (d.capture.phase === "stopped") setExtError("");
         }
       } else if (d?.session) {
+        setDiagEncoded(0);
+        setDiagTx(0);
+        setDiagMonitorRes("");
         if (d.session.state) setDiagPhase(d.session.state);
         if (d.session.state === "active" && !d.session.error) setExtError("");
         else if (d.session.error) setExtError(d.session.error);
+      } else {
+        setDiagEncoded(0);
+        setDiagTx(0);
+        setDiagMonitorRes("");
+        setDiagPhase("");
       }
       return d;
     } catch {
@@ -630,30 +658,28 @@ export function DisplayLayoutView({
     }
   }, [onlineAndroidKey, allAndroidKey, extPeer, hasExtSession]);
 
-  const refresh = async (clearSavedForDevice?: string) => {
+  const applyRealDisplays = (rawDisplays: RealDisplayInfo[]) => {
+    const cw = Math.max(360, canvasRef.current?.clientWidth ?? 640);
+    const ch = Math.max(220, canvasRef.current?.clientHeight ?? 260);
+    const mapped = layoutDisplays(rawDisplays, cw, ch);
+    setDisplays(mapped);
+    if (mapped.length > 0 && !mapped.some(d => d.id === selectedId)) {
+      const firstVirtual = mapped.find(isVirtualDisplay);
+      setSelectedId((firstVirtual ?? mapped[0]).id);
+    }
+  };
+
+  const refresh = async (_clearSavedForDevice?: string) => {
     setLoading(true);
     try {
-      if (clearSavedForDevice) {
-        try {
-          const rawSaved = localStorage.getItem(LAYOUT_KEY);
-          if (rawSaved) {
-            const parsed = JSON.parse(rawSaved) as Record<string, { boxX: number; boxY: number }>;
-            delete parsed[clearSavedForDevice];
-            localStorage.setItem(LAYOUT_KEY, JSON.stringify(parsed));
-          }
-        } catch { /* ignore */ }
-      }
+      try { localStorage.removeItem(LAYOUT_KEY); } catch { /* ignore */ }
       const res = await getDisplayStatus();
       if (res) {
         setDriverPresent(Boolean(res.driver_pipe_present || res.virtual_monitor_available));
         setDriverResponding(res.driver_responding);
         setDriverVersion(res.driver_version ?? null);
         setDriverExtendedFlag(Boolean(res.extended_active));
-        const mapped = layoutDisplays(res.displays);
-        setDisplays(mapped);
-        if (mapped.length > 0 && !mapped.some(d => d.id === selectedId)) {
-          setSelectedId(mapped[0].id);
-        }
+        applyRealDisplays(res.displays);
       }
     } catch {
       // ignore transient error
@@ -667,6 +693,16 @@ export function DisplayLayoutView({
     const retry = window.setTimeout(() => void refresh(), 1800);
     return () => window.clearTimeout(retry);
   }, []);
+
+  // Auto-refresh real Windows monitor list whenever a session goes live/stops (including modal approvals).
+  const activeSessionKey = sessions
+    .filter(s => s.kind === "windows_display")
+    .map(s => `${s.session_id}:${s.state}`)
+    .join(",");
+  useEffect(() => {
+    const t = window.setTimeout(() => { void refresh(); }, 600);
+    return () => window.clearTimeout(t);
+  }, [activeSessionKey, isActuallyActive]);
 
   const selected = displays.find(d => d.id === selectedId) ?? displays[0];
   const selectedExtPeer = androidPeers.find(p => p.peer_id === extPeer);
@@ -686,9 +722,13 @@ export function DisplayLayoutView({
     const deviceName = target.device_name ?? target.id;
     setPosBusy(true);
     try {
-      await invoke("set_virtual_display_position", { deviceName, side });
-      setPosNotice(`Moved virtual monitor to ${sideDisplayLabel(side)} of main display`);
-      await refresh(deviceName);
+      const updated = await invoke<RealDisplayInfo[]>("set_virtual_display_position", { deviceName, side });
+      setPosNotice(`Moved Display ${target.id} (${target.name}) to ${sideDisplayLabel(side)} of main display`);
+      if (Array.isArray(updated) && updated.length > 0) {
+        applyRealDisplays(updated);
+      } else {
+        await refresh();
+      }
     } catch (err) {
       setPosError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -787,15 +827,43 @@ export function DisplayLayoutView({
   };
 
   const handleRestartVirtualDisplay = async () => {
+    const invoke = getTauriInvoke();
     setExtBusy(true);
     setExtError("");
     setDiagText("");
     try {
-      await stopExtendedDisplay(extSessionId || activeExtSession?.session_id || undefined);
+      if (hasExtSession) {
+        await stopExtendedDisplay(extSessionId || activeExtSession?.session_id || undefined);
+      }
       setExtSessionId("");
       setDiagPhase("");
-      await refresh();
-      setDiagText("Virtual display state reset. Ready to extend again.");
+      setDiagEncoded(0);
+      setDiagTx(0);
+      setDiagMonitorRes("");
+      if (invoke) {
+        const [w, h] = extRes.split("x").map(Number);
+        const status = await invoke<{
+          driver_pipe_present: boolean;
+          driver_responding?: boolean;
+          driver_version?: string | null;
+          extended_active?: boolean;
+          displays: RealDisplayInfo[];
+        }>("restart_virtual_display_driver", {
+          width: w || 1920,
+          height: h || 1356,
+          refreshHz: extFps || 60,
+          minCount: 2,
+        });
+        setDriverPresent(Boolean(status.driver_pipe_present));
+        setDriverResponding(status.driver_responding);
+        setDriverVersion(status.driver_version ?? null);
+        setDriverExtendedFlag(Boolean(status.extended_active));
+        applyRealDisplays(status.displays);
+        setDiagText("Virtual Display Driver restarted with 2 virtual monitors + native tablet/phone resolutions (1920×1356, 1920×864, 1920×1080).");
+      } else {
+        await refresh();
+        setDiagText("Virtual display state refreshed.");
+      }
     } catch (err) {
       setExtError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -822,14 +890,6 @@ export function DisplayLayoutView({
       void navigator.clipboard?.writeText(payload).catch(() => {});
       setDiagText("Display diagnostics copied to clipboard.");
     });
-  };
-
-  const saveLayout = (items: DisplayBox[]) => {
-    try {
-      const map: Record<string, { boxX: number; boxY: number }> = {};
-      for (const item of items) map[item.device_name ?? item.id] = { boxX: item.boxX, boxY: item.boxY };
-      localStorage.setItem(LAYOUT_KEY, JSON.stringify(map));
-    } catch { /* ignore */ }
   };
 
   const handlePointerDown = (e: React.PointerEvent, item: DisplayBox) => {
@@ -861,7 +921,6 @@ export function DisplayLayoutView({
   const handlePointerUp = () => {
     if (!dragState) return;
     const currentDisplays = displaysRef.current;
-    saveLayout(currentDisplays);
     const dragged = currentDisplays.find(d => d.id === dragState.id);
     const primary = currentDisplays.find(d => d.primary) ?? currentDisplays[0];
     setDragState(null);
@@ -872,6 +931,9 @@ export function DisplayLayoutView({
       const primCy = primary.boxY + primary.boxH / 2;
       const side = detectSnapEdge(dragCx - primCx, dragCy - primCy);
       void moveVirtualDisplay(dragged, side);
+    } else {
+      // Re-snap strictly to real OS coordinates so Display 1 can never drift over Display 2.
+      applyRealDisplays(currentDisplays);
     }
   };
 
@@ -1577,6 +1639,17 @@ export function DisplayLayoutView({
                       : `${extRes.replace("x", "×")} · ${extFps} FPS`}
                   </strong>
                 </span>
+                {diagMonitorRes && diagMonitorRes !== extRes.replace("x", "×") && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={extBusy}
+                    title="Restart Virtual Display Driver (one-time UAC) to load native resolutions and enable 3 monitors"
+                    onClick={() => void handleRestartVirtualDisplay()}
+                  >
+                    <RotateCcw size={12} /> Unlock {extRes.replace("x", "×")} &amp; 3rd monitor
+                  </button>
+                )}
                 <span className="telemetry-pill">
                   Frames <strong>{diagEncoded} enc / {diagTx} tx</strong>
                 </span>
@@ -1640,7 +1713,7 @@ export function DisplayLayoutView({
             {activeVirtualDisplay ? (
               <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                 <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                  Snap {activeVirtualDisplay.name}:
+                  Snap Display {activeVirtualDisplay.id} ({activeVirtualDisplay.name}):
                 </span>
                 {(
                   [

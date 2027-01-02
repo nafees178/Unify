@@ -42,24 +42,79 @@ pub struct CaptureDiagnostics {
     pub last_error: Option<String>,
 }
 
-static LAST_DIAGNOSTICS: Mutex<Option<CaptureDiagnostics>> = Mutex::new(None);
+static SESSION_DIAGNOSTICS: Mutex<Option<HashMap<String, CaptureDiagnostics>>> = Mutex::new(None);
+static LAST_SESSION_ID: Mutex<Option<String>> = Mutex::new(None);
 
-pub fn get_diagnostics() -> Option<CaptureDiagnostics> {
-    LAST_DIAGNOSTICS.lock().ok().and_then(|g| g.clone())
+fn with_diags<R>(f: impl FnOnce(&mut HashMap<String, CaptureDiagnostics>) -> R) -> R {
+    let mut guard = SESSION_DIAGNOSTICS.lock().unwrap_or_else(|e| e.into_inner());
+    let map = guard.get_or_insert_with(HashMap::new);
+    f(map)
 }
 
-pub fn set_diagnostic_phase(session_id: &str, phase: &str, error: Option<String>) {
-    if let Ok(mut g) = LAST_DIAGNOSTICS.lock() {
-        let entry = g.get_or_insert_with(|| CaptureDiagnostics {
+fn update_diag(session_id: &str, f: impl FnOnce(&mut CaptureDiagnostics)) {
+    if let Ok(mut last) = LAST_SESSION_ID.lock() {
+        *last = Some(session_id.to_string());
+    }
+    with_diags(|map| {
+        let entry = map.entry(session_id.to_string()).or_insert_with(|| CaptureDiagnostics {
             session_id: session_id.to_string(),
             ..Default::default()
         });
-        entry.session_id = session_id.to_string();
+        f(entry);
+        // Bound history to keep memory tiny.
+        if map.len() > 16 {
+            let active_names = active_monitor_names();
+            map.retain(|_, d| d.phase == "streaming" || d.phase == "starting_capture" || !active_names.is_empty());
+        }
+    });
+}
+
+#[allow(dead_code)]
+pub fn get_diagnostics() -> Option<CaptureDiagnostics> {
+    let last_id = LAST_SESSION_ID.lock().ok().and_then(|g| g.clone())?;
+    with_diags(|map| map.get(&last_id).cloned())
+}
+
+pub fn get_diagnostics_for_session(session_id: Option<&str>) -> Option<CaptureDiagnostics> {
+    if let Some(id) = session_id.filter(|s| !s.is_empty()) {
+        return with_diags(|map| map.get(id).cloned());
+    }
+    // Without an explicit session id, only return diagnostics for an actively running capture
+    // so stale counts/errors from a previous stopped session never leak into the UI.
+    let active_ids: Vec<String> = with_captures(|m| m.keys().cloned().collect());
+    if let Some(first) = active_ids.first() {
+        return with_diags(|map| map.get(first).cloned());
+    }
+    None
+}
+
+pub fn mark_session_stopped(session_id: &str) {
+    with_diags(|map| {
+        if let Some(d) = map.get_mut(session_id) {
+            if d.phase != "failed" {
+                d.phase = "stopped".into();
+                d.last_error = None;
+            }
+        }
+    });
+}
+
+pub fn set_diagnostic_phase(session_id: &str, phase: &str, error: Option<String>) {
+    if let Ok(mut last) = LAST_SESSION_ID.lock() {
+        *last = Some(session_id.to_string());
+    }
+    with_diags(|map| {
+        let entry = map.entry(session_id.to_string()).or_insert_with(|| CaptureDiagnostics {
+            session_id: session_id.to_string(),
+            ..Default::default()
+        });
         entry.phase = phase.to_string();
         if let Some(err) = error {
             entry.last_error = Some(err);
+        } else if matches!(phase, "waiting_viewer_ready" | "activating_virtual_monitor" | "starting_capture" | "streaming") {
+            entry.last_error = None;
         }
-    }
+    });
 }
 
 #[cfg(target_os = "windows")]
@@ -199,27 +254,30 @@ pub fn kill_capture_session(session_id: &str) -> bool {
         terminate_process_by_pid(p);
         #[cfg(not(target_os = "windows"))]
         let _ = p;
+        mark_session_stopped(session_id);
         return true;
     }
+    mark_session_stopped(session_id);
     false
 }
 
 pub fn kill_active_capture() {
-    let pids: Vec<u32> = with_captures(|m| {
+    let entries: Vec<(String, Option<u32>)> = with_captures(|m| {
         let mut out = Vec::new();
-        for entry in m.values_mut() {
+        for (id, entry) in m.iter_mut() {
             entry.stop_requested.store(true, Ordering::Release);
-            if let Some(pid) = entry.pid.take() {
-                out.push(pid);
-            }
+            out.push((id.clone(), entry.pid.take()));
         }
         out
     });
-    for pid in pids {
-        #[cfg(target_os = "windows")]
-        terminate_process_by_pid(pid);
-        #[cfg(not(target_os = "windows"))]
-        let _ = pid;
+    for (id, pid) in entries {
+        if let Some(p) = pid {
+            #[cfg(target_os = "windows")]
+            terminate_process_by_pid(p);
+            #[cfg(not(target_os = "windows"))]
+            let _ = p;
+        }
+        mark_session_stopped(&id);
     }
 }
 
@@ -438,8 +496,8 @@ fn run_capture_loop(
     for (idx, &(use_ddagrab, enc)) in attempts.iter().enumerate() {
         let has_fallback = idx + 1 < attempts.len();
         let backend = if use_ddagrab { "ddagrab" } else { "gdigrab" };
-        if let Ok(mut g) = LAST_DIAGNOSTICS.lock() {
-            *g = Some(CaptureDiagnostics {
+        update_diag(session_id, |d| {
+            *d = CaptureDiagnostics {
                 session_id: session_id.to_string(),
                 phase: "starting_capture".into(),
                 capture_backend: backend.into(),
@@ -452,8 +510,8 @@ fn run_capture_loop(
                 fps,
                 bitrate_kbps,
                 ..Default::default()
-            });
-        }
+            };
+        });
         let args = build_capture_args(ffmpeg, enc, monitor, fps, bitrate_kbps, use_ddagrab);
 
         let mut child: Child = match hidden_command(ffmpeg)
@@ -558,11 +616,9 @@ fn run_capture_loop(
                 let au = bitstream::ensure_h264_parameter_sets(cleaned, &cached_params);
                 if au.len() > MAX_VIDEO_PACKET {
                     dropped_oversize += 1;
-                    if let Ok(mut g) = LAST_DIAGNOSTICS.lock() {
-                        if let Some(d) = g.as_mut() {
-                            d.packets_dropped_oversize = dropped_oversize;
-                        }
-                    }
+                    update_diag(session_id, |d| {
+                        d.packets_dropped_oversize = dropped_oversize;
+                    });
                     continue;
                 }
                 let au_len = au.len() as u64;
@@ -578,15 +634,13 @@ fn run_capture_loop(
                 sequence += 1;
                 bytes_sent += au_len;
                 if sequence == 1 || sequence % 30 == 0 {
-                    if let Ok(mut g) = LAST_DIAGNOSTICS.lock() {
-                        if let Some(d) = g.as_mut() {
-                            d.phase = "streaming".into();
-                            d.frames_encoded = sequence;
-                            d.frames_transmitted = sequence;
-                            d.packets_dropped_oversize = dropped_oversize;
-                            d.bytes_transmitted = bytes_sent;
-                        }
-                    }
+                    update_diag(session_id, |d| {
+                        d.phase = "streaming".into();
+                        d.frames_encoded = sequence;
+                        d.frames_transmitted = sequence;
+                        d.packets_dropped_oversize = dropped_oversize;
+                        d.bytes_transmitted = bytes_sent;
+                    });
                 }
             }
             if stream_err.is_some() {
@@ -625,18 +679,16 @@ fn run_capture_loop(
             None
         };
 
-        if let Ok(mut g) = LAST_DIAGNOSTICS.lock() {
-            if let Some(d) = g.as_mut() {
-                d.frames_encoded = sequence;
-                d.frames_transmitted = sequence;
-                d.packets_dropped_oversize = dropped_oversize;
-                d.bytes_transmitted = bytes_sent;
-                d.exit_code = exit_code;
-                d.ffmpeg_stderr = stderr_text;
-                d.phase = if final_error.is_some() { "failed" } else { "stopped" }.into();
-                d.last_error = final_error.clone();
-            }
-        }
+        update_diag(session_id, |d| {
+            d.frames_encoded = sequence;
+            d.frames_transmitted = sequence;
+            d.packets_dropped_oversize = dropped_oversize;
+            d.bytes_transmitted = bytes_sent;
+            d.exit_code = exit_code;
+            d.ffmpeg_stderr = stderr_text;
+            d.phase = if final_error.is_some() { "failed" } else { "stopped" }.into();
+            d.last_error = final_error.clone();
+        });
 
         if sequence == 0 && final_error.is_some() && has_fallback && runtime.media_session_active(session_id) {
             last_err = final_error;
