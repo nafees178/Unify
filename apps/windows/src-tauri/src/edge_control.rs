@@ -23,7 +23,7 @@ use unify_types::PeerId;
 pub const SWITCH_CORNER_DEADZONE_PX: i32 = 36;
 pub const SWITCH_DWELL_MS: u64 = 220;
 pub const EDGE_BAND_PX: i32 = 4;
-const MOVE_COALESCE_INTERVAL: Duration = Duration::from_millis(10); // ~100 Hz ultra-snappy flush
+const MOVE_COALESCE_INTERVAL: Duration = Duration::from_millis(8); // ~125 Hz ultra-snappy live flush
 const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(24); // tick dwell even when mouse is still!
 const REENTRY_COOLDOWN: Duration = Duration::from_millis(650);
 const PC_RETURN_PARK_PX: i32 = 80;
@@ -666,6 +666,9 @@ fn run_worker(
                         err: Option<String>| {
         REMOTE_ACTIVE.store(false, Ordering::Release);
         LEFT_HELD.store(false, Ordering::Release);
+        MOD_CTRL.store(false, Ordering::Release);
+        MOD_ALT.store(false, Ordering::Release);
+        MOD_SHIFT.store(false, Ordering::Release);
         PENDING_DX.store(0, Ordering::Release);
         PENDING_DY.store(0, Ordering::Release);
         restore_system_cursor();
@@ -778,6 +781,10 @@ fn run_worker(
                         triggered.edge.to_string(),
                     ));
                     REMOTE_ACTIVE.store(true, Ordering::Release);
+                    // Clear stale modifier states on entry so a prior Ctrl+C/Alt+Tab never blocks typing!
+                    MOD_CTRL.store(false, Ordering::Release);
+                    MOD_ALT.store(false, Ordering::Release);
+                    MOD_SHIFT.store(false, Ordering::Release);
                     if !CURSOR_HIDDEN.swap(true, Ordering::AcqRel) {
                         let hidden = win32::hide_global_cursor();
                         append_edge_log(&format!("CURSOR_HIDE={hidden}/14"));

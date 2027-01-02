@@ -58,6 +58,12 @@ class UnifyAccessibilityService : AccessibilityService() {
     private val moveRenderQueued = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile private var dragStartX = 0f
     @Volatile private var dragStartY = 0f
+    @Volatile private var lastDragX = 0f
+    @Volatile private var lastDragY = 0f
+    @Volatile private var activeStroke: GestureDescription.StrokeDescription? = null
+    @Volatile private var lastSetText: String? = null
+    @Volatile private var lastSetTextAtMs: Long = 0L
+    @Volatile private var lastSetWindowId: Int = -1
     @Volatile private var enteredEdge = "left"
     @Volatile private var activeDragCancelled = false
     @Volatile private var isDragging = false
@@ -329,6 +335,26 @@ class UnifyAccessibilityService : AccessibilityService() {
         val (w, h) = screenSize()
         cursorX = (cursorX + dx).coerceIn(0f, (w - 1).toFloat())
         cursorY = (cursorY + dy).coerceIn(0f, (h - 1).toFloat())
+        // Live continuous drag stroke (API 26+): icons/scrolls/shades follow the cursor in real time!
+        if (isDragging && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val prevStroke = activeStroke
+            val nx = cursorX.coerceIn(1f, (w - 2).coerceAtLeast(1).toFloat())
+            val ny = cursorY.coerceIn(1f, (h - 2).coerceAtLeast(1).toFloat())
+            val dist = kotlin.math.hypot(nx - lastDragX, ny - lastDragY)
+            if (prevStroke != null && dist >= 4f) {
+                val seg = Path().apply {
+                    moveTo(lastDragX, lastDragY)
+                    lineTo(nx, ny)
+                }
+                lastDragX = nx
+                lastDragY = ny
+                runCatching {
+                    val nextStroke = prevStroke.continueStroke(seg, 0L, 18L, true)
+                    activeStroke = nextStroke
+                    dispatchGesture(GestureDescription.Builder().addStroke(nextStroke).build(), null, mainHandler)
+                }
+            }
+        }
         // Coalesce high-frequency moves onto a single Main-thread frame update.
         if (moveRenderQueued.compareAndSet(false, true)) {
             mainHandler.post {
@@ -483,23 +509,34 @@ class UnifyAccessibilityService : AccessibilityService() {
         return target.text?.toString().orEmpty()
     }
 
+    private fun currentEditableText(target: AccessibilityNodeInfo): String {
+        runCatching { target.refresh() }
+        val raw = editableText(target)
+        val now = SystemClock.elapsedRealtime()
+        val cached = lastSetText
+        if (cached != null && target.windowId == lastSetWindowId && (now - lastSetTextAtMs) < 500L) {
+            // Avoid ColorOS/OEM stale AccessibilityNodeInfo text bouncing back during rapid edits.
+            if (raw.isEmpty() && cached.isNotEmpty()) return cached
+            if (raw.length > cached.length && raw.startsWith(cached.take(1))) return cached
+            if (raw.length < cached.length && cached.startsWith(raw)) return cached
+        }
+        return raw
+    }
+
     private fun performSetText(text: String): Boolean {
         val target = focusedEditable() ?: run {
             Log.w("UnifyEdge", "cursor_text='$text' no focused editable")
             return false
         }
-        runCatching { target.refresh() }
-        val current = editableText(target)
-        val selStart = target.textSelectionStart
-        val selEnd = target.textSelectionEnd
-        val (updated, cursorPos) = if (selStart in 0..current.length && selEnd in selStart..current.length) {
-            val replaced = current.substring(0, selStart) + text + current.substring(selEnd)
-            replaced to (selStart + text.length)
-        } else {
-            (current + text) to (current.length + text.length)
+        val current = currentEditableText(target)
+        val updated = current + text
+        val ok = setTextAndMoveCursorToEnd(target, updated, updated.length)
+        if (ok) {
+            lastSetText = updated
+            lastSetTextAtMs = SystemClock.elapsedRealtime()
+            lastSetWindowId = target.windowId
         }
-        val ok = setTextAndMoveCursorToEnd(target, updated, cursorPos)
-        Log.i("UnifyEdge", "cursor_text='$text' len ${current.length}->${updated.length} sel=$selStart..$selEnd ok=$ok")
+        Log.i("UnifyEdge", "cursor_text='$text' len ${current.length}->${updated.length} ok=$ok")
         return ok
     }
 
@@ -582,20 +619,26 @@ class UnifyAccessibilityService : AccessibilityService() {
             }
             "backspace", "delete", "del" -> {
                 val target = focusedEditable() ?: return false to "Focus a text field on Android first."
-                val current = editableText(target)
+                val current = currentEditableText(target)
                 if (current.isEmpty()) return true to "Nothing to delete"
                 val selStart = target.textSelectionStart
                 val selEnd = target.textSelectionEnd
-                val (updated, newCursor) = if (selStart >= 0 && selEnd > selStart && selEnd <= current.length) {
-                    current.removeRange(selStart, selEnd) to selStart
-                } else if (selStart > 0 && selStart <= current.length) {
-                    val prevIdx = current.offsetByCodePoints(selStart, -1)
-                    current.removeRange(prevIdx, selStart) to prevIdx
+                // Only clear all on an explicit full Select All (0..len); never trust partial stale
+                // ranges from ColorOS/OEM AccessibilityNodeInfo that erase the sentence to 1 char!
+                val (updated, newCursor) = if (selStart == 0 && selEnd == current.length && current.length > 1) {
+                    "" to 0
                 } else {
                     val prevIdx = current.offsetByCodePoints(current.length, -1)
                     current.substring(0, prevIdx) to prevIdx
                 }
-                setTextAndMoveCursorToEnd(target, updated, newCursor) to "Backspace dispatched"
+                val ok = setTextAndMoveCursorToEnd(target, updated, newCursor)
+                if (ok) {
+                    lastSetText = updated
+                    lastSetTextAtMs = SystemClock.elapsedRealtime()
+                    lastSetWindowId = target.windowId
+                }
+                Log.i("UnifyEdge", "backspace len ${current.length}->${updated.length} ok=$ok")
+                ok to "Backspace dispatched"
             }
             else -> false to "Unsupported cursor key: $name"
         }
@@ -793,38 +836,53 @@ class UnifyAccessibilityService : AccessibilityService() {
                 }
                 action == "left_down" -> {
                     val (w, h) = svc.screenSize()
-                    if (dx in 1..1000 && dy in 1..1000) {
-                        svc.dragStartX = (dx / 1000f) * w
-                        svc.dragStartY = (dy / 1000f) * h
-                    } else {
-                        svc.dragStartX = svc.cursorX.coerceIn(1f, (w - 2).coerceAtLeast(1).toFloat())
-                        svc.dragStartY = svc.cursorY.coerceIn(1f, (h - 2).coerceAtLeast(1).toFloat())
-                    }
+                    val sx = if (dx in 1..1000 && dy in 1..1000) (dx / 1000f) * w else svc.cursorX.coerceIn(1f, (w - 2).coerceAtLeast(1).toFloat())
+                    val sy = if (dx in 1..1000 && dy in 1..1000) (dy / 1000f) * h else svc.cursorY.coerceIn(1f, (h - 2).coerceAtLeast(1).toFloat())
+                    svc.dragStartX = sx
+                    svc.dragStartY = sy
+                    svc.lastDragX = sx
+                    svc.lastDragY = sy
                     svc.isDragging = true
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        val p = Path().apply {
+                            moveTo(sx, sy)
+                            lineTo(sx + 0.5f, sy + 0.5f)
+                        }
+                        runCatching {
+                            val stroke = GestureDescription.StrokeDescription(p, 0L, 20L, true)
+                            svc.activeStroke = stroke
+                            svc.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, svc.mainHandler)
+                        }
+                    }
                     true to "Drag started"
                 }
                 action == "left_up" -> {
                     val (w, h) = svc.screenSize()
-                    val endX: Float
-                    val endY: Float
-                    if (dx in 1..1000 && dy in 1..1000) {
-                        endX = (dx / 1000f) * w
-                        endY = (dy / 1000f) * h
-                    } else {
-                        endX = svc.cursorX.coerceIn(1f, (w - 2).coerceAtLeast(1).toFloat())
-                        endY = svc.cursorY.coerceIn(1f, (h - 2).coerceAtLeast(1).toFloat())
-                    }
+                    val endX = if (dx in 1..1000 && dy in 1..1000) (dx / 1000f) * w else svc.cursorX.coerceIn(1f, (w - 2).coerceAtLeast(1).toFloat())
+                    val endY = if (dx in 1..1000 && dy in 1..1000) (dy / 1000f) * h else svc.cursorY.coerceIn(1f, (h - 2).coerceAtLeast(1).toFloat())
                     val startX = svc.dragStartX
                     val startY = svc.dragStartY
+                    val prevStroke = svc.activeStroke
+                    svc.activeStroke = null
                     val wasDragging = svc.isDragging
                     svc.isDragging = false
-                    if (wasDragging && kotlin.math.hypot(endX - startX, endY - startY) > 16f) {
+                    if (prevStroke != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        val fin = Path().apply {
+                            moveTo(svc.lastDragX, svc.lastDragY)
+                            lineTo(endX, endY)
+                        }
+                        val ok = runCatching {
+                            val endStroke = prevStroke.continueStroke(fin, 0L, 16L, false)
+                            svc.dispatchGesture(GestureDescription.Builder().addStroke(endStroke).build(), null, svc.mainHandler)
+                        }.getOrDefault(false)
+                        ok to "Drag finished"
+                    } else if (wasDragging && kotlin.math.hypot(endX - startX, endY - startY) > 16f) {
                         val path = Path().apply {
                             moveTo(startX, startY)
                             lineTo(endX, endY)
                         }
                         val stroke = GestureDescription.StrokeDescription(path, 0L, 220L)
-                        svc.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null) to "Drag gesture dispatched"
+                        svc.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, svc.mainHandler) to "Drag gesture dispatched"
                     } else {
                         svc.performCursorTap(longPress = false) to "Tap dispatched"
                     }
